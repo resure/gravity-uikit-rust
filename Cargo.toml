@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/uikit", "crates/gallery"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/gravity-ui/rust-uikit"
+
+[workspace.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = [
+    "runtime_shaders",
+    "font-kit",
+] }
+gravity-uikit = { path = "crates/uikit" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

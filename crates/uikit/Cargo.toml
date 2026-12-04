@@ -1,0 +1,10 @@
+[package]
+name = "gravity-uikit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Gravity UI design system components for GPUI (Rust desktop apps)"
+
+[dependencies]
+gpui.workspace = true

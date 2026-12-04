@@ -1,0 +1,16 @@
+[package]
+name = "gravity-uikit-gallery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Showcase app for the Gravity UI GPUI component library"
+
+[[bin]]
+name = "gallery"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gravity-uikit.workspace = true

@@ -1,0 +1,10 @@
+# Rust build artifacts
+/target/
+
+# Local screenshots / scratch output
+/tmp-shots/
+*.log
+.DS_Store
+
+# Reference screenshots are committed (they are the visual baseline),
+# see reference/.
