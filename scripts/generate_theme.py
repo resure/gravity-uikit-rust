@@ -14,6 +14,8 @@ This script writes ``crates/uikit/src/theme/tokens.rs``.
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -359,6 +361,19 @@ pub const ACCENT_WEIGHTS: AccentWeights = AccentWeights {{
 '''
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(source)
+    # Keep the generated file rustfmt-clean so `cargo fmt --check` and the generator stay in
+    # sync (the CI verification runs the generator and expects no diff).
+    rustfmt = shutil.which("rustfmt")
+    if rustfmt:
+        result = subprocess.run(
+            [rustfmt, "--edition", "2024", str(OUT)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            print(f"warning: rustfmt failed on {OUT}: {result.stderr.strip()}", file=sys.stderr)
+    else:
+        print("warning: rustfmt not found; the generated tokens are not formatted", file=sys.stderr)
     print(
         f"wrote {OUT.relative_to(ROOT)}: {len(colors)} colours, {len(variants)} text variants, "
         f"{len(source)} bytes"
