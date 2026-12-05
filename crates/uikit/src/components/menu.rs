@@ -730,9 +730,7 @@ impl Menu {
             let handles = Rc::new(row_handles);
             list = list.on_key_down(move |event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                let current = handles
-                    .iter()
-                    .position(|handle| handle.is_focused(window));
+                let current = handles.iter().position(|handle| handle.is_focused(window));
                 let target = match (key, current) {
                     ("down", Some(index)) if index + 1 < handles.len() => Some(index + 1),
                     ("down", None) => Some(0),
@@ -1412,19 +1410,20 @@ impl RenderOnce for DropdownMenu {
                             None => first_id.clone(),
                         }
                     };
-                    let previous_before =
-                        |current: &Option<SharedString>| -> Option<SharedString> {
-                            match current {
-                                Some(id) => selectable_ids
-                                    .iter()
-                                    .position(|item| item == id)
-                                    .and_then(|index| {
-                                        index.checked_sub(1).map(|index| selectable_ids[index].clone())
-                                    })
-                                    .or_else(|| last_id.clone()),
-                                None => last_id.clone(),
-                            }
-                        };
+                    let previous_before = |current: &Option<SharedString>| -> Option<SharedString> {
+                        match current {
+                            Some(id) => selectable_ids
+                                .iter()
+                                .position(|item| item == id)
+                                .and_then(|index| {
+                                    index
+                                        .checked_sub(1)
+                                        .map(|index| selectable_ids[index].clone())
+                                })
+                                .or_else(|| last_id.clone()),
+                            None => last_id.clone(),
+                        }
+                    };
                     match key {
                         "down" if is_open => {
                             let target = next_after(&current);

@@ -5,8 +5,6 @@
 //! [`gpui::RenderOnce`] — cheap to construct, stateless unless documented otherwise, and
 //! stylable with the usual GPUI `Styled` helpers on top.
 
-pub mod button;
-pub mod loading;
 pub mod accordion;
 pub mod actions_panel;
 pub mod alert;
@@ -14,6 +12,7 @@ pub mod arrow_toggle;
 pub mod avatar;
 pub mod avatar_stack;
 pub mod breadcrumbs;
+pub mod button;
 pub mod card;
 pub mod checkbox;
 pub mod clipboard_button;
@@ -34,6 +33,7 @@ pub mod layout;
 pub mod link;
 pub mod list;
 pub mod loader;
+pub mod loading;
 pub mod menu;
 pub mod modal;
 pub mod number_input;
@@ -64,8 +64,6 @@ pub mod tooltip;
 pub mod user;
 pub mod user_label;
 
-pub use button::{Button, ButtonIcon, ButtonPin, ButtonSize, ButtonView, ButtonWidth};
-pub use loading::{LoadingStripes, Spinner};
 pub use accordion::*;
 pub use actions_panel::*;
 pub use alert::*;
@@ -73,6 +71,7 @@ pub use arrow_toggle::*;
 pub use avatar::*;
 pub use avatar_stack::*;
 pub use breadcrumbs::*;
+pub use button::{Button, ButtonIcon, ButtonPin, ButtonSize, ButtonView, ButtonWidth};
 pub use card::*;
 pub use checkbox::*;
 pub use clipboard_button::*;
@@ -93,6 +92,7 @@ pub use layout::*;
 pub use link::*;
 pub use list::*;
 pub use loader::*;
+pub use loading::{LoadingStripes, Spinner};
 pub use menu::*;
 pub use modal::*;
 pub use number_input::*;

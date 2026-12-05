@@ -61,9 +61,7 @@ fn options() -> Vec<RadioGroupOption> {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let demo = window.use_keyed_state("section-radio-group", cx, |_, _| {
-        RadioGroupDemo::new()
-    });
+    let demo = window.use_keyed_state("section-radio-group", cx, |_, _| RadioGroupDemo::new());
 
     // One size line per Gravity "Size" story.
     let mut sizes = v_flex().gap(px(16.0));
@@ -90,25 +88,19 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .items_start()
         .gap(px(32.0))
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(caption("Horizontal"))
-                .child(
-                    RadioGroup::new("radio-group-horizontal")
-                        .options(options())
-                        .value("value-1"),
-                ),
+            v_flex().gap(px(8.0)).child(caption("Horizontal")).child(
+                RadioGroup::new("radio-group-horizontal")
+                    .options(options())
+                    .value("value-1"),
+            ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(caption("Vertical"))
-                .child(
-                    RadioGroup::new("radio-group-vertical")
-                        .options(options())
-                        .value("value-1")
-                        .direction(RadioGroupDirection::Vertical),
-                ),
+            v_flex().gap(px(8.0)).child(caption("Vertical")).child(
+                RadioGroup::new("radio-group-vertical")
+                    .options(options())
+                    .value("value-1")
+                    .direction(RadioGroupDirection::Vertical),
+            ),
         );
 
     v_flex()

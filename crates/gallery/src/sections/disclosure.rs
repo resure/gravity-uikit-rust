@@ -14,13 +14,14 @@ struct DisclosureDemo {
 
 impl Render for DisclosureDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = if self.expanded { "expanded" } else { "collapsed" };
+        let status = if self.expanded {
+            "expanded"
+        } else {
+            "collapsed"
+        };
         v_flex()
             .gap(px(8.0))
-            .child(
-                Text::new("Controlled disclosure")
-                    .variant(TextVariant::Subheader1),
-            )
+            .child(Text::new("Controlled disclosure").variant(TextVariant::Subheader1))
             .child(
                 Disclosure::new("gallery-disclosure-controlled")
                     .summary("Click to toggle the details")
@@ -84,82 +85,70 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Size"))
-                .child(
-                    row()
-                        .child(
-                            Disclosure::new("gallery-disclosure-size-m")
-                                .summary("Size m")
-                                .size(DisclosureSize::M),
-                        )
-                        .child(
-                            Disclosure::new("gallery-disclosure-size-l")
-                                .summary("Size l")
-                                .size(DisclosureSize::L),
-                        )
-                        .child(
-                            Disclosure::new("gallery-disclosure-size-xl")
-                                .summary("Size xl")
-                                .size(DisclosureSize::Xl),
-                        ),
-                ),
+            v_flex().gap(px(8.0)).child(label("Size")).child(
+                row()
+                    .child(
+                        Disclosure::new("gallery-disclosure-size-m")
+                            .summary("Size m")
+                            .size(DisclosureSize::M),
+                    )
+                    .child(
+                        Disclosure::new("gallery-disclosure-size-l")
+                            .summary("Size l")
+                            .size(DisclosureSize::L),
+                    )
+                    .child(
+                        Disclosure::new("gallery-disclosure-size-xl")
+                            .summary("Size xl")
+                            .size(DisclosureSize::Xl),
+                    ),
+            ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Arrow position"))
-                .child(
-                    row()
-                        .child(
-                            Disclosure::new("gallery-disclosure-arrow-start")
-                                .summary("Arrow start")
-                                .arrow_position(DisclosureArrowPosition::Start),
-                        )
-                        .child(
-                            Disclosure::new("gallery-disclosure-arrow-end")
-                                .summary("Arrow end")
-                                .arrow_position(DisclosureArrowPosition::End),
-                        ),
-                ),
+            v_flex().gap(px(8.0)).child(label("Arrow position")).child(
+                row()
+                    .child(
+                        Disclosure::new("gallery-disclosure-arrow-start")
+                            .summary("Arrow start")
+                            .arrow_position(DisclosureArrowPosition::Start),
+                    )
+                    .child(
+                        Disclosure::new("gallery-disclosure-arrow-end")
+                            .summary("Arrow end")
+                            .arrow_position(DisclosureArrowPosition::End),
+                    ),
+            ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Disabled"))
-                .child(
-                    row()
-                        .child(
-                            Disclosure::new("gallery-disclosure-disabled")
-                                .summary("Disabled summary")
-                                .disabled(true),
-                        )
-                        .child(
-                            Disclosure::new("gallery-disclosure-disabled-expanded")
-                                .summary("Disabled, expanded")
-                                .disabled(true)
-                                .expanded(true)
-                                .child("Details are still visible while disabled."),
-                        ),
-                ),
+            v_flex().gap(px(8.0)).child(label("Disabled")).child(
+                row()
+                    .child(
+                        Disclosure::new("gallery-disclosure-disabled")
+                            .summary("Disabled summary")
+                            .disabled(true),
+                    )
+                    .child(
+                        Disclosure::new("gallery-disclosure-disabled-expanded")
+                            .summary("Disabled, expanded")
+                            .disabled(true)
+                            .expanded(true)
+                            .child("Details are still visible while disabled."),
+                    ),
+            ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Custom summary"))
-                .child(
-                    Disclosure::new("gallery-disclosure-custom")
-                        .expanded(true)
-                        .summary_element(
-                            h_flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(Icon::new(IconName::Gear).size_16())
-                                .child(Text::new("Custom summary with an icon"))
-                                .child(Text::new("Body-1").color(TextColor::Hint)),
-                        )
-                        .child("Custom summary content can be any element."),
-                ),
+            v_flex().gap(px(8.0)).child(label("Custom summary")).child(
+                Disclosure::new("gallery-disclosure-custom")
+                    .expanded(true)
+                    .summary_element(
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(Icon::new(IconName::Gear).size_16())
+                            .child(Text::new("Custom summary with an icon"))
+                            .child(Text::new("Body-1").color(TextColor::Hint)),
+                    )
+                    .child("Custom summary content can be any element."),
+            ),
         )
 }

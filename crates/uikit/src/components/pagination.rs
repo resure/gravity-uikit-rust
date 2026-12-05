@@ -138,14 +138,8 @@ fn numeration_list(page: usize, number_of_pages: usize) -> Vec<NumerationEntry> 
         list.insert(0, NumerationEntry::Page(page.saturating_sub(2).max(1)));
     }
     if page == number_of_pages {
-        list.insert(
-            0,
-            NumerationEntry::Page(page.saturating_sub(2).max(1)),
-        );
-        list.insert(
-            0,
-            NumerationEntry::Page(page.saturating_sub(3).max(1)),
-        );
+        list.insert(0, NumerationEntry::Page(page.saturating_sub(2).max(1)));
+        list.insert(0, NumerationEntry::Page(page.saturating_sub(3).max(1)));
     }
     list.push(NumerationEntry::Page(number_of_pages.max(1)));
 
@@ -248,10 +242,7 @@ impl Pagination {
     }
 
     /// Called with the next page number when a button is activated.
-    pub fn on_change(
-        mut self,
-        handler: impl Fn(&usize, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_change(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
     }
@@ -354,11 +345,7 @@ impl RenderOnce for Pagination {
                         let mut button = Button::new(format!("{}-page-{page_number}", self.id))
                             .label(page_number.to_string())
                             .size(self.size.button_size())
-                            .view(if is_current {
-                                primary_view
-                            } else {
-                                page_view
-                            })
+                            .view(if is_current { primary_view } else { page_view })
                             .selected(is_current);
                         let on_change = self.on_change.clone();
                         button = button.on_click(move |_, window, cx| {
@@ -449,7 +436,10 @@ mod tests {
         assert_eq!(number_of_pages(100, 950), 10);
         assert_eq!(number_of_pages(1, 1), 1);
         assert_eq!(number_of_pages(0, 5), 5);
-        assert_eq!(PaginationSize::ALL.map(PaginationSize::name), ["s", "m", "l", "xl"]);
+        assert_eq!(
+            PaginationSize::ALL.map(PaginationSize::name),
+            ["s", "m", "l", "xl"]
+        );
         assert_eq!(PaginationSize::L.button_size(), ButtonSize::L);
         assert_eq!(PaginationView::default(), PaginationView::Outlined);
         assert_eq!(PaginationView::Clear.name(), "clear");

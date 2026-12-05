@@ -4,7 +4,7 @@
 //! underlines, inline usage and a stateful click demo (desktop links call `on_click` instead of
 //! navigating).
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{App, Context, IntoElement, Render, Window, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{Link, LinkView};
@@ -54,9 +54,8 @@ impl Render for ClickDemo {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let click_demo = window.use_keyed_state("section-link-click", cx, |_, _cx| {
-        ClickDemo { clicks: 0 }
-    });
+    let click_demo =
+        window.use_keyed_state("section-link-click", cx, |_, _cx| ClickDemo { clicks: 0 });
 
     let views = row()
         .child(link("normal", "Normal", LinkView::Normal))

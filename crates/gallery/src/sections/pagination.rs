@@ -31,33 +31,27 @@ impl Render for PaginationDemo {
         v_flex()
             .gap(px(24.0))
             .child(
-                v_flex()
-                    .gap(px(8.0))
-                    .child(label("Default"))
-                    .child(
-                        Pagination::new("gallery-pagination-default", self.default_page)
-                            .page_size(100)
-                            .total(950)
-                            .compact(false)
-                            .on_change(cx.listener(|this, page: &usize, _, cx| {
-                                this.default_page = *page;
-                                cx.notify();
-                            })),
-                    ),
+                v_flex().gap(px(8.0)).child(label("Default")).child(
+                    Pagination::new("gallery-pagination-default", self.default_page)
+                        .page_size(100)
+                        .total(950)
+                        .compact(false)
+                        .on_change(cx.listener(|this, page: &usize, _, cx| {
+                            this.default_page = *page;
+                            cx.notify();
+                        })),
+                ),
             )
             .child(
-                v_flex()
-                    .gap(px(8.0))
-                    .child(label("Compact"))
-                    .child(
-                        Pagination::new("gallery-pagination-compact", self.compact_page)
-                            .page_size(1)
-                            .total(5)
-                            .on_change(cx.listener(|this, page: &usize, _, cx| {
-                                this.compact_page = *page;
-                                cx.notify();
-                            })),
-                    ),
+                v_flex().gap(px(8.0)).child(label("Compact")).child(
+                    Pagination::new("gallery-pagination-compact", self.compact_page)
+                        .page_size(1)
+                        .total(5)
+                        .on_change(cx.listener(|this, page: &usize, _, cx| {
+                            this.compact_page = *page;
+                            cx.notify();
+                        })),
+                ),
             )
             .child(
                 v_flex()
@@ -160,5 +154,7 @@ fn page_set(id: &'static str, total: usize) -> impl IntoElement {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_keyed_state("section-pagination", cx, |_window, _cx| PaginationDemo::new())
+    window.use_keyed_state("section-pagination", cx, |_window, _cx| {
+        PaginationDemo::new()
+    })
 }

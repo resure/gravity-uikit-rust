@@ -248,8 +248,9 @@ impl RenderOnce for Radio {
             }
             if !checked {
                 let hover_border = theme.color.line_generic_accent_hover;
-                indicator = indicator
-                    .group_hover(format!("radio-{id}"), move |style| style.border_color(hover_border));
+                indicator = indicator.group_hover(format!("radio-{id}"), move |style| {
+                    style.border_color(hover_border)
+                });
             }
         }
 

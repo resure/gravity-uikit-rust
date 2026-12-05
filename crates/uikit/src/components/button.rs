@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, Negate as _, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::components::loading::LoadingStripes;
@@ -582,10 +582,7 @@ impl Button {
     }
 
     /// A tooltip shown on hover.
-    pub fn tooltip(
-        mut self,
-        build: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-    ) -> Self {
+    pub fn tooltip(mut self, build: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
         self.tooltip = Some(Rc::new(build));
         self
     }
@@ -714,10 +711,18 @@ impl Button {
 
         // `.g-button_selected.g-button_view_*` overrides.
         let (text, text_hover, bg, bg_hover) = match view {
-            ButtonView::FlatSecondary => (c.text_brand_heavy, c.text_brand_heavy, c.base_selection, c.base_selection_hover),
-            ButtonView::OutlinedInfo | ButtonView::FlatInfo => {
-                (c.text_info_heavy, c.text_info_heavy, c.base_info_light, c.base_info_light_hover)
-            }
+            ButtonView::FlatSecondary => (
+                c.text_brand_heavy,
+                c.text_brand_heavy,
+                c.base_selection,
+                c.base_selection_hover,
+            ),
+            ButtonView::OutlinedInfo | ButtonView::FlatInfo => (
+                c.text_info_heavy,
+                c.text_info_heavy,
+                c.base_info_light,
+                c.base_info_light_hover,
+            ),
             ButtonView::OutlinedSuccess | ButtonView::FlatSuccess => (
                 c.text_positive_heavy,
                 c.text_positive_heavy,
@@ -823,7 +828,11 @@ impl RenderOnce for Button {
         if disabled && !loading {
             Self::disabled_style(view, &mut style);
         }
-        let text_color = if disabled { style.text_disabled } else { style.text };
+        let text_color = if disabled {
+            style.text_disabled
+        } else {
+            style.text
+        };
 
         let (corners, remove_left, remove_right) = pin.corners(size, theme);
         let font_family = theme.font_sans;
@@ -932,9 +941,7 @@ impl RenderOnce for Button {
             root = root.child(
                 LoadingStripes::new(background)
                     .stripe(background_hover)
-                    .id(ElementId::Name(
-                    format!("{id}-loading").into(),
-                )),
+                    .id(ElementId::Name(format!("{id}-loading").into())),
             );
         }
 

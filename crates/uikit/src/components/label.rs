@@ -577,9 +577,9 @@ impl RenderOnce for Label {
             root = root.opacity(0.7);
         }
         if is_interactive {
-            root = root.cursor_pointer().hover(move |style| {
-                style.bg(background_hover)
-            });
+            root = root
+                .cursor_pointer()
+                .hover(move |style| style.bg(background_hover));
         }
 
         if !disabled && loading {
@@ -666,8 +666,7 @@ impl RenderOnce for Label {
                 let handler = on_click.clone().unwrap();
                 let main_ring = focus_ring.clone();
                 let main_id = ElementId::Name(format!("{id}-main").into());
-                let focus_handle: FocusHandle =
-                    keyed_focus_handle(main_id.clone(), window, cx).0;
+                let focus_handle: FocusHandle = keyed_focus_handle(main_id.clone(), window, cx).0;
                 root = root.child(
                     text.id(main_id)
                         .cursor_pointer()
@@ -727,8 +726,7 @@ impl RenderOnce for Label {
             if is_button {
                 let addon_id = ElementId::Name(format!("{id}-addon").into());
                 let addon_ring = focus_ring.clone();
-                let focus_handle: FocusHandle =
-                    keyed_focus_handle(addon_id.clone(), window, cx).0;
+                let focus_handle: FocusHandle = keyed_focus_handle(addon_id.clone(), window, cx).0;
                 let mut button = addon()
                     .id(addon_id)
                     .cursor_pointer()

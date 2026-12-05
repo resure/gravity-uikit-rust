@@ -115,19 +115,37 @@ impl RenderOnce for Loader {
             .items_center()
             .flex_shrink_0()
             .child(
-                LoaderBar::new(ElementId::Name(format!("{id}-left").into()), bar_width, side_height, px(0.0), color)
-                    .phase(0.75)
-                    .animated(),
+                LoaderBar::new(
+                    ElementId::Name(format!("{id}-left").into()),
+                    bar_width,
+                    side_height,
+                    px(0.0),
+                    color,
+                )
+                .phase(0.75)
+                .animated(),
             )
             .child(
-                LoaderBar::new(ElementId::Name(format!("{id}-center").into()), bar_width, height, bar_width, color)
-                    .phase(0.5)
-                    .animated(),
+                LoaderBar::new(
+                    ElementId::Name(format!("{id}-center").into()),
+                    bar_width,
+                    height,
+                    bar_width,
+                    color,
+                )
+                .phase(0.5)
+                .animated(),
             )
             .child(
-                LoaderBar::new(ElementId::Name(format!("{id}-right").into()), bar_width, side_height, bar_width, color)
-                    .phase(0.25)
-                    .animated(),
+                LoaderBar::new(
+                    ElementId::Name(format!("{id}-right").into()),
+                    bar_width,
+                    side_height,
+                    bar_width,
+                    color,
+                )
+                .phase(0.25)
+                .animated(),
             )
     }
 }

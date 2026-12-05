@@ -5,8 +5,8 @@
 
 use gpui::{App, IntoElement, Window, div, prelude::*, px};
 
-use gravity_uikit::prelude::*;
 use gravity_uikit::popup::PopupPlacement;
+use gravity_uikit::prelude::*;
 use gravity_uikit::{Button, ButtonView, Popover, Text};
 
 fn caption(text: &'static str) -> impl IntoElement {
@@ -16,12 +16,7 @@ fn caption(text: &'static str) -> impl IntoElement {
 }
 
 fn content(text: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui::AnyElement {
-    move |_window, _cx| {
-        div()
-            .p(px(10.0))
-            .child(Text::new(text))
-            .into_any_element()
-    }
+    move |_window, _cx| div().p(px(10.0)).child(Text::new(text)).into_any_element()
 }
 
 pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {

@@ -26,6 +26,23 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
         (TextVariant::Code1, "code-1"),
         (TextVariant::CodeInline1, "code-inline-1"),
     ];
+    // The display variants are large enough that the full pangram overflows the gallery window,
+    // so they get a shorter sample (the metrics are what the section demonstrates).
+    let sample = |variant: TextVariant| {
+        if matches!(
+            variant,
+            TextVariant::Display1
+                | TextVariant::Display2
+                | TextVariant::Display3
+                | TextVariant::Display4
+                | TextVariant::Header1
+                | TextVariant::Header2
+        ) {
+            "The quick brown fox jumps over the lazy dog."
+        } else {
+            "Almost before we knew it, we had left the ground."
+        }
+    };
     let mut list = gravity_uikit::v_flex().gap(px(8.0));
     for (variant, name) in variants {
         list = list.child(
@@ -39,10 +56,7 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
                             .color(TextColor::Hint),
                     ),
                 )
-                .child(
-                    Text::new("Almost before we knew it, we had left the ground.")
-                        .variant(variant),
-                ),
+                .child(Text::new(sample(variant)).variant(variant)),
         );
     }
 

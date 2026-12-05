@@ -1,17 +1,70 @@
 //! Gallery section: Icons.
 //!
-//! Shows the first N icons of the complete embedded `@gravity-ui/icons` set. The gallery CLI
-//! can select this section for a full visual regression shot.
+//! Mirrors the Gravity UI Storybook "Icon" stories: the default 16px icon, the size story
+//! (16/24/36px gears) and the inherited text colour (the port paints icons with the surrounding
+//! text colour; an explicit [`Icon::color`] is only needed on coloured surfaces). Below that it
+//! shows the first N icons of the complete embedded `@gravity-ui/icons` set for visual regression.
 
-use gpui::{App, IntoElement, Window, prelude::*, px};
+use gpui::{App, IntoElement, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 
 /// How many icons to show (the set has 809; the gallery keeps the page printable).
 const SHOWN: usize = 128;
 
+fn caption(text: &'static str) -> impl IntoElement {
+    Text::new(text)
+        .variant(TextVariant::Caption2)
+        .color(TextColor::Secondary)
+}
+
 pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
     let theme = cx.theme();
+
+    // Gravity's `Size` story: the same icon at 16, 24 and 36px.
+    let sizes = h_flex()
+        .items_center()
+        .gap(px(24.0))
+        .child(Icon::new(IconName::Gear).size(px(16.0)))
+        .child(Icon::new(IconName::Gear).size(px(24.0)))
+        .child(Icon::new(IconName::Gear).size(px(36.0)));
+
+    // Icons inherit the surrounding text colour (`currentColor` in the web component).
+    let colors = h_flex()
+        .items_center()
+        .gap(px(24.0))
+        .child(
+            div()
+                .text_color(theme.color.text_primary)
+                .child(Icon::new(IconName::Gear).size_16()),
+        )
+        .child(
+            div()
+                .text_color(theme.color.text_brand)
+                .child(Icon::new(IconName::Gear).size_16()),
+        )
+        .child(
+            div()
+                .text_color(theme.color.text_danger)
+                .child(Icon::new(IconName::Gear).size_16()),
+        )
+        .child(
+            div()
+                .text_color(theme.color.text_hint)
+                .child(Icon::new(IconName::Gear).size_16()),
+        )
+        .child(
+            div()
+                .p(px(4.0))
+                .rounded(theme.radius.s)
+                .bg(theme.color.base_brand)
+                .child(
+                    Icon::new(IconName::Gear)
+                        .size_16()
+                        .color(theme.color.text_brand_contrast),
+                ),
+        );
+
     let mut grid = h_flex().flex_wrap().gap(px(12.0));
     for icon in IconName::ALL.iter().take(SHOWN) {
         grid = grid.child(
@@ -38,5 +91,30 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
                 ),
         );
     }
-    grid
+
+    gravity_uikit::v_flex()
+        .gap(px(20.0))
+        .child(
+            h_flex()
+                .items_start()
+                .gap(px(48.0))
+                .child(
+                    v_flex()
+                        .gap(px(8.0))
+                        .child(caption("Size (16 / 24 / 36)"))
+                        .child(sizes),
+                )
+                .child(
+                    v_flex()
+                        .gap(px(8.0))
+                        .child(caption("Inherited text colour"))
+                        .child(colors),
+                ),
+        )
+        .child(
+            v_flex()
+                .gap(px(8.0))
+                .child(caption("Icon set (first 128 of 809)"))
+                .child(grid),
+        )
 }

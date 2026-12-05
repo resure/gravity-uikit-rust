@@ -159,11 +159,7 @@ impl RenderOnce for Overlay {
 /// element tree (see [`gpui::deferred`]), so it is not clipped by scroll containers.
 ///
 /// `priority` selects the stacking order; use the constants in [`layer`].
-pub(crate) fn window_layer(
-    window: &Window,
-    priority: usize,
-    child: impl IntoElement,
-) -> Deferred {
+pub(crate) fn window_layer(window: &Window, priority: usize, child: impl IntoElement) -> Deferred {
     let viewport = window.viewport_size();
     deferred(
         anchored()

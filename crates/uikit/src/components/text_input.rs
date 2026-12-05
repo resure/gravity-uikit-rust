@@ -64,7 +64,7 @@ use gpui::{
     FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     ParentElement, Pixels, Point, Render, RenderOnce, ScrollDelta, ScrollWheelEvent, SharedString,
-    StatefulInteractiveElement, Styled, Style, Subscription, Task, TextAlign, TextRun,
+    StatefulInteractiveElement, Style, Styled, Subscription, Task, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
     size,
 };
@@ -953,10 +953,7 @@ impl TextLayout {
             .shaped
             .position_for_index(local, self.line_height)
             .unwrap_or_default();
-        point(
-            position.x,
-            position.y + self.paragraph_top(paragraph_index),
-        )
+        point(position.x, position.y + self.paragraph_top(paragraph_index))
     }
 
     /// The byte range of the visual line that contains `offset`.
@@ -1818,7 +1815,13 @@ impl TextInputState {
     }
 
     /// Increment/decrement a numeric value (used by [`crate::NumberInput`]).
-    pub fn step_by(&mut self, steps: i32, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn step_by(
+        &mut self,
+        steps: i32,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editable() {
             return;
         }
@@ -1856,7 +1859,10 @@ impl TextInputState {
             let next = match parsed {
                 Some(value) if value.is_finite() => {
                     let clamped = value.clamp(config.min, config.max);
-                    format_number(format_step_precision(clamped, config.step), config.allow_decimal)
+                    format_number(
+                        format_step_precision(clamped, config.step),
+                        config.allow_decimal,
+                    )
                 }
                 _ => String::new(),
             };
@@ -1943,26 +1949,28 @@ impl TextInputState {
         if focused {
             if self.blink_task.is_none() {
                 self.cursor_visible = true;
-                self.blink_task = Some(cx.spawn(async move |this, cx| loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(530))
-                        .await;
-                    let keep_going = this
-                        .update(cx, |state, cx| {
-                            if state.blink_task.is_none() {
-                                return false;
-                            }
-                            if state.edit.has_selection() {
-                                state.cursor_visible = false;
-                            } else {
-                                state.cursor_visible = !state.cursor_visible;
-                            }
-                            cx.notify();
-                            true
-                        })
-                        .unwrap_or(false);
-                    if !keep_going {
-                        break;
+                self.blink_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(530))
+                            .await;
+                        let keep_going = this
+                            .update(cx, |state, cx| {
+                                if state.blink_task.is_none() {
+                                    return false;
+                                }
+                                if state.edit.has_selection() {
+                                    state.cursor_visible = false;
+                                } else {
+                                    state.cursor_visible = !state.cursor_visible;
+                                }
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
                     }
                 }));
             }
@@ -2100,7 +2108,12 @@ impl EntityInputHandler for TextInputState {
         Some(Bounds::from_corners(
             point(origin.x + start.x, origin.y + start.y),
             point(
-                origin.x + if end.y == start.y { end.x } else { layout.width },
+                origin.x
+                    + if end.y == start.y {
+                        end.x
+                    } else {
+                        layout.width
+                    },
                 origin.y + end.y + layout.line_height,
             ),
         ))
@@ -2114,7 +2127,10 @@ impl EntityInputHandler for TextInputState {
     ) -> Option<usize> {
         let layout = self.last_layout.as_ref()?;
         let bounds = self.last_bounds.as_ref()?;
-        let origin = point(bounds.origin.x - self.scroll.x, bounds.origin.y - self.scroll.y);
+        let origin = point(
+            bounds.origin.x - self.scroll.x,
+            bounds.origin.y - self.scroll.y,
+        );
         let local = point(position.x - origin.x, position.y - origin.y);
         let display = layout.index_for_point(local);
         Some(utf8_offset_to_utf16(
@@ -2227,14 +2243,20 @@ impl InputElement {
         let display = state.display_text();
         let placeholder = display.is_empty();
         let (text, color) = if placeholder {
-            (self.config.placeholder.clone(), self.config.placeholder_color)
+            (
+                self.config.placeholder.clone(),
+                self.config.placeholder_color,
+            )
         } else {
             (display, self.config.text_color)
         };
         let marked = if placeholder {
             None
         } else {
-            state.marked_range.as_ref().map(|range| state.display_range(range))
+            state
+                .marked_range
+                .as_ref()
+                .map(|range| state.display_range(range))
         };
         let runs = text_runs(&self.config, color, marked, text.len());
         let line_height = self.config.line_height;
@@ -2284,10 +2306,12 @@ impl Element for InputElement {
             let layout_id = window.request_measured_layout(
                 style,
                 move |known_dimensions, available_space, window, cx| {
-                    let width = known_dimensions.width.unwrap_or(match available_space.width {
-                        AvailableSpace::Definite(width) => width,
-                        AvailableSpace::MinContent | AvailableSpace::MaxContent => px(0.0),
-                    });
+                    let width = known_dimensions
+                        .width
+                        .unwrap_or(match available_space.width {
+                            AvailableSpace::Definite(width) => width,
+                            AvailableSpace::MinContent | AvailableSpace::MaxContent => px(0.0),
+                        });
                     let mut rows = config.min_rows.max(1);
                     if width > px(0.0) {
                         let element = InputElement {
@@ -2323,7 +2347,14 @@ impl Element for InputElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let layout = self.shape(window, cx, bounds.size.width);
-        let (content_cursor, display_selection, stored_scroll, focused, has_selection, cursor_visible) = {
+        let (
+            content_cursor,
+            display_selection,
+            stored_scroll,
+            focused,
+            has_selection,
+            cursor_visible,
+        ) = {
             let state = self.state.read(cx);
             (
                 state.display_offset(state.edit.cursor()),
@@ -2431,7 +2462,9 @@ impl Element for InputElement {
             if !state.read(cx).selecting {
                 return;
             }
-            state.update(cx, |state, cx| state.extend_selection_to(event.position, cx));
+            state.update(cx, |state, cx| {
+                state.extend_selection_to(event.position, cx)
+            });
         });
         let state = self.state.clone();
         window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
@@ -2502,10 +2535,9 @@ impl Render for TextInputState {
         self.sync_cursor_blink(window, cx);
         if self.blur_subscription.is_none() {
             let handle = self.focus_handle.clone();
-            self.blur_subscription =
-                Some(cx.on_blur(&handle, window, |state, window, cx| {
-                    state.commit_on_blur(window, cx);
-                }));
+            self.blur_subscription = Some(cx.on_blur(&handle, window, |state, window, cx| {
+                state.commit_on_blur(window, cx);
+            }));
         }
 
         let config = self.config.clone();
@@ -2526,15 +2558,10 @@ impl Render for TextInputState {
             .when(!config.multiline, |element| element.h_full())
             .when(config.multiline, |element| element.items_start());
 
-        root = root.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(InputElement {
-                    state: entity.clone(),
-                    config: config.clone(),
-                }),
-        );
+        root = root.child(div().flex_1().min_w_0().child(InputElement {
+            state: entity.clone(),
+            config: config.clone(),
+        }));
 
         if config.clearable && has_value && !config.disabled && !config.read_only {
             let state = entity.clone();
@@ -2594,11 +2621,7 @@ impl Render for TextInputState {
                     .rounded(radius)
                     .cursor_pointer()
                     .text_color(base_color)
-                    .hover(move |style| {
-                        style
-                            .text_color(hover_color)
-                            .bg(hover_background)
-                    })
+                    .hover(move |style| style.text_color(hover_color).bg(hover_background))
                     .child(Icon::new(icon).size(icon_size).color(base_color))
                     .on_click(move |_event, _window, cx| {
                         state.update(cx, |state, cx| {
@@ -3002,9 +3025,7 @@ impl InputProps {
                 element
                     .hover(move |style| style.border_color(border_hover))
                     .in_focus(move |style| {
-                        style
-                            .border_color(border_focus)
-                            .shadow(focus_ring.clone())
+                        style.border_color(border_focus).shadow(focus_ring.clone())
                     })
             })
             .when(remove_left, |element| element.border_l_0())
@@ -3079,9 +3100,7 @@ impl InputProps {
 
         if (invalid && self.error_message.is_some()) || self.hint.is_some() {
             let mut additional = div().flex().flex_row().justify_between().w_full();
-            if invalid
-                && let Some(message) = self.error_message.clone()
-            {
+            if invalid && let Some(message) = self.error_message.clone() {
                 additional = additional.child(
                     div().mt(px(2.0)).child(
                         Text::new(message)
@@ -3461,10 +3480,7 @@ mod tests {
         };
         assert_eq!(filter_insert(decimal, "", &(0..0), "1.25"), "1.25");
         assert_eq!(filter_insert(decimal, "1.2", &(3..3), "3"), "3");
-        assert_eq!(
-            filter_insert(decimal, "", &(0..0), "-$123.45k"),
-            "-123.45"
-        );
+        assert_eq!(filter_insert(decimal, "", &(0..0), "-$123.45k"), "-123.45");
     }
 
     #[test]
@@ -3495,10 +3511,7 @@ mod tests {
         assert_eq!(utf16_offset_to_utf8(&text, 10), text.len());
         assert_eq!(utf8_offset_to_utf16(&text, 1), 1);
         assert_eq!(utf8_range_to_utf16(&text, &(1..1 + family.len())), 1..9);
-        assert_eq!(
-            utf16_range_to_utf8(&text, &(1..9)),
-            1..1 + family.len()
-        );
+        assert_eq!(utf16_range_to_utf8(&text, &(1..9)), 1..1 + family.len());
     }
 
     #[test]

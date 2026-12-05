@@ -36,11 +36,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, DispatchPhase, Edges, Element, ElementId, Entity,
-    FocusHandle, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
-    Point, RenderOnce, SharedString, Style, TextRun, Window, div, fill, point, prelude::*, px,
-    quad, relative, size,
+    App, BorderStyle, Bounds, DispatchPhase, Edges, Element, ElementId, Entity, FocusHandle,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point,
+    RenderOnce, SharedString, Style, TextRun, Window, div, fill, point, prelude::*, px, quad,
+    relative, size,
 };
 
 use crate::styling::keyed_focus_handle;
@@ -830,9 +830,8 @@ impl Element for SliderElement {
         let track_width = (bounds.size.width - padding * 2.0).max(px(1.0));
         let track_top = bounds.origin.y + config.tooltip_area;
         let rail_y = track_top + slider_size.track_padding();
-        let x_for = |value: f32| {
-            track_left + track_width * value_fraction(value, config.min, config.span)
-        };
+        let x_for =
+            |value: f32| track_left + track_width * value_fraction(value, config.min, config.span);
 
         let rail_color = if config.disabled {
             colors.rail_disabled
@@ -1102,10 +1101,7 @@ fn register_mouse_interaction(
             bounds.origin.x,
             bounds.origin.y + tooltip_area - config.size.handle_size() / 2.0,
         ),
-        size(
-            bounds.size.width,
-            config.size.handle_size() * 2.0,
-        ),
+        size(bounds.size.width, config.size.handle_size() * 2.0),
     );
     let min = config.min;
     let max = config.max;
@@ -1213,10 +1209,7 @@ fn register_mouse_interaction(
         else {
             return;
         };
-        let base = up_interaction
-            .read(cx)
-            .local_value
-            .unwrap_or(value);
+        let base = up_interaction.read(cx).local_value.unwrap_or(value);
         let target = value_at_x(
             event.position.x,
             track_left,
@@ -1378,7 +1371,10 @@ mod tests {
             0.0,
             100.0,
         );
-        assert_eq!(marks, vec![(20.0, "20%".to_string()), (50.0, "50%".to_string())]);
+        assert_eq!(
+            marks,
+            vec![(20.0, "20%".to_string()), (50.0, "50%".to_string())]
+        );
     }
 
     #[test]
@@ -1387,8 +1383,7 @@ mod tests {
         assert!((start - 0.0).abs() < f32::EPSILON);
         assert!((end - 0.25).abs() < f32::EPSILON);
 
-        let (start, end) =
-            fill_fractions(SliderValue::Single(25.0), 0.0, 100.0, false, Some(50.0));
+        let (start, end) = fill_fractions(SliderValue::Single(25.0), 0.0, 100.0, false, Some(50.0));
         assert!((start - 0.25).abs() < f32::EPSILON);
         assert!((end - 0.5).abs() < f32::EPSILON);
 

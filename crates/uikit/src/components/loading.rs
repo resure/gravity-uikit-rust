@@ -150,11 +150,7 @@ fn clip_x(points: &[(Pixels, Pixels)], min: Pixels, max: Pixels) -> Vec<(Pixels,
         output
     }
 
-    fn intersect_x(
-        a: (Pixels, Pixels),
-        b: (Pixels, Pixels),
-        boundary: Pixels,
-    ) -> (Pixels, Pixels) {
+    fn intersect_x(a: (Pixels, Pixels), b: (Pixels, Pixels), boundary: Pixels) -> (Pixels, Pixels) {
         let delta = b.0 - a.0;
         let t = if delta == px(0.0) {
             0.0
@@ -233,7 +229,11 @@ fn paint_spinner(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mu
     // Gravity's Spin is a 3/4 ring; fade the tail so the rotation is visible.
     let sweep = std::f32::consts::TAU * 0.75;
     let segments = 40;
-    let mut path = PathBuilder::stroke(if size > px(20.0) { px(1.5) } else { size * 0.08 });
+    let mut path = PathBuilder::stroke(if size > px(20.0) {
+        px(1.5)
+    } else {
+        size * 0.08
+    });
     for index in 0..=segments {
         let t = index as f32 / segments as f32;
         let angle = start_angle + sweep * t;

@@ -44,9 +44,11 @@ impl TabsDemo {
     }
 
     fn active(&self, key: &'static str) -> SharedString {
-        self.active.get(key).cloned().unwrap_or_else(|| "first".into())
+        self.active
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| "first".into())
     }
-
 }
 
 impl Render for TabsDemo {
@@ -71,56 +73,52 @@ impl Render for TabsDemo {
         v_flex()
             .gap(px(24.0))
             .child(
-                v_flex()
-                    .gap(px(8.0))
-                    .child(label("Default"))
-                    .child(
-                        Tabs::new("gallery-default")
-                            .active(default_active)
-                            .items(default_items())
-                            .on_change(cx.listener(|this, id: &SharedString, _, cx| {
-                                this.active.insert(DEFAULT_ID, id.clone());
-                                cx.notify();
-                            })),
-                    ),
+                v_flex().gap(px(8.0)).child(label("Default")).child(
+                    Tabs::new("gallery-default")
+                        .active(default_active)
+                        .items(default_items())
+                        .on_change(cx.listener(|this, id: &SharedString, _, cx| {
+                            this.active.insert(DEFAULT_ID, id.clone());
+                            cx.notify();
+                        })),
+                ),
             )
             .child(
-                v_flex()
-                    .gap(px(8.0))
-                    .child(label("Icon"))
-                    .child(
-                        Tabs::new("gallery-icon")
-                            .active(icon_active)
-                            .items(default_items().into_iter().map(|item| {
-                                item.icon(IconName::Flame)
-                            }))
-                            .on_change(cx.listener(|this, id: &SharedString, _, cx| {
-                                this.active.insert(ICON_ID, id.clone());
-                                cx.notify();
-                            })),
-                    ),
+                v_flex().gap(px(8.0)).child(label("Icon")).child(
+                    Tabs::new("gallery-icon")
+                        .active(icon_active)
+                        .items(
+                            default_items()
+                                .into_iter()
+                                .map(|item| item.icon(IconName::Flame)),
+                        )
+                        .on_change(cx.listener(|this, id: &SharedString, _, cx| {
+                            this.active.insert(ICON_ID, id.clone());
+                            cx.notify();
+                        })),
+                ),
             )
             .child(
-                v_flex()
-                    .gap(px(8.0))
-                    .child(label("Counter"))
-                    .child(
-                        Tabs::new("gallery-counter")
-                            .active(counter_active)
-                            .items(default_items().into_iter().enumerate().map(
-                                |(index, item)| {
+                v_flex().gap(px(8.0)).child(label("Counter")).child(
+                    Tabs::new("gallery-counter")
+                        .active(counter_active)
+                        .items(
+                            default_items()
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, item)| {
                                     if item.is_disabled() {
                                         item
                                     } else {
                                         item.counter_value(index + 1)
                                     }
-                                },
-                            ))
-                            .on_change(cx.listener(|this, id: &SharedString, _, cx| {
-                                this.active.insert(COUNTER_ID, id.clone());
-                                cx.notify();
-                            })),
-                    ),
+                                }),
+                        )
+                        .on_change(cx.listener(|this, id: &SharedString, _, cx| {
+                            this.active.insert(COUNTER_ID, id.clone());
+                            cx.notify();
+                        })),
+                ),
             )
             .child(
                 v_flex()
@@ -166,12 +164,10 @@ impl Render for TabsDemo {
                             Tabs::new("gallery-overflow-wrap")
                                 .active(overflow_wrap_active)
                                 .items(default_items())
-                                .on_change(cx.listener(
-                                    |this, id: &SharedString, _, cx| {
-                                        this.active.insert(OVERFLOW_WRAP_ID, id.clone());
-                                        cx.notify();
-                                    },
-                                )),
+                                .on_change(cx.listener(|this, id: &SharedString, _, cx| {
+                                    this.active.insert(OVERFLOW_WRAP_ID, id.clone());
+                                    cx.notify();
+                                })),
                         ),
                     )
                     .child(label("Content overflow: scroll"))
@@ -181,12 +177,10 @@ impl Render for TabsDemo {
                                 .active(overflow_scroll_active)
                                 .overflow(TabsOverflow::Scroll)
                                 .items(default_items())
-                                .on_change(cx.listener(
-                                    |this, id: &SharedString, _, cx| {
-                                        this.active.insert(OVERFLOW_SCROLL_ID, id.clone());
-                                        cx.notify();
-                                    },
-                                )),
+                                .on_change(cx.listener(|this, id: &SharedString, _, cx| {
+                                    this.active.insert(OVERFLOW_SCROLL_ID, id.clone());
+                                    cx.notify();
+                                })),
                         ),
                     ),
             )

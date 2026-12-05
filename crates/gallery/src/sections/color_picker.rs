@@ -53,13 +53,10 @@ impl Render for ColorPickerDemo {
                             .on_update({
                                 let entity = cx.entity().downgrade();
                                 move |value, _window, cx| {
-                                    let _ = entity.update(
-                                        cx,
-                                        |this: &mut ColorPickerDemo, cx| {
-                                            this.color = value;
-                                            cx.notify();
-                                        },
-                                    );
+                                    let _ = entity.update(cx, |this: &mut ColorPickerDemo, cx| {
+                                        this.color = value;
+                                        cx.notify();
+                                    });
                                 }
                             }),
                     ),
@@ -149,7 +146,7 @@ impl Render for ColorPickerDemo {
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-color-picker", cx, |_, _cx| ColorPickerDemo {
-            color: "#640a14".into(),
-            panel_color: "#640a14".into(),
-        })
+        color: "#640a14".into(),
+        panel_color: "#640a14".into(),
+    })
 }

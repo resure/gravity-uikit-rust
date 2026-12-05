@@ -76,8 +76,12 @@ translation where GPUI allows it:
 
 ## Gallery
 
-`crates/gallery` is a live showcase and visual-regression harness for every component, with both
-themes:
+`crates/gallery` is a live showcase and visual-regression harness for every ported component, with
+both themes:
+
+![Gallery, light theme](docs/screenshots/gallery-light.png)
+
+![Gallery, dark theme](docs/screenshots/gallery-dark.png)
 
 ```bash
 cargo run -p gravity-uikit-gallery                             # all sections, follows OS theme
@@ -90,7 +94,23 @@ For automated screenshots on macOS (uses `screencapture`):
 ```bash
 scripts/capture.sh /tmp/alert-light.png --section alert --theme light --bare
 scripts/capture_all.sh /tmp/gallery-shots                      # every section, light + dark
+scripts/verify.sh                                              # fmt + check + tests + docs + screenshots
 ```
+
+### Development without focus stealing
+
+Debug builds of the gallery launch in the background: the window renders and can be captured, but
+macOS keeps your current app focused (the gallery switches to the accessory activation policy, not
+just `WindowOptions.focus = false`). Release builds are normal foreground apps.
+
+```bash
+cargo run -p gravity-uikit-gallery                                # debug: background launch
+GRAVITY_FOCUS=1 cargo run -p gravity-uikit-gallery                # force foreground
+GRAVITY_NO_FOCUS=1 cargo run -p gravity-uikit-gallery             # force background
+cargo run -p gravity-uikit-gallery -- --focus                     # same via CLI flag
+```
+
+All capture scripts set `GRAVITY_NO_FOCUS=1`, so screenshots never yank focus.
 
 Reference screenshots of the real web components can be captured from the Gravity UI Storybook
 (`cd ../uikit && npm run start`) into `reference/` with `scripts/reference_shots.cjs`, and
@@ -118,12 +138,31 @@ not yet ported.
 ## Components
 
 See [`docs/PARITY.md`](docs/PARITY.md) for the component-by-component porting status, the Gravity
-source each one mirrors, and documented deviations. As of the current port the library covers the
-everyday desktop component set: buttons, text and typography, cards, labels/tags, links, avatars,
-user cells, alerts, progress, loaders/spinners, skeletons, checkboxes, radios, switches, inputs
-and text areas, number/PIN inputs, sliders, selects, menus, tabs, breadcrumbs, pagination,
-accordions, disclosure, steppers, modals/dialogs, drawers/sheets, popups, popovers, tooltips,
-toasts, palettes/colour pickers, lists, tables, file drop zones and more.
+source each one mirrors, and documented deviations. The port covers the complete
+`@gravity-ui/uikit` component set that makes sense on the desktop plus two extensions:
+
+* **Inputs**: Button, Checkbox, Radio, RadioGroup, SegmentedRadioGroup, Switch, TextInput,
+  TextArea, PasswordInput, NumberInput, PinInput, Slider, Select, ClipboardButton, FileDropZone,
+  FilePreview.
+* **Data display**: Card, Label (tag), Avatar, AvatarStack, User, UserLabel, DefinitionList, List,
+  Table (extension), Toc, PlaceholderContainer.
+* **Feedback**: Alert, Progress, Spin, Loader, Skeleton, HelpMark, Hotkey, ArrowToggle.
+* **Navigation**: Tabs, Breadcrumbs, Pagination, Accordion, Disclosure, Stepper, Menu/DropdownMenu,
+  ActionsPanel.
+* **Overlays**: Popup, Popover, Tooltip, Modal, Dialog, Drawer, Sheet, Toaster, ColorPicker,
+  Palette.
+* **Utilities**: Link, Divider, ControlLabel, CopyToClipboard.
+* **Foundations**: Text/typography scale, Icon (809 icons), design tokens, light/dark themes.
+
+The TextInput family contains a real text-editing state machine (cursor, selection, clipboard, IME,
+key bindings) so inputs behave like native desktop fields rather than rendered placeholders.
+
+![Menu component](docs/screenshots/menu-light.png)
+
+Status: `cargo test -p gravity-uikit` runs 150+ unit tests plus 60+ doctests; `scripts/verify.sh`
+additionally checks formatting, docs and captures the full light/dark gallery matrix. Every
+component's visuals were compared against the real Gravity UI Storybook (reference screenshots are
+committed under `reference/`).
 
 ## Repository layout
 
@@ -133,8 +172,9 @@ crates/gallery   showcase app + screenshot harness
 assets/gravity   verbatim Gravity theme CSS (generator input)
 assets/icons     @gravity-ui/icons SVGs (MIT)
 assets/fonts     Inter faces (SIL OFL 1.1)
-reference/       screenshots of the web components used as the visual baseline
-scripts/         theme generator, capture & reference tooling
+reference/       screenshots of the web components used as the visual baseline (+ comparisons)
+docs/            parity table, architecture notes, screenshots
+scripts/         theme generator, capture/reference tooling, verification
 ```
 
 ## License

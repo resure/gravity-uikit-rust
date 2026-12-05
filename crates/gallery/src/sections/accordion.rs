@@ -32,10 +32,12 @@ impl Render for AccordionDemo {
                         this.expanded = keys.to_vec();
                         cx.notify();
                     }))
-                    .item(AccordionItem::new("one", "Item 1").child("Item 1"))
-                    .item(AccordionItem::new("two", "Item 2").child("Item 2"))
-                    .item(AccordionItem::new("three", "Item 3").child("Item 3"))
-                    .item(AccordionItem::new("four", "Item 4").child("Item 4")),
+                    .item(AccordionItem::new("one", "Item 1").child("Content of the first item."))
+                    .item(AccordionItem::new("two", "Item 2").child("Content of the second item."))
+                    .item(AccordionItem::new("three", "Item 3").child("Content of the third item."))
+                    .item(
+                        AccordionItem::new("four", "Item 4").child("Content of the fourth item."),
+                    ),
             )
     }
 }
@@ -48,9 +50,18 @@ fn label(text: &'static str) -> impl IntoElement {
 
 fn accordion(id: &'static str) -> Accordion {
     Accordion::new(id)
-        .item(AccordionItem::new("item-1", "Accordion header 1").child("Content of the first accordion item."))
-        .item(AccordionItem::new("item-2", "Accordion header 2").child("Content of the second accordion item."))
-        .item(AccordionItem::new("item-3", "Accordion header 3").child("Content of the third accordion item."))
+        .item(
+            AccordionItem::new("item-1", "Accordion header 1")
+                .child("Content of the first accordion item."),
+        )
+        .item(
+            AccordionItem::new("item-2", "Accordion header 2")
+                .child("Content of the second accordion item."),
+        )
+        .item(
+            AccordionItem::new("item-3", "Accordion header 3")
+                .child("Content of the third accordion item."),
+        )
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -59,19 +70,19 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     });
 
     let size_accordion = |id: &'static str, size: AccordionSize| {
-        v_flex()
-            .gap(px(8.0))
-            .child(label(size.name()))
-            .child(
-                Accordion::new(id)
-                    .size(size)
-                    .item(AccordionItem::new("settings", "Settings Configuration").child(
-                        Text::new("Configure your application settings and preferences."),
-                    ))
-                    .item(AccordionItem::new("users", "User Management").child(Text::new(
-                        "Manage users, roles, and permissions.",
-                    ))),
-            )
+        v_flex().gap(px(8.0)).child(label(size.name())).child(
+            Accordion::new(id)
+                .size(size)
+                .item(
+                    AccordionItem::new("settings", "Settings Configuration").child(Text::new(
+                        "Configure your application settings and preferences.",
+                    )),
+                )
+                .item(
+                    AccordionItem::new("users", "User Management")
+                        .child(Text::new("Manage users, roles, and permissions.")),
+                ),
+        )
     };
 
     v_flex()
@@ -89,20 +100,23 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(accordion("gallery-accordion-expanded").expanded(["item-2"])),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Disabled item"))
-                .child(
-                    Accordion::new("gallery-accordion-disabled")
-                        .expanded(["first"])
-                        .item(AccordionItem::new("first", "First Item").child("Content of the first item."))
-                        .item(
-                            AccordionItem::new("second", "Second Item (disabled)")
-                                .disabled(true)
-                                .child("Content of the second item."),
-                        )
-                        .item(AccordionItem::new("third", "Third Item").child("Content of the third item.")),
-                ),
+            v_flex().gap(px(8.0)).child(label("Disabled item")).child(
+                Accordion::new("gallery-accordion-disabled")
+                    .expanded(["first"])
+                    .item(
+                        AccordionItem::new("first", "First Item")
+                            .child("Content of the first item."),
+                    )
+                    .item(
+                        AccordionItem::new("second", "Second Item (disabled)")
+                            .disabled(true)
+                            .child("Content of the second item."),
+                    )
+                    .item(
+                        AccordionItem::new("third", "Third Item")
+                            .child("Content of the third item."),
+                    ),
+            ),
         )
         .child(demo)
         .child(
@@ -121,7 +135,10 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .gap(px(8.0))
                         .w(px(520.0))
                         .child(label("View: top-bottom"))
-                        .child(accordion("gallery-accordion-top-bottom").view(AccordionView::TopBottom)),
+                        .child(
+                            accordion("gallery-accordion-top-bottom")
+                                .view(AccordionView::TopBottom),
+                        ),
                 ),
         )
         .child(
@@ -130,12 +147,17 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(label("Size"))
                 .child(size_accordion("gallery-accordion-size-m", AccordionSize::M))
                 .child(size_accordion("gallery-accordion-size-l", AccordionSize::L))
-                .child(size_accordion("gallery-accordion-size-xl", AccordionSize::Xl)),
+                .child(size_accordion(
+                    "gallery-accordion-size-xl",
+                    AccordionSize::Xl,
+                )),
         )
         .child(
             v_flex()
                 .gap(px(8.0))
-                .child(label("Custom summary (description and icon, arrow position start)"))
+                .child(label(
+                    "Custom summary (description and icon, arrow position start)",
+                ))
                 .child(
                     Accordion::new("gallery-accordion-custom")
                         .arrow_position(AccordionArrowPosition::Start)

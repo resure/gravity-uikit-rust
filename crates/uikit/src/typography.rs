@@ -366,11 +366,7 @@ impl RenderOnce for Text {
         let metrics = self.variant.metrics(theme);
         let mut text = div()
             .text_metrics(metrics, theme)
-            .text_color(
-                self.color
-                    .unwrap_or(TextColor::Primary)
-                    .color(theme),
-            );
+            .text_color(self.color.unwrap_or(TextColor::Primary).color(theme));
 
         if let Some(weight) = self.weight {
             text = text.font_weight(weight);
@@ -435,7 +431,12 @@ mod tests {
     #[test]
     fn all_variants_exist_in_the_typography_scale() {
         let theme = Theme::light();
-        let mut known: Vec<&str> = theme.typography.all().iter().map(|(name, _)| *name).collect();
+        let mut known: Vec<&str> = theme
+            .typography
+            .all()
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
         known.sort();
         for variant in [
             TextVariant::Display1,

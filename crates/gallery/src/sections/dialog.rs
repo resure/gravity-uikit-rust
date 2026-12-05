@@ -3,10 +3,10 @@
 //! Mirrors the Gravity UI Storybook "Dialog" stories: header, body and footer controls over the
 //! modal backdrop. The dialog starts open so the screenshot captures it.
 
-use gpui::{App, Context, IntoElement, Render, Window, prelude::*, px};
+use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::{Button, Dialog, DialogMaxWidth};
+use gravity_uikit::{Button, Dialog};
 
 struct DialogDemo {
     open: bool,
@@ -35,21 +35,18 @@ impl Render for DialogDemo {
                 .color(TextColor::Secondary),
             )
             .child(
-                h_flex().child(
-                    Button::new("dialog-trigger")
-                        .label("Open dialog")
-                        .on_click(move |_, _window, cx| {
-                            open.update(cx, |this, cx| {
-                                this.open = true;
-                                cx.notify();
-                            });
-                        }),
-                ),
+                h_flex().child(Button::new("dialog-trigger").label("Open dialog").on_click(
+                    move |_, _window, cx| {
+                        open.update(cx, |this, cx| {
+                            this.open = true;
+                            cx.notify();
+                        });
+                    },
+                )),
             )
             .child(
                 Dialog::new("gallery-dialog")
                     .open(self.open)
-                    .max_width(DialogMaxWidth::S)
                     .on_close(move |_window, cx| {
                         close.update(cx, |this, cx| {
                             this.open = false;
@@ -58,11 +55,19 @@ impl Render for DialogDemo {
                     })
                     .caption("Header")
                     .body(
-                        Text::new(
-                            "Dialog body content. The dialog is composed of a header, body and \
-                             footer; all parts use the Gravity dialog spacing.",
-                        )
-                        .color(TextColor::Secondary),
+                        div()
+                            .w(px(300.0))
+                            .min_h(px(60.0))
+                            .p(px(10.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_dashed()
+                            .border_color(cx.theme().color.line_generic)
+                            .bg(cx.theme().color.base_generic)
+                            .child(Text::new("Content")),
                     )
                     .cancel_button("Cancel", move |_window, cx| {
                         cancel.update(cx, |this, cx| {

@@ -29,7 +29,11 @@ fn main() {
         })
         .collect();
     icons.sort();
-    assert!(!icons.is_empty(), "no icons found under {}", icons_dir.display());
+    assert!(
+        !icons.is_empty(),
+        "no icons found under {}",
+        icons_dir.display()
+    );
 
     let mut tables = String::new();
     let mut variants = String::new();
@@ -47,7 +51,10 @@ fn main() {
         );
         let _ = writeln!(variants, "    {variant},");
         let _ = writeln!(all, "        IconName::{variant},");
-        let _ = writeln!(paths, "            Self::{variant} => \"icons/{name}.svg\",");
+        let _ = writeln!(
+            paths,
+            "            Self::{variant} => \"icons/{name}.svg\","
+        );
         let _ = writeln!(names, "            Self::{variant} => \"{name}\",");
     }
 
@@ -106,7 +113,8 @@ impl std::fmt::Display for IconName {{
     );
 
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("icons_generated.rs");
-    std::fs::write(&out, generated).unwrap_or_else(|error| panic!("cannot write {}: {error}", out.display()));
+    std::fs::write(&out, generated)
+        .unwrap_or_else(|error| panic!("cannot write {}: {error}", out.display()));
     println!("cargo:rerun-if-changed=build.rs");
 }
 

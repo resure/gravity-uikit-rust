@@ -10,8 +10,8 @@ use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    ButtonSize, ClipboardButton, ClipboardIconPosition, CopyToClipboardState, CopyToClipboardStatus,
-    h_flex, v_flex,
+    ButtonSize, ClipboardButton, ClipboardIconPosition, CopyToClipboardState,
+    CopyToClipboardStatus, h_flex, v_flex,
 };
 
 const DEMO_TEXT: &str = "Gravity UI for GPUI";
@@ -73,55 +73,67 @@ impl Render for ClipboardButtonDemo {
             );
         }
 
-        let status_row = h_flex().items_center().gap(px(12.0)).child(
-            ClipboardButton::new("clipboard-pending", DEMO_TEXT)
-                .status(CopyToClipboardStatus::Pending),
-        )
-        .child(
-            ClipboardButton::new("clipboard-success", DEMO_TEXT)
-                .status(CopyToClipboardStatus::Success),
-        )
-        .child(
-            ClipboardButton::new("clipboard-error", DEMO_TEXT).status(CopyToClipboardStatus::Error),
-        )
-        .child(
-            ClipboardButton::new("clipboard-labelled", DEMO_TEXT)
-                .label("Copy token")
-                .size(ButtonSize::M),
-        )
-        .child(
-            ClipboardButton::new("clipboard-icon-end", DEMO_TEXT)
-                .label("Copy token")
-                .icon_position(ClipboardIconPosition::End),
-        );
+        let status_row = h_flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                ClipboardButton::new("clipboard-pending", DEMO_TEXT)
+                    .status(CopyToClipboardStatus::Pending),
+            )
+            .child(
+                ClipboardButton::new("clipboard-success", DEMO_TEXT)
+                    .status(CopyToClipboardStatus::Success),
+            )
+            .child(
+                ClipboardButton::new("clipboard-error", DEMO_TEXT)
+                    .status(CopyToClipboardStatus::Error),
+            )
+            .child(
+                ClipboardButton::new("clipboard-labelled", DEMO_TEXT)
+                    .label("Copy token")
+                    .size(ButtonSize::M),
+            )
+            .child(
+                ClipboardButton::new("clipboard-icon-end", DEMO_TEXT)
+                    .label("Copy token")
+                    .icon_position(ClipboardIconPosition::End),
+            );
 
         let interactive_entity = cx.entity().downgrade();
-        let interactive = h_flex().items_center().gap(px(12.0)).child(
-            ClipboardButton::new("clipboard-interactive", DEMO_TEXT)
-                .status(status)
-                .on_copy(move |_text, status, _window, cx| {
-                    let _ = interactive_entity.update(cx, |this: &mut ClipboardButtonDemo, cx| {
-                        let generation = this.state.set_status(status);
-                        this.last_copied = Some(match status {
-                            CopyToClipboardStatus::Pending => "pending".into(),
-                            CopyToClipboardStatus::Success => "copied (resets in 1200 ms)".into(),
-                            CopyToClipboardStatus::Error => "copy failed".into(),
-                        });
-                        cx.notify();
-                        this.reset_after_timeout(generation, cx);
-                    });
-                }),
-        )
-        .child(
-            div()
-                .text_variant(TextVariant::Body1, &theme)
-                .text_color(theme.color.text_secondary)
-                .child(self.last_copied.clone().unwrap_or_else(|| {
-                    "Click the icon — it copies the text and switches to the check icon".into()
-                })),
-        );
+        let interactive = h_flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                ClipboardButton::new("clipboard-interactive", DEMO_TEXT)
+                    .status(status)
+                    .on_copy(move |_text, status, _window, cx| {
+                        let _ =
+                            interactive_entity.update(cx, |this: &mut ClipboardButtonDemo, cx| {
+                                let generation = this.state.set_status(status);
+                                this.last_copied = Some(match status {
+                                    CopyToClipboardStatus::Pending => "pending".into(),
+                                    CopyToClipboardStatus::Success => {
+                                        "copied (resets in 1200 ms)".into()
+                                    }
+                                    CopyToClipboardStatus::Error => "copy failed".into(),
+                                });
+                                cx.notify();
+                                this.reset_after_timeout(generation, cx);
+                            });
+                    }),
+            )
+            .child(
+                div()
+                    .text_variant(TextVariant::Body1, &theme)
+                    .text_color(theme.color.text_secondary)
+                    .child(self.last_copied.clone().unwrap_or_else(|| {
+                        "Click the icon — it copies the text and switches to the check icon".into()
+                    })),
+            );
 
-        let disabled_row = h_flex().items_center().gap(px(12.0))
+        let disabled_row = h_flex()
+            .items_center()
+            .gap(px(12.0))
             .child(
                 ClipboardButton::new("clipboard-disabled", DEMO_TEXT)
                     .label("Disabled")
@@ -139,13 +151,19 @@ impl Render for ClipboardButtonDemo {
             .child(
                 v_flex()
                     .gap(px(8.0))
-                    .child(caption("Status icons (pending / success / error) and positions", &theme))
+                    .child(caption(
+                        "Status icons (pending / success / error) and positions",
+                        &theme,
+                    ))
                     .child(status_row),
             )
             .child(
                 v_flex()
                     .gap(px(8.0))
-                    .child(caption("Interactive (Gravity 1200 ms feedback timeout)", &theme))
+                    .child(caption(
+                        "Interactive (Gravity 1200 ms feedback timeout)",
+                        &theme,
+                    ))
                     .child(interactive),
             )
             .child(
@@ -158,8 +176,10 @@ impl Render for ClipboardButtonDemo {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_keyed_state("section-clipboard-button", cx, |_, _cx| ClipboardButtonDemo {
+    window.use_keyed_state("section-clipboard-button", cx, |_, _cx| {
+        ClipboardButtonDemo {
             state: CopyToClipboardState::new(),
             last_copied: None,
-        })
+        }
+    })
 }

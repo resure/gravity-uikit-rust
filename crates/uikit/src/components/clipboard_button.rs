@@ -228,10 +228,7 @@ impl RenderOnce for ClipboardButton {
         // whole button, so there is nothing to do here.
         let icon = Self::icon_for(status);
 
-        let mut button = Button::new(id)
-            .view(view)
-            .size(size)
-            .disabled(disabled);
+        let mut button = Button::new(id).view(view).size(size).disabled(disabled);
 
         if let Some(label) = label {
             button = button.label(label);

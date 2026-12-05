@@ -33,8 +33,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ElementId, Hsla, PathBuilder, Pixels, RenderOnce, SharedString,
-    Styled, Window, canvas, div, point, prelude::*, px,
+    App, Bounds, ElementId, Hsla, PathBuilder, Pixels, RenderOnce, SharedString, Styled, Window,
+    canvas, div, point, prelude::*, px,
 };
 
 use crate::styling::keyed_focus_handle;
@@ -175,10 +175,7 @@ impl Checkbox {
 
     /// Called with the new checked value when the user toggles the box. Not called while the
     /// checkbox is [`Checkbox::disabled`].
-    pub fn on_change(
-        mut self,
-        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
     }
@@ -191,12 +188,17 @@ impl Checkbox {
     /// The value reported when the box is activated: `true` out of the indeterminate state,
     /// otherwise the opposite of the current value.
     fn next_checked(&self) -> bool {
-        if self.indeterminate { true } else { !self.checked }
+        if self.indeterminate {
+            true
+        } else {
+            !self.checked
+        }
     }
 }
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let next = self.next_checked();
         let Self {
             id,
             size,
@@ -212,7 +214,6 @@ impl RenderOnce for Checkbox {
         let theme = cx.theme();
         let enabled = !disabled;
         let selected = checked || indeterminate;
-        let next = if indeterminate { true } else { !checked };
 
         let group_name: SharedString = format!("checkbox-{id}").into();
 
@@ -299,14 +300,12 @@ impl RenderOnce for Checkbox {
         if enabled {
             let handler = on_change.clone();
             let focus_for_click = focus_handle.clone();
-            root = root
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    window.focus(&focus_for_click);
-                    if let Some(handler) = &handler {
-                        handler(next, window, cx);
-                    }
-                });
+            root = root.cursor_pointer().on_click(move |_, window, cx| {
+                window.focus(&focus_for_click);
+                if let Some(handler) = &handler {
+                    handler(next, window, cx);
+                }
+            });
         } else {
             root = root.cursor_default();
         }
@@ -380,7 +379,12 @@ fn glyph_mapper(
     }
 }
 
-fn paint_polygon(window: &mut Window, points: &[(f32, f32)], map: &impl Fn(f32, f32) -> gpui::Point<Pixels>, color: Hsla) {
+fn paint_polygon(
+    window: &mut Window,
+    points: &[(f32, f32)],
+    map: &impl Fn(f32, f32) -> gpui::Point<Pixels>,
+    color: Hsla,
+) {
     let mut path = PathBuilder::fill();
     path.move_to(map(points[0].0, points[0].1));
     for (x, y) in points.iter().skip(1) {
@@ -423,27 +427,9 @@ mod tests {
     #[test]
     fn sizes_match_the_scss() {
         for (size, name, indicator, height, variant) in [
-            (
-                CheckboxSize::M,
-                "m",
-                14.0,
-                18.0,
-                TextVariant::Body1,
-            ),
-            (
-                CheckboxSize::L,
-                "l",
-                18.0,
-                18.0,
-                TextVariant::Body1,
-            ),
-            (
-                CheckboxSize::Xl,
-                "xl",
-                24.0,
-                24.0,
-                TextVariant::Body2,
-            ),
+            (CheckboxSize::M, "m", 14.0, 18.0, TextVariant::Body1),
+            (CheckboxSize::L, "l", 18.0, 18.0, TextVariant::Body1),
+            (CheckboxSize::Xl, "xl", 24.0, 24.0, TextVariant::Body2),
         ] {
             assert_eq!(size.name(), name);
             assert_eq!(size.indicator_size(), px(indicator));
@@ -451,7 +437,10 @@ mod tests {
             assert_eq!(size.text_variant(), variant);
         }
         assert_eq!(CheckboxSize::default(), CheckboxSize::M);
-        assert_eq!(CheckboxSize::ALL, [CheckboxSize::M, CheckboxSize::L, CheckboxSize::Xl]);
+        assert_eq!(
+            CheckboxSize::ALL,
+            [CheckboxSize::M, CheckboxSize::L, CheckboxSize::Xl]
+        );
     }
 
     #[test]

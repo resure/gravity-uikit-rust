@@ -3,7 +3,7 @@
 //! Mirrors the Gravity UI Storybook "Label" stories: themes, sizes, the four types, icons, values,
 //! interaction/disabled/loading states, plus small stateful demos of the close and copy add-ons.
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{App, Context, IntoElement, Render, Window, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{Label, LabelSize, LabelTheme, LabelType};
@@ -85,20 +85,19 @@ fn label(id: &str, content: &str, size: LabelSize) -> Label {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let closable =
-        window.use_keyed_state("section-label-closable", cx, |_, _cx| ClosableLabels { count: 3 });
+    let closable = window.use_keyed_state("section-label-closable", cx, |_, _cx| ClosableLabels {
+        count: 3,
+    });
     let copy_demo =
         window.use_keyed_state("section-label-copy", cx, |_, _cx| CopyDemo { copied: 0 });
 
     let mut sizes = row();
     for size in [LabelSize::X2s, LabelSize::Xs, LabelSize::S, LabelSize::M] {
-        sizes = sizes.child(
-            label(
-                &format!("size-{}", size.name()),
-                &format!("Size {}", size.name()),
-                size,
-            ),
-        );
+        sizes = sizes.child(label(
+            &format!("size-{}", size.name()),
+            &format!("Size {}", size.name()),
+            size,
+        ));
     }
 
     let mut themes = row();

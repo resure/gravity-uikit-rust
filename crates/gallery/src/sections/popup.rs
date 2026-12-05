@@ -6,8 +6,8 @@
 
 use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
 
-use gravity_uikit::prelude::*;
 use gravity_uikit::popup::PopupPlacement;
+use gravity_uikit::prelude::*;
 use gravity_uikit::{Button, Popup};
 
 struct PopupDemo {

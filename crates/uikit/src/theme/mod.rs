@@ -157,10 +157,7 @@ impl Shadows {
         Self {
             float: vec![shadow(1.0, 5.0, 0.0, sfx)],
             float_hover: vec![shadow(3.0, 10.0, 0.0, sfx)],
-            popup: vec![
-                ring(line, 1.0, 0.0),
-                shadow(8.0, 20.0, 1.0, sfx),
-            ],
+            popup: vec![ring(line, 1.0, 0.0), shadow(8.0, 20.0, 1.0, sfx)],
             toast: vec![shadow(0.0, 15.0, 0.0, sfx)],
             modal: vec![shadow(2.0, 10.0, 0.0, sfx)],
             focus_ring: vec![ring(focus, 2.0, 0.0)],

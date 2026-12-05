@@ -414,7 +414,16 @@ impl RenderOnce for PlaceholderContainer {
         body = body.child(image);
 
         // The content column.
-        let mut content = div().flex().flex_col().justify_center().flex_grow();
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .flex_grow()
+            // A zero flex basis makes the content column exactly fill the body's remaining
+            // inline space (CSS `flex-grow` with the body's max-width applied), so its
+            // full-width children can wrap inside the body instead of overflowing it.
+            .flex_basis(px(0.0))
+            .min_w(px(0.0));
         if row {
             content = content
                 .items_start()
@@ -432,20 +441,28 @@ impl RenderOnce for PlaceholderContainer {
         if let Some(custom_content) = self.content {
             content = content.child(custom_content);
         } else {
+            // `align-items: flex-start` (row) / `center` (column) makes the children
+            // fit-content sized; the full-width wrappers reproduce CSS's fit-content cap at the
+            // content column width, so long titles and descriptions wrap instead of overflowing
+            // the content column.
             if let Some(title) = self.title {
-                content = content.child(Text::new(title).variant(self.size.title_variant()));
+                content = content.child(
+                    div()
+                        .w_full()
+                        .child(Text::new(title).variant(self.size.title_variant())),
+                );
             }
             if let Some(description) = self.description {
                 content = content.child(
-                    div()
-                        .mt(self.size.description_gap())
-                        .child(Text::new(description).variant(TextVariant::Body1).align(
-                            if row {
+                    div().w_full().mt(self.size.description_gap()).child(
+                        Text::new(description)
+                            .variant(TextVariant::Body1)
+                            .align(if row {
                                 TextAlign::Left
                             } else {
                                 TextAlign::Center
-                            },
-                        )),
+                            }),
+                    ),
                 );
             }
         }
@@ -489,8 +506,14 @@ mod tests {
             PlaceholderSize::L.body_max_width(PlaceholderDirection::Column),
             px(430.0)
         );
-        assert_eq!(PlaceholderSize::S.padding(PlaceholderDirection::Row), spacing::X5);
-        assert_eq!(PlaceholderSize::M.padding(PlaceholderDirection::Row), spacing::X7);
+        assert_eq!(
+            PlaceholderSize::S.padding(PlaceholderDirection::Row),
+            spacing::X5
+        );
+        assert_eq!(
+            PlaceholderSize::M.padding(PlaceholderDirection::Row),
+            spacing::X7
+        );
         assert_eq!(PlaceholderSize::L.content_min_height(), Some(px(320.0)));
         assert_eq!(PlaceholderSize::Promo.content_min_height(), None);
     }

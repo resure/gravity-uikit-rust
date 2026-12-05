@@ -59,16 +59,12 @@ struct UserLabelDemo {
 
 impl Render for UserLabelDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sizes_row = h_flex()
-            .flex_wrap()
-            .items_start()
-            .gap(px(12.0))
-            .children(
-                AvatarSize::ALL
-                    .into_iter()
-                    .map(person_label)
-                    .collect::<Vec<_>>(),
-            );
+        let sizes_row = h_flex().flex_wrap().items_start().gap(px(12.0)).children(
+            AvatarSize::ALL
+                .into_iter()
+                .map(person_label)
+                .collect::<Vec<_>>(),
+        );
 
         let email_row = h_flex().flex_wrap().items_start().gap(px(12.0)).children(
             [AvatarSize::Xs, AvatarSize::M, AvatarSize::L, AvatarSize::Xl]
@@ -88,32 +84,44 @@ impl Render for UserLabelDemo {
             .items_center()
             .gap(px(16.0))
             .child(
-                v_flex().gap(px(4.0)).child(
-                    Text::new("outlined / s")
-                        .variant(TextVariant::Caption1)
-                        .color(TextColor::Hint),
-                ).child(person_label(UserLabelSize::S)),
+                v_flex()
+                    .gap(px(4.0))
+                    .child(
+                        Text::new("outlined / s")
+                            .variant(TextVariant::Caption1)
+                            .color(TextColor::Hint),
+                    )
+                    .child(person_label(UserLabelSize::S)),
             )
             .child(
-                v_flex().gap(px(4.0)).child(
-                    Text::new("outlined / l")
-                        .variant(TextVariant::Caption1)
-                        .color(TextColor::Hint),
-                ).child(person_label(UserLabelSize::L)),
+                v_flex()
+                    .gap(px(4.0))
+                    .child(
+                        Text::new("outlined / l")
+                            .variant(TextVariant::Caption1)
+                            .color(TextColor::Hint),
+                    )
+                    .child(person_label(UserLabelSize::L)),
             )
             .child(
-                v_flex().gap(px(4.0)).child(
-                    Text::new("clear / s")
-                        .variant(TextVariant::Caption1)
-                        .color(TextColor::Hint),
-                ).child(person_label(UserLabelSize::S).view(UserLabelView::Clear)),
+                v_flex()
+                    .gap(px(4.0))
+                    .child(
+                        Text::new("clear / s")
+                            .variant(TextVariant::Caption1)
+                            .color(TextColor::Hint),
+                    )
+                    .child(person_label(UserLabelSize::S).view(UserLabelView::Clear)),
             )
             .child(
-                v_flex().gap(px(4.0)).child(
-                    Text::new("clear / l")
-                        .variant(TextVariant::Caption1)
-                        .color(TextColor::Hint),
-                ).child(person_label(UserLabelSize::L).view(UserLabelView::Clear)),
+                v_flex()
+                    .gap(px(4.0))
+                    .child(
+                        Text::new("clear / l")
+                            .variant(TextVariant::Caption1)
+                            .color(TextColor::Hint),
+                    )
+                    .child(person_label(UserLabelSize::L).view(UserLabelView::Clear)),
             );
 
         let members = self.members.clone();
@@ -133,19 +141,23 @@ impl Render for UserLabelDemo {
             );
         }
 
-        let clickable = h_flex().items_center().gap(px(16.0)).child(
-            UserLabel::new("clickable-label", PERSON)
-                .size(UserLabelSize::L)
-                .description(EMAIL)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.clicks += 1;
-                    cx.notify();
-                })),
-        ).child(
-            Text::new(format!("clicked {} time(s)", self.clicks))
-                .variant(TextVariant::Body1)
-                .color(TextColor::Secondary),
-        );
+        let clickable = h_flex()
+            .items_center()
+            .gap(px(16.0))
+            .child(
+                UserLabel::new("clickable-label", PERSON)
+                    .size(UserLabelSize::L)
+                    .description(EMAIL)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.clicks += 1;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Text::new(format!("clicked {} time(s)", self.clicks))
+                    .variant(TextVariant::Body1)
+                    .color(TextColor::Secondary),
+            );
 
         // The label truncates long text with an ellipsis when the container is narrow
         // (`@include mixins.overflow-ellipsis()` on `&__text`).

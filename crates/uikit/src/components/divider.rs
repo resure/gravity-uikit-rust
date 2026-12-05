@@ -12,9 +12,7 @@
 //! * A content-less horizontal divider fills the available width; a vertical one stretches to the
 //!   height of its flex parent, matching CSS block/flex auto sizing.
 
-use gpui::{
-    AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div,
-};
+use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div};
 
 use crate::theme::{ActiveTheme, Theme};
 

@@ -85,10 +85,13 @@ impl Render for ActionsPanelDemo {
             .max_row_actions(2)
             .action(Self::action(cx, "open", "Open", IconName::FolderOpen))
             .action(Self::action(cx, "copy", "Copy", IconName::Copy))
-            .action(Self::action(cx, "archive", "Archive", IconName::FileArrowUp))
-            .action(
-                Self::action(cx, "export", "Export", IconName::FileArrowUp).collapsed(true),
-            );
+            .action(Self::action(
+                cx,
+                "archive",
+                "Archive",
+                IconName::FileArrowUp,
+            ))
+            .action(Self::action(cx, "export", "Export", IconName::FileArrowUp).collapsed(true));
 
         let last = h_flex()
             .items_center()
@@ -160,6 +163,6 @@ impl Render for ActionsPanelDemo {
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-actions-panel", cx, |_, _cx| ActionsPanelDemo {
-            last_action: "—".into(),
-        })
+        last_action: "—".into(),
+    })
 }

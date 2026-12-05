@@ -69,9 +69,17 @@ impl Render for FileDropZoneDemo {
             .child(
                 v_flex()
                     .gap(px(8.0))
-                    .child(Self::caption("Default (multiple)", &theme))
+                    .child(Self::caption("Default (single)", &theme))
+                    .child(FileDropZone::new("dropzone-default").on_files(Self::on_files(cx))),
+            )
+            .child(
+                v_flex()
+                    .gap(px(8.0))
+                    .child(Self::caption("Multiple files", &theme))
                     .child(
-                        FileDropZone::new("dropzone-default").on_files(Self::on_files(cx)),
+                        FileDropZone::new("dropzone-multiple")
+                            .multiple(true)
+                            .on_files(Self::on_files(cx)),
                     ),
             )
             .child(
@@ -146,5 +154,7 @@ impl Render for FileDropZoneDemo {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_keyed_state("section-file-drop-zone", cx, |_, _cx| FileDropZoneDemo { events: Vec::new() })
+    window.use_keyed_state("section-file-drop-zone", cx, |_, _cx| FileDropZoneDemo {
+        events: Vec::new(),
+    })
 }

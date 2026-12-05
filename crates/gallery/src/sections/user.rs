@@ -21,16 +21,13 @@ fn caption(text: &'static str) -> impl IntoElement {
 
 /// One size demo: the size caption above the user.
 fn size_cell(size: AvatarSize) -> impl IntoElement {
-    v_flex()
-        .gap(px(6.0))
-        .child(caption(size.name()))
-        .child(
-            User::new()
-                .size(size)
-                .avatar(Avatar::text("Isaac"))
-                .name("Isaac")
-                .description("user@gravity-ui.com"),
-        )
+    v_flex().gap(px(6.0)).child(caption(size.name())).child(
+        User::new()
+            .size(size)
+            .avatar(Avatar::text("Isaac"))
+            .name("Isaac")
+            .description("user@gravity-ui.com"),
+    )
 }
 
 pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -47,34 +44,37 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
         .items_start()
         .gap(px(48.0))
         .child(
+            v_flex().gap(px(6.0)).child(caption("icon avatar")).child(
+                User::new()
+                    .size(AvatarSize::L)
+                    .avatar(Avatar::icon(IconName::FaceRobot).theme(AvatarTheme::Brand))
+                    .name("Robot")
+                    .description("service account"),
+            ),
+        )
+        .child(
             v_flex()
                 .gap(px(6.0))
-                .child(caption("icon avatar"))
+                .child(caption("image placeholder"))
                 .child(
                     User::new()
                         .size(AvatarSize::L)
-                        .avatar(Avatar::icon(IconName::FaceRobot).theme(AvatarTheme::Brand))
-                        .name("Robot")
-                        .description("service account"),
+                        .avatar("https://example.com/isaac.png")
+                        .name("Isaac")
+                        .description("user@gravity-ui.com"),
                 ),
         )
         .child(
-            v_flex().gap(px(6.0)).child(caption("image placeholder")).child(
-                User::new()
-                    .size(AvatarSize::L)
-                    .avatar("https://example.com/isaac.png")
-                    .name("Isaac")
-                    .description("user@gravity-ui.com"),
-            ),
-        )
-        .child(
-            v_flex().gap(px(6.0)).child(caption("bordered initials")).child(
-                User::new()
-                    .size(AvatarSize::L)
-                    .avatar(Avatar::text("Isaac").border_color(theme.color.line_generic_solid))
-                    .name("Isaac")
-                    .description("user@gravity-ui.com"),
-            ),
+            v_flex()
+                .gap(px(6.0))
+                .child(caption("bordered initials"))
+                .child(
+                    User::new()
+                        .size(AvatarSize::L)
+                        .avatar(Avatar::text("Isaac").border_color(theme.color.line_generic_solid))
+                        .name("Isaac")
+                        .description("user@gravity-ui.com"),
+                ),
         );
 
     let content_variants = h_flex()
@@ -90,30 +90,21 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
             v_flex()
                 .gap(px(6.0))
                 .child(caption("name + description, no avatar"))
-                .child(
-                    User::new()
-                        .name("Isaac")
-                        .description("user@gravity-ui.com"),
-                ),
+                .child(User::new().name("Isaac").description("user@gravity-ui.com")),
         )
         .child(
-            v_flex()
-                .gap(px(6.0))
-                .child(caption("xl typography"))
-                .child(
-                    User::new()
-                        .size(AvatarSize::Xl)
-                        .avatar(Avatar::text("Isaac"))
-                        .name("Isaac")
-                        .description("user@gravity-ui.com"),
-                ),
+            v_flex().gap(px(6.0)).child(caption("xl typography")).child(
+                User::new()
+                    .size(AvatarSize::Xl)
+                    .avatar(Avatar::text("Isaac"))
+                    .name("Isaac")
+                    .description("user@gravity-ui.com"),
+            ),
         );
 
     v_flex()
         .gap(px(24.0))
-        .child(
-            v_flex().gap(px(12.0)).child(caption("Size")).child(sizes),
-        )
+        .child(v_flex().gap(px(12.0)).child(caption("Size")).child(sizes))
         .child(
             v_flex()
                 .gap(px(12.0))

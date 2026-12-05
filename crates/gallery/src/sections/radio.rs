@@ -22,7 +22,11 @@ impl Render for RadioDemo {
             .gap(px(24.0))
             .child(
                 Radio::new("controlled-radio")
-                    .label(if self.checked { "Selected" } else { "Not selected" })
+                    .label(if self.checked {
+                        "Selected"
+                    } else {
+                        "Not selected"
+                    })
                     .checked(self.checked)
                     .on_change(move |checked, _window, cx| {
                         selected_demo.update(cx, |this, cx| {
@@ -70,9 +74,7 @@ fn size_row(size: RadioSize) -> impl IntoElement {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let demo = window.use_keyed_state("section-radio", cx, |_, _| {
-        RadioDemo { checked: true }
-    });
+    let demo = window.use_keyed_state("section-radio", cx, |_, _| RadioDemo { checked: true });
 
     v_flex()
         .gap(px(20.0))

@@ -25,13 +25,11 @@ fn bar(
 }
 
 pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
-    // "Default" story.
-    let default = v_flex().gap(px(12.0)).child(bar(
-        "progress-default",
-        50.0,
-        ProgressTheme::Default,
-        "50%",
-    ));
+    // "Default" story: `<Progress value={50} />` — the `text` prop defaults to an empty string,
+    // so the default bar has no inner label.
+    let default = v_flex()
+        .gap(px(12.0))
+        .child(Progress::new("progress-default").value(50.0));
 
     // "Theme" story.
     let mut themes = v_flex().gap(px(12.0));
@@ -47,12 +45,7 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
     // "Size" story: only `m` shows the inner text.
     let sizes = v_flex()
         .gap(px(12.0))
-        .child(bar(
-            "progress-size-m",
-            80.0,
-            ProgressTheme::Success,
-            "80%",
-        ))
+        .child(bar("progress-size-m", 80.0, ProgressTheme::Success, "80%"))
         .child(
             Progress::new("progress-size-s")
                 .value(60.0)
@@ -76,20 +69,22 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
             ProgressStackItem::new(20.0).theme(ProgressTheme::Danger),
             ProgressStackItem::new(20.0).theme(ProgressTheme::Info),
         ]))
-        .child(Progress::new("progress-stack-content").stack([
-            ProgressStackItem::new(25.0)
-                .theme(ProgressTheme::Default)
-                .content("First"),
-            ProgressStackItem::new(25.0)
-                .theme(ProgressTheme::Success)
-                .content("Second"),
-            ProgressStackItem::new(25.0)
-                .theme(ProgressTheme::Warning)
-                .content("Third"),
-            ProgressStackItem::new(25.0)
-                .theme(ProgressTheme::Danger)
-                .content("Fourth"),
-        ]))
+        .child(
+            Progress::new("progress-stack-content").stack([
+                ProgressStackItem::new(25.0)
+                    .theme(ProgressTheme::Default)
+                    .content("First"),
+                ProgressStackItem::new(25.0)
+                    .theme(ProgressTheme::Success)
+                    .content("Second"),
+                ProgressStackItem::new(25.0)
+                    .theme(ProgressTheme::Warning)
+                    .content("Third"),
+                ProgressStackItem::new(25.0)
+                    .theme(ProgressTheme::Danger)
+                    .content("Fourth"),
+            ]),
+        )
         .child(Progress::new("progress-stack-mixed").stack([
             ProgressStackItem::new(40.0).theme(ProgressTheme::Info),
             ProgressStackItem::new(30.0).loading(true),

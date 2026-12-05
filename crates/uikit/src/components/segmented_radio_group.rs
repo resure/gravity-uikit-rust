@@ -17,7 +17,10 @@
 //!   order) and Left/Right/Up/Down move the selection and focus, matching native radio-group
 //!   behaviour; `Space` selects the focused option;
 //! * [`SegmentedRadioGroupWidth::Auto`] is the default and enables the SCSS `width_auto` text
-//!   truncation; Gravity's "no width" mode (which does not clip the text) is not exposed.
+//!   truncation; Gravity's "no width" mode (which does not clip the text) is not exposed. The web
+//!   root is `display: inline-flex` (shrink-wrap); GPUI has no inline layout, so `Auto` sets
+//!   `align-self: flex-start` on the root, which reproduces the fit-content width inside a flex
+//!   parent (a block-level parent still stretches the group).
 //!
 //! ```no_run
 //! # use gpui::prelude::*;
@@ -37,8 +40,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, BoxShadow, ElementId, FocusHandle, IntoElement, KeyDownEvent, Pixels, Point, RenderOnce,
-    SharedString, Styled, Window, div, prelude::*, px,
+    AlignSelf, App, BoxShadow, ElementId, FocusHandle, IntoElement, KeyDownEvent, Pixels, Point,
+    RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
 };
 
 use crate::icons::{Icon, IconName};
@@ -230,7 +233,10 @@ impl SegmentedRadioGroup {
 
     /// Called with the newly selected value. Not called while the group or the option is disabled
     /// and not called when the already-selected option is activated.
-    pub fn on_change(mut self, handler: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
     }
@@ -307,14 +313,20 @@ impl RenderOnce for SegmentedRadioGroup {
             .font_sans(theme)
             .text_variant(size.text_variant(), theme);
         root = match width {
-            SegmentedRadioGroupWidth::Auto => root.max_w_full(),
+            SegmentedRadioGroupWidth::Auto => {
+                // Gravity's root is `display: inline-flex`, i.e. the group shrinks to its
+                // content. GPUI has no inline layout, so a flex item would stretch to the
+                // parent's width; `align-self: flex-start` reproduces the shrink-wrap when the
+                // parent is a flex container (the common case). A block-level parent still
+                // stretches the group — GPUI has no inline-level boxes.
+                root.style().align_self = Some(AlignSelf::FlexStart);
+                root.max_w_full()
+            }
             SegmentedRadioGroupWidth::Max => root.w_full(),
         };
 
         for (index, option) in options.into_iter().enumerate() {
-            let checked = value
-                .as_ref()
-                .is_some_and(|value| *value == option.value);
+            let checked = value.as_ref().is_some_and(|value| *value == option.value);
             let is_disabled = disabled || option.disabled;
             let first = index == 0;
             let last = index == count - 1;
@@ -328,12 +340,18 @@ impl RenderOnce for SegmentedRadioGroup {
             // removed so adjacent options share a single line.
             let (background, text_color) = if is_disabled {
                 if checked {
-                    (Some(theme.color.base_generic_accent), theme.color.text_secondary)
+                    (
+                        Some(theme.color.base_generic_accent),
+                        theme.color.text_secondary,
+                    )
                 } else {
                     (Some(theme.color.base_generic), theme.color.text_hint)
                 }
             } else if checked {
-                (Some(theme.color.base_selection), theme.color.text_brand_heavy)
+                (
+                    Some(theme.color.base_selection),
+                    theme.color.text_brand_heavy,
+                )
             } else {
                 (None, theme.color.text_complementary)
             };
@@ -461,8 +479,8 @@ impl RenderOnce for SegmentedRadioGroup {
                     // `.g-segmented-radio-group__option:not(checked):not(disabled):hover`.
                     let hover = theme.color.base_simple_hover;
                     let hover_text = theme.color.text_primary;
-                    option_element = option_element
-                        .hover(move |style| style.bg(hover).text_color(hover_text));
+                    option_element =
+                        option_element.hover(move |style| style.bg(hover).text_color(hover_text));
                 }
             } else {
                 option_element = option_element.cursor_default();
@@ -578,7 +596,10 @@ mod tests {
             assert_eq!(size.radius(&theme), radius);
             assert_eq!(size.text_variant(), variant);
         }
-        assert_eq!(SegmentedRadioGroupSize::default(), SegmentedRadioGroupSize::M);
+        assert_eq!(
+            SegmentedRadioGroupSize::default(),
+            SegmentedRadioGroupSize::M
+        );
     }
 
     #[test]
@@ -593,7 +614,10 @@ mod tests {
         assert_eq!(group.clone().value("b").tab_stop_index(), Some(1));
         assert_eq!(group.clone().value("c").tab_stop_index(), Some(0));
         assert_eq!(
-            SegmentedRadioGroup::new("g").options(options).disabled(true).tab_stop_index(),
+            SegmentedRadioGroup::new("g")
+                .options(options)
+                .disabled(true)
+                .tab_stop_index(),
             None
         );
     }

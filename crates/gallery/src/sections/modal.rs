@@ -35,14 +35,14 @@ impl Render for ModalDemo {
             )
             .child(
                 h_flex().gap(px(12.0)).child(
-                    Button::new("modal-trigger")
-                        .label("Open modal")
-                        .on_click(move |_, _window, cx| {
+                    Button::new("modal-trigger").label("Open modal").on_click(
+                        move |_, _window, cx| {
                             open.update(cx, |this, cx| {
                                 this.open = true;
                                 cx.notify();
                             });
-                        }),
+                        },
+                    ),
                 ),
             )
             .child(

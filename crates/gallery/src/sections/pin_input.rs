@@ -7,9 +7,7 @@
 use gpui::{App, Context, Div, IntoElement, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::{
-    PinInput, PinInputType, Text, TextColor, TextInputSize, TextVariant, v_flex,
-};
+use gravity_uikit::{PinInput, PinInputType, Text, TextColor, TextInputSize, TextVariant, v_flex};
 
 fn caption(text: impl Into<gpui::SharedString>) -> impl IntoElement {
     Text::new(text)
@@ -18,10 +16,7 @@ fn caption(text: impl Into<gpui::SharedString>) -> impl IntoElement {
 }
 
 fn block(label: &'static str, control: impl IntoElement) -> Div {
-    v_flex()
-        .gap(px(4.0))
-        .child(caption(label))
-        .child(control)
+    v_flex().gap(px(4.0)).child(caption(label)).child(control)
 }
 
 fn heading(title: &'static str) -> impl IntoElement {
@@ -116,9 +111,7 @@ impl Render for PinInputDemo {
                 this.masked = values.concat();
                 cx.notify();
             }));
-        let disabled = PinInput::new("disabled")
-            .value_text("1234")
-            .disabled(true);
+        let disabled = PinInput::new("disabled").value_text("1234").disabled(true);
         let error_value = self.error.clone();
         let error = PinInput::new("error")
             .value_text(error_value)

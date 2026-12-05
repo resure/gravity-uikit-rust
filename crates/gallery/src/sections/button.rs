@@ -104,11 +104,7 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
                 .label("Disabled")
                 .disabled(true),
         )
-        .child(
-            Button::new("state-loading")
-                .label("Loading")
-                .loading(true),
-        )
+        .child(Button::new("state-loading").label("Loading").loading(true))
         .child(
             Button::new("state-loading-action")
                 .label("Saving")
@@ -135,9 +131,11 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
         .gap(px(12.0))
         .items_start()
         .child(
-            gpui::div()
-                .w(px(260.0))
-                .child(Button::new("width-max").label("Max width").width(ButtonWidth::Max)),
+            gpui::div().w(px(260.0)).child(
+                Button::new("width-max")
+                    .label("Max width")
+                    .width(ButtonWidth::Max),
+            ),
         )
         .child(
             gpui::div()

@@ -38,7 +38,9 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(cell("row 1", 260.0, cx))
                 .child(cell("row 2", 260.0, cx)),
         )
-        .child(Text::new("Container — centered, max width, gutter").variant(TextVariant::Subheader2))
+        .child(
+            Text::new("Container — centered, max width, gutter").variant(TextVariant::Subheader2),
+        )
         .child(
             Container::new()
                 .max_width(px(420.0))

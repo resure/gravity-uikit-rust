@@ -8,11 +8,9 @@
 
 use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
 
-use gravity_uikit::prelude::*;
 use gravity_uikit::popup::PopupPlacement;
-use gravity_uikit::{
-    Select, SelectGroup, SelectOption, SelectSize, SelectView, SelectWidth,
-};
+use gravity_uikit::prelude::*;
+use gravity_uikit::{Select, SelectGroup, SelectOption, SelectSize, SelectView, SelectWidth};
 
 /// The state of the section: the selected values of the controlled selects.
 struct SelectDemo {
@@ -98,12 +96,10 @@ impl Render for SelectDemo {
                         .placeholder("Country")
                         .options(country_options())
                         .value(country.clone())
-                        .on_change(cx.listener(
-                            |this, values: &[SharedString], _window, cx| {
-                                this.country = values.to_vec();
-                                cx.notify();
-                            },
-                        )),
+                        .on_change(cx.listener(|this, values: &[SharedString], _window, cx| {
+                            this.country = values.to_vec();
+                            cx.notify();
+                        })),
                 ),
             );
         }
@@ -117,12 +113,10 @@ impl Render for SelectDemo {
                     .has_clear(true)
                     .options(country_options())
                     .value(country.clone())
-                    .on_change(cx.listener(
-                        |this, values: &[SharedString], _window, cx| {
-                            this.country = values.to_vec();
-                            cx.notify();
-                        },
-                    )),
+                    .on_change(cx.listener(|this, values: &[SharedString], _window, cx| {
+                        this.country = values.to_vec();
+                        cx.notify();
+                    })),
             ),
         );
         let states_row = states_row
@@ -133,9 +127,7 @@ impl Render for SelectDemo {
                         .placeholder("No border")
                         .options(language_options())
                         .value(Vec::<SharedString>::new())
-                        .on_change(cx.listener(
-                            |_this, _values: &[SharedString], _window, _cx| {},
-                        )),
+                        .on_change(cx.listener(|_this, _values: &[SharedString], _window, _cx| {})),
                 ),
             )
             .child(
@@ -145,9 +137,7 @@ impl Render for SelectDemo {
                         .placeholder("Disabled")
                         .options(country_options())
                         .value(Vec::<SharedString>::new())
-                        .on_change(cx.listener(
-                            |_this, _values: &[SharedString], _window, _cx| {},
-                        )),
+                        .on_change(cx.listener(|_this, _values: &[SharedString], _window, _cx| {})),
                 ),
             )
             .child(
@@ -158,9 +148,7 @@ impl Render for SelectDemo {
                         .placeholder("Country")
                         .options(country_options())
                         .value(Vec::<SharedString>::new())
-                        .on_change(cx.listener(
-                            |_this, _values: &[SharedString], _window, _cx| {},
-                        )),
+                        .on_change(cx.listener(|_this, _values: &[SharedString], _window, _cx| {})),
                 ),
             )
             .child(
@@ -171,44 +159,52 @@ impl Render for SelectDemo {
                             .placeholder("Full width")
                             .options(language_options())
                             .value(Vec::<SharedString>::new())
-                            .on_change(cx.listener(
-                                |_this, _values: &[SharedString], _window, _cx| {},
-                            )),
+                            .on_change(
+                                cx.listener(|_this, _values: &[SharedString], _window, _cx| {}),
+                            ),
                     ),
                 ),
             );
 
         // -- multiple selection ------------------------------------------------------------
-        let multiple_row = h_flex().items_end().gap(px(20.0))
+        let multiple_row = h_flex()
+            .items_end()
+            .gap(px(20.0))
             .child(
-                v_flex().gap(px(6.0)).child(caption("Multiple · counter · clear")).child(
-                    Select::new("select-multiple")
-                        .multiple(true)
-                        .has_counter(true)
-                        .has_clear(true)
-                        .label("Languages")
-                        .placeholder("Pick languages")
-                        .options(language_options())
-                        .value(languages.clone())
-                        .on_change(cx.listener(
-                            |this, values: &[SharedString], _window, cx| {
-                                this.languages = values.to_vec();
-                                cx.notify();
-                            },
-                        )),
-                ),
+                v_flex()
+                    .gap(px(6.0))
+                    .child(caption("Multiple · counter · clear"))
+                    .child(
+                        Select::new("select-multiple")
+                            .multiple(true)
+                            .has_counter(true)
+                            .has_clear(true)
+                            .label("Languages")
+                            .placeholder("Pick languages")
+                            .options(language_options())
+                            .value(languages.clone())
+                            .on_change(cx.listener(
+                                |this, values: &[SharedString], _window, cx| {
+                                    this.languages = values.to_vec();
+                                    cx.notify();
+                                },
+                            )),
+                    ),
             )
             .child(
-                v_flex().gap(px(6.0)).child(caption("Multiple (empty)")).child(
-                    Select::new("select-multiple-empty")
-                        .multiple(true)
-                        .placeholder("Pick languages")
-                        .options(language_options())
-                        .value(Vec::<SharedString>::new())
-                        .on_change(cx.listener(
-                            |_this, _values: &[SharedString], _window, _cx| {},
-                        )),
-                ),
+                v_flex()
+                    .gap(px(6.0))
+                    .child(caption("Multiple (empty)"))
+                    .child(
+                        Select::new("select-multiple-empty")
+                            .multiple(true)
+                            .placeholder("Pick languages")
+                            .options(language_options())
+                            .value(Vec::<SharedString>::new())
+                            .on_change(
+                                cx.listener(|_this, _values: &[SharedString], _window, _cx| {}),
+                            ),
+                    ),
             )
             .child(
                 v_flex().gap(px(6.0)).child(caption("Filterable")).child(
@@ -218,31 +214,26 @@ impl Render for SelectDemo {
                         .placeholder("Pick languages")
                         .options(language_options())
                         .value(Vec::<SharedString>::new())
-                        .on_change(cx.listener(
-                            |_this, _values: &[SharedString], _window, _cx| {},
-                        )),
+                        .on_change(cx.listener(|_this, _values: &[SharedString], _window, _cx| {})),
                 ),
             );
 
         // -- open popups -------------------------------------------------------------------
-        let open_row = h_flex().items_start().gap(px(40.0))
+        let open_row = h_flex()
+            .items_start()
+            .gap(px(40.0))
             .child(
-                v_flex()
-                    .gap(px(6.0))
-                    .child(caption("Groups (open)"))
-                    .child(
-                        Select::new("select-open-groups")
-                            .default_open(true)
-                            .placeholder("Country")
-                            .groups(grouped_country_options())
-                            .value(open_country.clone())
-                            .on_change(cx.listener(
-                                |this, values: &[SharedString], _window, cx| {
-                                    this.open_country = values.to_vec();
-                                    cx.notify();
-                                },
-                            )),
-                    ),
+                v_flex().gap(px(6.0)).child(caption("Groups (open)")).child(
+                    Select::new("select-open-groups")
+                        .default_open(true)
+                        .placeholder("Country")
+                        .groups(grouped_country_options())
+                        .value(open_country.clone())
+                        .on_change(cx.listener(|this, values: &[SharedString], _window, cx| {
+                            this.open_country = values.to_vec();
+                            cx.notify();
+                        })),
+                ),
             )
             .child(
                 v_flex()

@@ -16,7 +16,9 @@
 //! * `name`/`description` accept text only — GPUI elements cannot open a React portal or render
 //!   arbitrary nodes inside a text slot.
 
-use gpui::{App, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::*, px};
+use gpui::{
+    App, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
+};
 
 use crate::components::avatar::{Avatar, AvatarSize};
 use crate::theme::spacing;
@@ -29,8 +31,7 @@ pub type UserSize = AvatarSize;
 pub const DEFAULT_USER_SIZE: UserSize = UserSize::M;
 
 /// Sizes that hide the description (`COMPACT_SIZES` of `User/constants.ts`).
-pub const USER_COMPACT_SIZES: [UserSize; 3] =
-    [UserSize::X3s, UserSize::X2s, UserSize::Xs];
+pub const USER_COMPACT_SIZES: [UserSize; 3] = [UserSize::X3s, UserSize::X2s, UserSize::Xs];
 
 /// The avatar slot of a [`User`].
 #[derive(Clone, Debug)]
@@ -135,8 +136,7 @@ impl User {
 impl RenderOnce for User {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let size = self.size;
-        let show_description =
-            self.description.is_some() && !USER_COMPACT_SIZES.contains(&size);
+        let show_description = self.description.is_some() && !USER_COMPACT_SIZES.contains(&size);
 
         let mut root = div()
             .flex()
@@ -153,11 +153,7 @@ impl RenderOnce for User {
         }
 
         if self.name.is_some() || show_description {
-            let mut info = div()
-                .flex()
-                .flex_col()
-                .flex_auto()
-                .min_w_0();
+            let mut info = div().flex().flex_col().flex_auto().min_w_0();
             if let Some(name) = self.name {
                 // `User.scss`: `body-short` for every size except `xl`, which uses `body-2`.
                 let variant = if size == UserSize::Xl {

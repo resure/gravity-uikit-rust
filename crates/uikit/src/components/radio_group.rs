@@ -174,7 +174,10 @@ impl RadioGroup {
     }
 
     /// Called with the newly selected value. Not called while the group or the option is disabled.
-    pub fn on_change(mut self, handler: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
     }
@@ -238,9 +241,7 @@ impl RenderOnce for RadioGroup {
         };
 
         for (index, option) in options.into_iter().enumerate() {
-            let selected = value
-                .as_ref()
-                .is_some_and(|value| *value == option.value);
+            let selected = value.as_ref().is_some_and(|value| *value == option.value);
             let option_disabled = disabled || option.disabled;
             let tab_stop = tab_stop_index == Some(index);
             let element_id = format!("{id}-{}", option.value);
@@ -276,11 +277,7 @@ mod tests {
 
     #[test]
     fn horizontal_gaps_match_the_scss() {
-        let group = |size| {
-            RadioGroup::new("g")
-                .size(size)
-                .options(vec![option("a")])
-        };
+        let group = |size| RadioGroup::new("g").size(size).options(vec![option("a")]);
         assert_eq!(group(RadioSize::M).option_gap(), px(16.0));
         assert_eq!(group(RadioSize::L).option_gap(), px(16.0));
         assert_eq!(group(RadioSize::Xl).option_gap(), px(20.0));
@@ -316,9 +313,7 @@ mod tests {
         let group = group.value("c");
         assert_eq!(group.tab_stop_index(), Some(0));
 
-        let group = RadioGroup::new("g")
-            .options(options)
-            .disabled(true);
+        let group = RadioGroup::new("g").options(options).disabled(true);
         assert_eq!(group.tab_stop_index(), None);
     }
 }

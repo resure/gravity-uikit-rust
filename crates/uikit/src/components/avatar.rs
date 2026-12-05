@@ -498,9 +498,7 @@ impl Avatar {
                 .text_metrics(size.text_metrics(theme), theme)
                 .child(avatar_display_text(text, size))
                 .into_any_element(),
-            AvatarContent::Icon(name) => Icon::new(*name)
-                .size(size.icon_size())
-                .into_any_element(),
+            AvatarContent::Icon(name) => Icon::new(*name).size(size.icon_size()).into_any_element(),
             AvatarContent::Image(AvatarImage::Path(path)) => img(path.clone())
                 .object_fit(ObjectFit::Cover)
                 .w_full()
@@ -603,10 +601,7 @@ mod tests {
 
     #[test]
     fn display_text_matches_gravity() {
-        assert_eq!(
-            avatar_display_text("Charles Darwin", AvatarSize::M),
-            "CD"
-        );
+        assert_eq!(avatar_display_text("Charles Darwin", AvatarSize::M), "CD");
         assert_eq!(avatar_display_text("Charles Darwin", AvatarSize::X3s), "C");
         assert_eq!(avatar_display_text("Isaac", AvatarSize::S), "IS");
         assert_eq!(avatar_display_text("ui", AvatarSize::X2s), "UI");
@@ -641,10 +636,7 @@ mod tests {
         let outlined = Avatar::text("CD")
             .view(AvatarView::Outlined)
             .palette(&theme);
-        assert_eq!(
-            outlined.background,
-            Hsla::from(theme.color.base_background)
-        );
+        assert_eq!(outlined.background, Hsla::from(theme.color.base_background));
         let brand = Avatar::text("CD").theme(AvatarTheme::Brand).palette(&theme);
         assert_eq!(brand.background, Hsla::from(theme.color.base_brand));
     }

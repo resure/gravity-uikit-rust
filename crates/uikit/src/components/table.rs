@@ -8,12 +8,13 @@
 //! * **Row separators** use `line-generic`, exactly like the legacy table that used to ship in
 //!   `@gravity-ui/uikit` (`src/components/legacy/Table/Table.scss`: `border-block-end: 1px solid
 //!   line-generic`, `text-accent` header cells, `body-1` cells).
-//! * **Hover** uses `base-simple-hover-solid`, **selection** uses `base-selection` /
-//!   `base-selection-hover` and **disabled** rows use `text-hint` — the same state tokens as
-//!   [`crate::List`] and [`crate::Label`].
+//! * **Hover** uses `base-simple-hover-solid` and **selection** uses `base-selection` /
+//!   `base-selection-hover`; **disabled** rows fade with `opacity: 0.3`, exactly like the legacy
+//!   table.
 //! * **Striped rows** use `base-generic-ultralight`.
-//! * Cell padding (`11px 12px`, sizes from the `$height-*` scale) and the header/body typography
-//!   follow the legacy table's `11px`/`10px` cell padding, rounded to symmetric values.
+//! * Cell padding follows the legacy table exactly: `11px 8px 10px` on body cells with `12px` on
+//!   the outer edges (`g-table__cell_edge-padding`), so an `m` row plus its separator is 40px.
+//!   The header uses the legacy `text-accent` (semibold `text-primary`) treatment.
 //!
 //! Features: header row, striped rows, hover, single-select rows (controlled), disabled rows,
 //! cell alignment (`start`/`center`/`end`) and optional column widths.
@@ -84,7 +85,7 @@ impl TableSize {
         }
     }
 
-    /// The vertical cell padding.
+    /// The top cell padding (`padding-block-start` of the legacy table cell).
     pub const fn padding_block(self) -> Pixels {
         match self {
             Self::S => px(6.0),
@@ -92,7 +93,23 @@ impl TableSize {
             Self::L => px(16.0),
         }
     }
+
+    /// The bottom cell padding. The legacy cell is `11px … 10px`; every size keeps the 1px
+    /// asymmetry so that a row plus its `line-generic` separator is an exact round number.
+    pub const fn padding_block_end(self) -> Pixels {
+        match self {
+            Self::S => px(5.0),
+            Self::M => px(10.0),
+            Self::L => px(15.0),
+        }
+    }
 }
+
+/// The inline cell padding of the legacy table (`padding: 11px var(--g-spacing-2) 10px`).
+const CELL_PADDING_INLINE: Pixels = spacing::X2;
+
+/// The larger inline padding of the first/last cell (`g-table__cell_edge-padding`).
+const CELL_PADDING_EDGE: Pixels = spacing::X3;
 
 /// One cell of a [`TableRow`]: either plain text or a custom GPUI element.
 pub enum TableCell {
@@ -357,12 +374,30 @@ impl fmt::Debug for Table {
 }
 
 /// Builds one cell container with the table's paddings and alignment.
-fn cell_container(theme: &Theme, size: TableSize, align: TableCellAlign) -> Div {
+///
+/// The legacy table puts `8px` inline padding on every cell, but `12px` on the outer edges
+/// (`&__cell_edge-padding`: `first-child`/`last-child`), which `leading`/`trailing` mirror.
+fn cell_container(
+    theme: &Theme,
+    size: TableSize,
+    align: TableCellAlign,
+    leading: bool,
+    trailing: bool,
+) -> Div {
     let container = h_flex()
         .items_center()
-        .px(spacing::X3)
+        .pl(if leading {
+            CELL_PADDING_EDGE
+        } else {
+            CELL_PADDING_INLINE
+        })
+        .pr(if trailing {
+            CELL_PADDING_EDGE
+        } else {
+            CELL_PADDING_INLINE
+        })
         .pt(size.padding_block())
-        .pb(size.padding_block())
+        .pb(size.padding_block_end())
         .text_size(theme.typography.body_1.font_size)
         .line_height(theme.typography.body_1.line_height);
     match align {
@@ -390,6 +425,7 @@ impl RenderOnce for Table {
         } = self;
 
         let mut table = v_flex().id(ElementId::Name(id.clone())).w_full();
+        let column_count = columns.len();
 
         // Header row: `text-accent` cells (Gravity's legacy table head).
         if !columns.is_empty() {
@@ -398,8 +434,15 @@ impl RenderOnce for Table {
                 .items_center()
                 .border_b_1()
                 .border_color(theme.color.line_generic);
-            for column in &columns {
-                let cell = cell_container(&theme, size, column.align).child(
+            for (column_index, column) in columns.iter().enumerate() {
+                let cell = cell_container(
+                    &theme,
+                    size,
+                    column.align,
+                    column_index == 0,
+                    column_index + 1 == column_count,
+                )
+                .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.color.text_primary)
@@ -441,9 +484,7 @@ impl RenderOnce for Table {
             } else {
                 Hsla::transparent_black()
             };
-            let background = if disabled {
-                striped_background
-            } else if row_selected {
+            let background = if row_selected {
                 theme.color.base_selection.into()
             } else {
                 striped_background
@@ -453,12 +494,11 @@ impl RenderOnce for Table {
             } else {
                 theme.color.base_simple_hover_solid
             };
-            let text_color: Hsla = if disabled {
-                theme.color.text_hint.into()
-            } else {
-                theme.color.text_primary.into()
-            };
-            let clickable = !disabled && (selectable || on_select.is_some() || on_row_click.is_some());
+            // `.g-table__row_disabled { opacity: 0.3 }` — the whole row fades, the cell
+            // colours themselves stay.
+            let text_color: Hsla = theme.color.text_primary.into();
+            let clickable =
+                !disabled && (selectable || on_select.is_some() || on_row_click.is_some());
 
             let element_id = ElementId::Name(format!("{id}-row-{}", row.id).into());
             let focus_handle = if clickable {
@@ -477,6 +517,7 @@ impl RenderOnce for Table {
                 .items_center()
                 .bg(background)
                 .text_color(text_color)
+                .when(disabled, |row_element| row_element.opacity(0.3))
                 .font_family(theme.font_sans)
                 .when(index + 1 < row_count, |row_element| {
                     row_element
@@ -507,13 +548,20 @@ impl RenderOnce for Table {
                         }
                     });
             } else if hoverable {
-                row_element = row_element.hover(move |row_element| row_element.bg(hover_background));
+                row_element =
+                    row_element.hover(move |row_element| row_element.bg(hover_background));
             }
 
             let mut cells = row.cells.into_iter();
-            for column in &columns {
+            for (column_index, column) in columns.iter().enumerate() {
                 let content = cells.next();
-                let mut cell = cell_container(&theme, size, column.align);
+                let mut cell = cell_container(
+                    &theme,
+                    size,
+                    column.align,
+                    column_index == 0,
+                    column_index + 1 == column_count,
+                );
                 cell = match column.width {
                     Some(width) => cell.w(width).flex_shrink_0(),
                     None => cell.flex_1().min_w(px(0.0)),
@@ -565,6 +613,9 @@ mod tests {
         assert_eq!(TableSize::S.padding_block(), px(6.0));
         assert_eq!(TableSize::M.padding_block(), px(11.0));
         assert_eq!(TableSize::L.padding_block(), px(16.0));
+        assert_eq!(TableSize::M.padding_block_end(), px(10.0));
+        assert_eq!(CELL_PADDING_INLINE, spacing::X2);
+        assert_eq!(CELL_PADDING_EDGE, spacing::X3);
     }
 
     #[test]

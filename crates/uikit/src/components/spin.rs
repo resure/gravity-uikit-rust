@@ -117,7 +117,9 @@ impl Spin {
 
 impl RenderOnce for Spin {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = self.color.unwrap_or_else(|| cx.theme().color.base_brand.into());
+        let color = self
+            .color
+            .unwrap_or_else(|| cx.theme().color.base_brand.into());
         let ring = SpinRing {
             size: self.size.size(),
             color,

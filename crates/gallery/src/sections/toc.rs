@@ -111,7 +111,7 @@ impl Render for TocDemo {
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-toc", cx, |_, _cx| TocDemo {
-            active: "disk-controls".into(),
-            links_active: "getting-started".into(),
-        })
+        active: "disk-controls".into(),
+        links_active: "getting-started".into(),
+    })
 }

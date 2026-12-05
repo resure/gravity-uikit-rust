@@ -169,4 +169,3 @@ mod tests {
         assert!(!state.reset_if(state.generation()));
     }
 }
-

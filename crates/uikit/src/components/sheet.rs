@@ -32,17 +32,21 @@
 //! * `alwaysFullHeight`, `allowHideOnContentScroll`, `maxContentHeightCoefficient`'s resize
 //!   observers and ARIA props are simplified or omitted (see [`Sheet::max_height_coefficient`]).
 //! * `container`/`disablePortal` have no GPUI equivalent (always a deferred window layer).
+//! * The sheet is always the full window width, like the web `width: 100%`; [`Sheet::max_width`]
+//!   is a desktop extension for apps that want a narrower panel (the Gravity web Sheet has no
+//!   max-width prop).
 
 use std::{fmt, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ElementId, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    RenderOnce, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ElementId, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, RenderOnce, SharedString, Window, div, prelude::*, px,
 };
 
 use crate::components::overlay::{is_escape, layer, sync_overlay_focus, window_layer};
+use crate::styling::h_flex;
 use crate::theme::ActiveTheme;
-use crate::typography::{Text, TextColor, TextStyled, TextVariant};
+use crate::typography::{Text, TextColor, TextVariant};
 
 /// Default coefficient limiting the sheet height to 90% of the window height.
 pub const SHEET_MAX_HEIGHT_COEFFICIENT: f32 = 0.9;
@@ -167,8 +171,12 @@ impl RenderOnce for Sheet {
             children,
         } = self;
 
-        let focus_handle =
-            sync_overlay_focus(ElementId::Name(format!("{id}-focus").into()), open, window, cx);
+        let focus_handle = sync_overlay_focus(
+            ElementId::Name(format!("{id}-focus").into()),
+            open,
+            window,
+            cx,
+        );
 
         if !open {
             return div().into_any_element();
@@ -240,20 +248,22 @@ impl RenderOnce for Sheet {
             .flex_col()
             .flex_shrink()
             .overflow_y_scroll()
-            .px(px(10.0))
-            .pb(px(16.0));
+            .px(px(10.0));
 
         if let Some(title) = title {
             content = content.child(
                 div()
+                    .w_full()
                     .pb(px(8.0))
-                    .text_variant(TextVariant::Body2, theme)
-                    .line_height(px(28.0))
                     .text_align(gpui::TextAlign::Center)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(Text::new(title).color(TextColor::Primary)),
+                    .child(
+                        // Gravity title line-height is 28px (`.g-sheet-content-area__content-title`).
+                        h_flex().h(px(28.0)).w_full().justify_center().child(
+                            Text::new(title)
+                                .variant(TextVariant::Body2)
+                                .color(TextColor::Primary),
+                        ),
+                    ),
             );
         }
         content = content.children(children);

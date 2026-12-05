@@ -46,9 +46,9 @@ use gpui::{
     RenderOnce, Window, div, prelude::*, px,
 };
 
+use crate::components::button::{Button, ButtonSize, ButtonView};
 use crate::components::overlay::{is_escape, layer, sync_overlay_focus, window_layer};
 use crate::icons::IconName;
-use crate::components::button::{Button, ButtonSize, ButtonView};
 use crate::theme::ActiveTheme;
 
 /// Gravity's default margin between the modal surface and the window edges
@@ -203,8 +203,12 @@ impl RenderOnce for Modal {
             children,
         } = self;
 
-        let focus_handle =
-            sync_overlay_focus(ElementId::Name(format!("{id}-focus").into()), open, window, cx);
+        let focus_handle = sync_overlay_focus(
+            ElementId::Name(format!("{id}-focus").into()),
+            open,
+            window,
+            cx,
+        );
 
         if !open {
             return div().into_any_element();
@@ -239,20 +243,16 @@ impl RenderOnce for Modal {
         if close_button {
             let on_close = on_close.clone();
             surface = surface.child(
-                div()
-                    .absolute()
-                    .top(px(12.0))
-                    .right(px(16.0))
-                    .child(
-                        Button::icon(format!("{id}-close"), IconName::Xmark)
-                            .view(ButtonView::Flat)
-                            .size(ButtonSize::L)
-                            .on_click(move |_, window, cx| {
-                                if let Some(handler) = on_close.as_ref() {
-                                    handler(window, cx);
-                                }
-                            }),
-                    ),
+                div().absolute().top(px(12.0)).right(px(16.0)).child(
+                    Button::icon(format!("{id}-close"), IconName::Xmark)
+                        .view(ButtonView::Flat)
+                        .size(ButtonSize::L)
+                        .on_click(move |_, window, cx| {
+                            if let Some(handler) = on_close.as_ref() {
+                                handler(window, cx);
+                            }
+                        }),
+                ),
             );
         }
 

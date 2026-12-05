@@ -211,10 +211,7 @@ impl Breadcrumbs {
 
     /// Called with the item index when a non-disabled item is activated (Gravity's `onAction`,
     /// which reports the React key instead of an index).
-    pub fn on_action(
-        mut self,
-        handler: impl Fn(&usize, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_action(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_action = Some(Rc::new(handler));
         self
     }
@@ -325,9 +322,7 @@ impl RenderOnce for Breadcrumbs {
                         .text_color(color);
                     if is_current {
                         // `.g-breadcrumbs__item_current` uses the body accent (600) weight.
-                        link = link
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .min_w(px(25.0));
+                        link = link.font_weight(gpui::FontWeight::SEMIBOLD).min_w(px(25.0));
                     }
                     link = link.child(content);
 

@@ -34,12 +34,7 @@ fn group(title: &'static str, cells: Vec<AnyElement>) -> impl IntoElement {
     v_flex()
         .gap(px(10.0))
         .child(Text::new(title).variant(TextVariant::Subheader2))
-        .child(
-            h_flex()
-                .items_end()
-                .gap(px(18.0))
-                .children(cells),
-        )
+        .child(h_flex().items_end().gap(px(18.0)).children(cells))
 }
 
 /// The theme/view demonstration cell: an avatar plus a small caption underneath.
@@ -96,7 +91,12 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
         "Square",
         AvatarSize::ALL
             .into_iter()
-            .map(|size| avatar_cell(size, Avatar::text("Charles Darwin").shape(AvatarShape::Square)))
+            .map(|size| {
+                avatar_cell(
+                    size,
+                    Avatar::text("Charles Darwin").shape(AvatarShape::Square),
+                )
+            })
             .collect(),
     );
 
@@ -104,13 +104,13 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
         "With border",
         AvatarSize::ALL
             .into_iter()
-            .map(|size| {
-                avatar_cell(size, Avatar::text("Charles Darwin").border_color(border))
-            })
+            .map(|size| avatar_cell(size, Avatar::text("Charles Darwin").border_color(border)))
             .collect(),
     );
-    let theme_group = v_flex().gap(px(10.0)).child(Text::new("Theme / view")).child(
-        h_flex().items_end().gap(px(18.0)).children(vec![
+    let theme_group = v_flex()
+        .gap(px(10.0))
+        .child(Text::new("Theme / view"))
+        .child(h_flex().items_end().gap(px(18.0)).children(vec![
             theme_cell(
                 "normal / filled",
                 Avatar::icon(IconName::FaceRobot).theme(AvatarTheme::Normal),
@@ -139,8 +139,7 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
                 "brand / filled text",
                 Avatar::text("Charles Darwin").theme(AvatarTheme::Brand),
             ),
-        ]),
-    );
+        ]));
 
     v_flex()
         .gap(px(24.0))

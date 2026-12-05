@@ -215,7 +215,8 @@ impl AccordionItem {
 
     /// Several details children, rendered while the item is expanded.
     pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
-        self.details.extend(children.into_iter().map(IntoElement::into_any_element));
+        self.details
+            .extend(children.into_iter().map(IntoElement::into_any_element));
         self
     }
 
@@ -367,7 +368,10 @@ impl std::fmt::Debug for Accordion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Accordion")
             .field("id", &self.id)
-            .field("items", &self.items.iter().map(AccordionItem::id).collect::<Vec<_>>())
+            .field(
+                "items",
+                &self.items.iter().map(AccordionItem::id).collect::<Vec<_>>(),
+            )
             .field("expanded", &self.expanded)
             .field("multiple", &self.multiple)
             .field("size", &self.size)
@@ -494,13 +498,21 @@ impl RenderOnce for Accordion {
                 .px(pad_inline)
                 .rounded(px(2.0))
                 .text_metrics(summary_metrics, &theme)
-                .text_color(if item_disabled { text_hint } else { text_primary });
+                .text_color(if item_disabled {
+                    text_hint
+                } else {
+                    text_primary
+                });
             if arrow_position == AccordionArrowPosition::Start {
                 trigger = trigger.child(arrow()).child(content);
             } else {
                 // `g-accordion-summary_arrow_position_end` spreads the row: content left, arrow
                 // right, the full width of the accordion.
-                trigger = trigger.justify_between().w_full().child(content).child(arrow());
+                trigger = trigger
+                    .justify_between()
+                    .w_full()
+                    .child(content)
+                    .child(arrow());
             }
 
             if !item_disabled {
@@ -523,8 +535,7 @@ impl RenderOnce for Accordion {
                 if let Some(focus_handle) = handle {
                     let handles = focus_handles.clone();
                     trigger = trigger.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        let enabled: Vec<FocusHandle> =
-                            handles.iter().flatten().cloned().collect();
+                        let enabled: Vec<FocusHandle> = handles.iter().flatten().cloned().collect();
                         let current_index = enabled
                             .iter()
                             .position(|handle| handle == &focus_handle)
@@ -587,7 +598,10 @@ mod tests {
 
     #[test]
     fn sizes_have_css_names_and_metrics() {
-        assert_eq!(AccordionSize::ALL.map(AccordionSize::name), ["m", "l", "xl"]);
+        assert_eq!(
+            AccordionSize::ALL.map(AccordionSize::name),
+            ["m", "l", "xl"]
+        );
         assert_eq!(AccordionView::Solid.name(), "solid");
         assert_eq!(AccordionView::TopBottom.name(), "top-bottom");
         assert_eq!(AccordionArrowPosition::End.name(), "end");

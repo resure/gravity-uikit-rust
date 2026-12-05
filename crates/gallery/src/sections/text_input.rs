@@ -75,7 +75,9 @@ impl TextInputDemo {
         }
     }
 
-    fn on_change_listener(cx: &mut Context<Self>) -> impl Fn(&str, &mut Window, &mut App) + 'static {
+    fn on_change_listener(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&str, &mut Window, &mut App) + 'static {
         let weak = cx.entity().downgrade();
         move |value, _window, cx| {
             if let Some(demo) = weak.upgrade() {
@@ -87,7 +89,9 @@ impl TextInputDemo {
         }
     }
 
-    fn on_submit_listener(cx: &mut Context<Self>) -> impl Fn(&str, &mut Window, &mut App) + 'static {
+    fn on_submit_listener(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&str, &mut Window, &mut App) + 'static {
         let weak = cx.entity().downgrade();
         move |value, _window, cx| {
             if let Some(demo) = weak.upgrade() {
@@ -126,8 +130,15 @@ impl Render for TextInputDemo {
         }
 
         let mut states = v_flex().gap(px(10.0));
-        if let [error, disabled, readonly, clearable, hints, pinned, _clear_view] =
-            self.states.as_slice()
+        if let [
+            error,
+            disabled,
+            readonly,
+            clearable,
+            hints,
+            pinned,
+            _clear_view,
+        ] = self.states.as_slice()
         {
             states = states
                 .child(field(
@@ -201,7 +212,11 @@ impl Render for TextInputDemo {
             "start + end content",
             TextInput::new("additional", self.states[5].clone())
                 .placeholder("with icons")
-                .start_content(Icon::new(IconName::Key).size_14().color(cx.theme().color.text_hint))
+                .start_content(
+                    Icon::new(IconName::Key)
+                        .size_14()
+                        .color(cx.theme().color.text_hint),
+                )
                 .end_content(
                     Icon::new(IconName::ChevronDown)
                         .size_14()
@@ -226,8 +241,7 @@ impl Render for TextInputDemo {
             areas = areas
                 .child(field(
                     "TextArea: auto-grow",
-                    TextArea::new("area-auto", auto.clone())
-                        .placeholder("auto-grow height"),
+                    TextArea::new("area-auto", auto.clone()).placeholder("auto-grow height"),
                 ))
                 .child(field(
                     "TextArea: minRows 2 / maxRows 4",
@@ -299,7 +313,5 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     // Keyboard bindings are registered by the library; the gallery calls this once. `init` is
     // idempotent, so calling it from the section is enough for the gallery binary.
     gravity_uikit::components::text_input::init(cx);
-    window.use_keyed_state("section-text_input", cx, |_, cx| {
-        TextInputDemo::new(cx)
-    })
+    window.use_keyed_state("section-text_input", cx, |_, cx| TextInputDemo::new(cx))
 }

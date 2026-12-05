@@ -8,7 +8,9 @@
 //!   header / footer, because those parts bring their own padding);
 //! * header: `subheader-3` caption, 12px/8px block padding, 36px minimum height;
 //! * body: 4px block padding, 24px minimum height;
-//! * footer: right-aligned buttons with Gravity's default `Action`/`Normal` views and `l` size;
+//! * footer: right-aligned `l`-size buttons — `Apply` uses the `Action` view (or the configured
+//!   `apply_view`) and `Cancel` is `flat` whenever an apply button is present, otherwise
+//!   `normal`, mirroring `DialogFooter.tsx`;
 //! * an optional flat close button in the top-right corner.
 //!
 //! # Public API
@@ -147,9 +149,11 @@ impl Dialog {
 
     /// A plain-text header caption (Gravity `Dialog.Header` with `variant="subheader-3"`).
     pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
-        self.header = Some(Text::new(caption.into())
+        self.header = Some(
+            Text::new(caption.into())
                 .variant(TextVariant::Subheader3)
-                .into_any_element());
+                .into_any_element(),
+        );
         self
     }
 
@@ -295,8 +299,7 @@ impl RenderOnce for Dialog {
         let full_width_value = viewport.width - px(40.0);
 
         let has_header = header.is_some();
-        let has_footer =
-            footer.is_some() || cancel.is_some() || apply.is_some();
+        let has_footer = footer.is_some() || cancel.is_some() || apply.is_some();
 
         let mut content = div()
             .relative()
@@ -309,21 +312,17 @@ impl RenderOnce for Dialog {
         if close_button {
             let on_close = on_close.clone();
             content = content.child(
-                h_flex()
-                    .absolute()
-                    .top(px(12.0))
-                    .right(px(16.0))
-                    .child(
-                        Button::new(format!("{id}-close"))
-                            .view(ButtonView::Flat)
-                            .size(ButtonSize::L)
-                            .start_icon(Icon::new(IconName::Xmark).size(px(20.0)))
-                            .on_click(move |_, window, cx| {
-                                if let Some(handler) = on_close.as_ref() {
-                                    handler(window, cx);
-                                }
-                            }),
-                    ),
+                h_flex().absolute().top(px(12.0)).right(px(16.0)).child(
+                    Button::new(format!("{id}-close"))
+                        .view(ButtonView::Flat)
+                        .size(ButtonSize::L)
+                        .start_icon(Icon::new(IconName::Xmark).size(px(20.0)))
+                        .on_click(move |_, window, cx| {
+                            if let Some(handler) = on_close.as_ref() {
+                                handler(window, cx);
+                            }
+                        }),
+                ),
             );
         }
 

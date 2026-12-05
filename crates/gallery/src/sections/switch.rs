@@ -71,9 +71,7 @@ fn size_row(size: SwitchSize, label: &'static str) -> impl IntoElement {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let demo = window.use_keyed_state("section-switch", cx, |_, _| {
-        SwitchDemo { checked: true }
-    });
+    let demo = window.use_keyed_state("section-switch", cx, |_, _| SwitchDemo { checked: true });
 
     v_flex()
         .gap(px(20.0))

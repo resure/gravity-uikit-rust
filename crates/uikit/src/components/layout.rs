@@ -13,8 +13,8 @@
 //! | `Container` | [`Container`] |
 
 use gpui::{
-    AlignItems, AnyElement, App, Div, FlexDirection, FlexWrap, IntoElement, JustifyContent,
-    Pixels, RenderOnce, StyleRefinement, Styled, Window, div, prelude::*, px,
+    AlignItems, AnyElement, App, Div, FlexDirection, FlexWrap, IntoElement, JustifyContent, Pixels,
+    RenderOnce, StyleRefinement, Styled, Window, div, prelude::*, px,
 };
 
 use crate::styling::StyledExt as _;
@@ -223,7 +223,6 @@ impl LayoutBox {
         self.children.push(child.into_any_element());
         self
     }
-
 }
 
 impl Styled for LayoutBox {
@@ -234,9 +233,7 @@ impl Styled for LayoutBox {
 
 impl RenderOnce for LayoutBox {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
-            .refine_style(&self.style)
-            .children(self.children)
+        div().refine_style(&self.style).children(self.children)
     }
 }
 

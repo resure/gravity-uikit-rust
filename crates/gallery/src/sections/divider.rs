@@ -30,7 +30,9 @@ fn item(text: &str) -> gpui::Div {
 }
 
 pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
-    let horizontal_items = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+    let horizontal_items = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ];
     let mut horizontal = v_flex();
     for (index, label) in horizontal_items.iter().enumerate() {
         horizontal = horizontal.child(item(label));
@@ -72,7 +74,11 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
         .h(px(200.0))
         .gap(px(20.0))
         .child(Divider::vertical().child("start"))
-        .child(Divider::vertical().align(DividerAlign::Center).child("center"))
+        .child(
+            Divider::vertical()
+                .align(DividerAlign::Center)
+                .child("center"),
+        )
         .child(Divider::vertical().align(DividerAlign::End).child("end"));
 
     v_flex()

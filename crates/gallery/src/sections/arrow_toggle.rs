@@ -21,7 +21,8 @@ struct ArrowToggleDemo {
 
 impl Render for ArrowToggleDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let direction = ArrowToggleDirection::ALL[self.direction_index % ArrowToggleDirection::ALL.len()];
+        let direction =
+            ArrowToggleDirection::ALL[self.direction_index % ArrowToggleDirection::ALL.len()];
         h_flex()
             .items_center()
             .gap(px(16.0))
@@ -67,11 +68,9 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         );
     }
 
-    let interactive = window.use_keyed_state(
-        "section-arrow-toggle",
-        cx,
-        |_, _| ArrowToggleDemo { direction_index: 0 },
-    );
+    let interactive = window.use_keyed_state("section-arrow-toggle", cx, |_, _| ArrowToggleDemo {
+        direction_index: 0,
+    });
 
     v_flex()
         .gap(px(24.0))

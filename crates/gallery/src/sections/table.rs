@@ -38,8 +38,12 @@ impl TableDemo {
         vec![
             TableColumn::new("Service").width(px(180.0)),
             TableColumn::new("Environment").width(px(140.0)),
-            TableColumn::new("CPU").align(TableCellAlign::End).width(px(90.0)),
-            TableColumn::new("Memory").align(TableCellAlign::End).width(px(90.0)),
+            TableColumn::new("CPU")
+                .align(TableCellAlign::End)
+                .width(px(90.0)),
+            TableColumn::new("Memory")
+                .align(TableCellAlign::End)
+                .width(px(90.0)),
             TableColumn::new("Uptime").align(TableCellAlign::Center),
         ]
     }
@@ -178,6 +182,6 @@ impl Render for TableDemo {
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-table", cx, |_, _cx| TableDemo {
-            selected: Some("service-1".into()),
-        })
+        selected: Some("service-1".into()),
+    })
 }

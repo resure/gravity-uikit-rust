@@ -17,6 +17,11 @@
 //! * Hover/focus visuals: GPUI has no CSS transitions, so the background/border colour switches
 //!   instantly. The web `:focus-visible` outline is drawn with the theme's focus ring shadow.
 //! * No `aria-label` on the close button (no DOM); text slots accept plain text only.
+//! * Overflowing text is clipped instead of ellipsized. `.g-user-label__text` relies on CSS
+//!   `text-overflow: ellipsis` inside a fit-content inline-flex chain; GPUI only draws the “…”
+//!   when a definite width reaches the text run, and the fit-content `max-width: 100%` chain of
+//!   the pill does not provide one. Put long labels into a container with an explicit width and
+//!   clip/truncate the surrounding layout instead.
 
 use std::fmt;
 use std::rc::Rc;
@@ -280,8 +285,7 @@ impl RenderOnce for UserLabel {
         let height = size.size();
         let padding = padding(size);
         let gap = gap(size);
-        let show_description =
-            description.is_some() && !USER_LABEL_COMPACT_SIZES.contains(&size);
+        let show_description = description.is_some() && !USER_LABEL_COMPACT_SIZES.contains(&size);
         let group: SharedString = format!("user-label-{id}").into();
 
         // The avatar: the custom one, the envelope for `email`, initials derived from the text
@@ -289,17 +293,12 @@ impl RenderOnce for UserLabel {
         // (`&__avatar` in `UserLabel.scss`).
         let avatar = match label_type {
             UserLabelType::Empty => None,
-            UserLabelType::Email => Some(
-                avatar.unwrap_or_else(|| {
-                    Avatar::icon(IconName::Envelope)
-                        .border_color(theme.color.line_generic_solid)
-                }),
-            ),
-            UserLabelType::Person => Some(
-                avatar.unwrap_or_else(|| {
-                    Avatar::text(text.clone()).border_color(theme.color.line_generic_solid)
-                }),
-            ),
+            UserLabelType::Email => Some(avatar.unwrap_or_else(|| {
+                Avatar::icon(IconName::Envelope).border_color(theme.color.line_generic_solid)
+            })),
+            UserLabelType::Person => Some(avatar.unwrap_or_else(|| {
+                Avatar::text(text.clone()).border_color(theme.color.line_generic_solid)
+            })),
         }
         .map(|avatar| {
             avatar
@@ -354,7 +353,11 @@ impl RenderOnce for UserLabel {
             let focus_ring = theme.shadows.focus_ring.clone();
             main = main
                 .cursor_pointer()
-                .track_focus(main_focus.as_ref().expect("clickable label has a focus handle"))
+                .track_focus(
+                    main_focus
+                        .as_ref()
+                        .expect("clickable label has a focus handle"),
+                )
                 .focus(move |style| style.shadow(focus_ring.clone()));
             if let Some(handler) = on_click {
                 main = main.on_click(move |event, window, cx| handler(event, window, cx));

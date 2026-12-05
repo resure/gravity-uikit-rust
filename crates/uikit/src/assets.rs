@@ -23,7 +23,8 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if let Some(name) = path.strip_prefix("icons/") {
             if let Some(name) = name.strip_suffix(".svg") {
-                if let Ok(index) = ICON_FILES.binary_search_by_key(&name, |(candidate, _)| candidate)
+                if let Ok(index) =
+                    ICON_FILES.binary_search_by_key(&name, |(candidate, _)| candidate)
                 {
                     return Ok(Some(Cow::Borrowed(ICON_FILES[index].1)));
                 }

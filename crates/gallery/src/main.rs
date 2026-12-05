@@ -28,7 +28,10 @@ use gravity_uikit::{Button, ButtonSize, ButtonView, Theme};
 /// render and remain scriptable while you keep working in another app. `GRAVITY_NO_FOCUS=0`
 /// forces the normal foreground behaviour.
 fn launches_in_background() -> bool {
-    if std::env::var("GRAVITY_FOCUS").map(|value| value != "0").unwrap_or(false) {
+    if std::env::var("GRAVITY_FOCUS")
+        .map(|value| value != "0")
+        .unwrap_or(false)
+    {
         return false;
     }
     if std::env::var("GRAVITY_NO_FOCUS")
@@ -184,9 +187,8 @@ impl Gallery {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.options.theme = Some(ThemeMode::Light);
                                 Theme::init(cx, ThemeMode::Light);
-                                window.set_background_appearance(
-                                    WindowBackgroundAppearance::Opaque,
-                                );
+                                window
+                                    .set_background_appearance(WindowBackgroundAppearance::Opaque);
                                 cx.refresh_windows();
                             })),
                     )
@@ -199,9 +201,8 @@ impl Gallery {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.options.theme = Some(ThemeMode::Dark);
                                 Theme::init(cx, ThemeMode::Dark);
-                                window.set_background_appearance(
-                                    WindowBackgroundAppearance::Opaque,
-                                );
+                                window
+                                    .set_background_appearance(WindowBackgroundAppearance::Opaque);
                                 cx.refresh_windows();
                             })),
                     ),
@@ -239,16 +240,12 @@ impl Gallery {
 
         for (group, items) in groups {
             sidebar = sidebar.child(
-                div()
-                    .px(px(12.0))
-                    .pt(px(14.0))
-                    .pb(px(6.0))
-                    .child(
-                        Text::new(group.to_uppercase())
-                            .variant(TextVariant::Caption2)
-                            .color(TextColor::Hint)
-                            .weight(gpui::FontWeight::SEMIBOLD),
-                    ),
+                div().px(px(12.0)).pt(px(14.0)).pb(px(6.0)).child(
+                    Text::new(group.to_uppercase())
+                        .variant(TextVariant::Caption2)
+                        .color(TextColor::Hint)
+                        .weight(gpui::FontWeight::SEMIBOLD),
+                ),
             );
             for item in items {
                 let active = item.id == self.selected;
@@ -289,7 +286,11 @@ impl Gallery {
         sidebar
     }
 
-    fn header(&self, section: Option<&sections::SectionInfo>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(
+        &self,
+        section: Option<&sections::SectionInfo>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let title = section
             .map(|section| section.title.to_string())
@@ -323,25 +324,26 @@ impl Gallery {
     }
 }
 
-fn section_block(section: &sections::SectionInfo, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let theme = cx.theme();
+fn section_block(
+    section: &sections::SectionInfo,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
     v_flex()
         .gap(px(16.0))
         .px(px(28.0))
         .py(px(20.0))
         .child((section.build)(window, cx))
         .child(
-            div()
-                .pt(px(8.0))
-                .child(
-                    Text::new(format!(
-                        "Gravity UI {} · section \"{}\" · both themes supported",
-                        gravity_uikit::GRAVITY_UI_VERSION,
-                        section.id
-                    ))
-                    .variant(TextVariant::Caption2)
-                    .color(TextColor::Hint),
-                ),
+            div().pt(px(8.0)).child(
+                Text::new(format!(
+                    "Gravity UI {} · section \"{}\" · both themes supported",
+                    gravity_uikit::GRAVITY_UI_VERSION,
+                    section.id
+                ))
+                .variant(TextVariant::Caption2)
+                .color(TextColor::Hint),
+            ),
         )
 }
 
@@ -360,10 +362,7 @@ impl Render for Gallery {
                     eprintln!("unknown section: {id:?}");
                     std::process::exit(2)
                 });
-            let mut content = v_flex()
-                .id("gallery-scroll")
-                .flex_1()
-                .overflow_y_scroll();
+            let mut content = v_flex().id("gallery-scroll").flex_1().overflow_y_scroll();
             if !self.options.bare {
                 content = content.child(self.header(Some(section), cx));
             }
@@ -402,7 +401,13 @@ impl Render for Gallery {
             .line_height(theme.typography.body_1.line_height)
             .child(self.titlebar(cx))
             .child(self.header(selected, cx))
-            .child(h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(content))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .child(content),
+            )
     }
 }
 

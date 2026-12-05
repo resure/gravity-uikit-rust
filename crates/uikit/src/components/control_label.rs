@@ -23,8 +23,7 @@
 //! ```
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div,
-    px,
+    AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div, px,
 };
 
 use crate::theme::{ActiveTheme, Theme};

@@ -173,10 +173,9 @@ impl RenderOnce for AvatarStackMore {
         }
 
         match self.variant {
-            AvatarStackMoreVariant::Counter => badge.child(SharedString::from(format!(
-                "+{}",
-                self.count
-            ))),
+            AvatarStackMoreVariant::Counter => {
+                badge.child(SharedString::from(format!("+{}", self.count)))
+            }
             AvatarStackMoreVariant::Dots => {
                 badge.child(Icon::new(IconName::Ellipsis).size(self.size.icon_size()))
             }
@@ -369,7 +368,6 @@ impl AvatarStack {
         self.on_more_click = Some(Rc::new(handler));
         self
     }
-
 }
 
 /// The number of avatars to show and the number of hidden avatars, following the
@@ -482,11 +480,7 @@ impl RenderOnce for AvatarStack {
             height = height.max(side);
         }
 
-        let mut stack = div()
-            .flex_shrink_0()
-            .relative()
-            .w(px(x))
-            .h(px(height));
+        let mut stack = div().flex_shrink_0().relative().w(px(x)).h(px(height));
         for (index, (element, side)) in items.into_iter().enumerate().rev() {
             let top = (height - side / px(1.0)) / 2.0;
             stack = stack.child(

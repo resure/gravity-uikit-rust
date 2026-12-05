@@ -26,8 +26,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, Styled, Window, div, prelude::*, px,
+    AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    Styled, Window, div, prelude::*, px,
 };
 
 use crate::icons::{Icon, IconName};
@@ -375,9 +375,17 @@ impl RenderOnce for Stepper {
                 .px(padding)
                 .rounded(radius)
                 .border_1()
-                .border_color(if is_selected { line_brand } else { line_generic })
+                .border_color(if is_selected {
+                    line_brand
+                } else {
+                    line_generic
+                })
                 .text_metrics(metrics, &theme)
-                .text_color(if item_disabled { text_hint } else { text_primary })
+                .text_color(if item_disabled {
+                    text_hint
+                } else {
+                    text_primary
+                })
                 .child(marker);
             if title.is_empty() {
                 // icon-only step

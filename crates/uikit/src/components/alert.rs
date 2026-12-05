@@ -525,7 +525,10 @@ impl RenderOnce for Alert {
         let (background, border) = match (self.theme, self.view) {
             (AlertTheme::Clear, _) => (Hsla::transparent_black(), None),
             (_, AlertView::Filled) => (colors.expect("non-clear theme").0, None),
-            (_, AlertView::Outlined) => (Hsla::transparent_black(), Some(colors.expect("non-clear theme").1)),
+            (_, AlertView::Outlined) => (
+                Hsla::transparent_black(),
+                Some(colors.expect("non-clear theme").1),
+            ),
         };
         let has_close = self.on_close.is_some();
         let auto_icon = builtin_icon(self.theme, self.view);
@@ -590,9 +593,7 @@ impl RenderOnce for Alert {
         });
         let mut main = match self.layout {
             AlertLayout::Vertical => v_flex(),
-            AlertLayout::Horizontal => h_flex()
-                .items_start()
-                .justify_between(),
+            AlertLayout::Horizontal => h_flex().items_start().justify_between(),
         };
         main = main
             .flex_grow()
@@ -635,14 +636,8 @@ impl RenderOnce for Alert {
         match self.actions {
             Some(AlertActionsContent::Buttons(actions)) => {
                 let mut actions_row = match actions_layout {
-                    AlertLayout::Horizontal => h_flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(12.0)),
-                    AlertLayout::Vertical => v_flex()
-                        .items_start()
-                        .justify_center()
-                        .gap(px(12.0)),
+                    AlertLayout::Horizontal => h_flex().flex_wrap().items_center().gap(px(12.0)),
+                    AlertLayout::Vertical => v_flex().items_start().justify_center().gap(px(12.0)),
                 };
                 let view = match self.view {
                     AlertView::Filled => ButtonView::ContrastLight,
@@ -654,7 +649,8 @@ impl RenderOnce for Alert {
                         .view(view)
                         .size(size.action_button_size());
                     if let Some(handler) = action.handler {
-                        button = button.on_click(move |event, window, cx| handler(event, window, cx));
+                        button =
+                            button.on_click(move |event, window, cx| handler(event, window, cx));
                     }
                     actions_row = actions_row.child(button);
                 }
@@ -768,14 +764,8 @@ mod tests {
                 assert!(!view.name().is_empty());
             }
         }
-        assert_eq!(
-            builtin_icon(AlertTheme::Normal, AlertView::Filled),
-            None
-        );
-        assert_eq!(
-            builtin_icon(AlertTheme::Clear, AlertView::Outlined),
-            None
-        );
+        assert_eq!(builtin_icon(AlertTheme::Normal, AlertView::Filled), None);
+        assert_eq!(builtin_icon(AlertTheme::Clear, AlertView::Outlined), None);
         assert_eq!(
             builtin_icon(AlertTheme::Danger, AlertView::Filled),
             Some(IconName::CircleXmarkFill)

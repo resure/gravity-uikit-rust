@@ -211,11 +211,7 @@ impl RenderOnce for Switch {
         let (track_width, track_height) = size.track_size();
         let thumb_size = size.thumb_size();
         let inset = size.thumb_inset();
-        let thumb_left = if checked {
-            inset + thumb_size
-        } else {
-            inset
-        };
+        let thumb_left = if checked { inset + thumb_size } else { inset };
         // `.g-switch_checked .g-switch__slider { transform: translateX(100%) }`.
         let track_color: Hsla = if disabled {
             if checked {
@@ -293,7 +289,8 @@ impl RenderOnce for Switch {
             });
             if !checked {
                 let hover_color = theme.color.base_generic_medium_hover;
-                track = track.group_hover(format!("switch-{id}"), move |style| style.bg(hover_color));
+                track =
+                    track.group_hover(format!("switch-{id}"), move |style| style.bg(hover_color));
             }
         }
 
@@ -417,8 +414,26 @@ mod tests {
     fn sizes_match_the_scss() {
         for (size, name, track, radius, thumb, inset, ring, height) in [
             (SwitchSize::S, "s", (28.0, 16.0), 10.0, 12.0, 2.0, 8.0, 18.0),
-            (SwitchSize::M, "m", (36.0, 20.0), 10.0, 16.0, 2.0, 12.0, 20.0),
-            (SwitchSize::L, "l", (42.0, 24.0), 12.0, 18.0, 3.0, 14.0, 24.0),
+            (
+                SwitchSize::M,
+                "m",
+                (36.0, 20.0),
+                10.0,
+                16.0,
+                2.0,
+                12.0,
+                20.0,
+            ),
+            (
+                SwitchSize::L,
+                "l",
+                (42.0, 24.0),
+                12.0,
+                18.0,
+                3.0,
+                14.0,
+                24.0,
+            ),
         ] {
             assert_eq!(size.name(), name);
             assert_eq!(size.track_size(), (px(track.0), px(track.1)));

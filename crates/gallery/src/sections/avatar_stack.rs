@@ -60,9 +60,8 @@ impl Render for AvatarStackDemo {
                 .collect()
         };
 
-        let default_stack = AvatarStack::new("stack-default").avatars(people(&[
-            false, true, false, true, false,
-        ]));
+        let default_stack =
+            AvatarStack::new("stack-default").avatars(people(&[false, true, false, true, false]));
         let total_stack = AvatarStack::new("stack-total")
             .avatars(people(&[false, true, false, true, false, true]))
             .total(12);
@@ -76,7 +75,12 @@ impl Render for AvatarStackDemo {
         let overlap_row = h_flex().items_center().gap(px(28.0)).children(
             AvatarSize::ALL
                 .into_iter()
-                .filter(|size| matches!(size, AvatarSize::Xs | AvatarSize::M | AvatarSize::L | AvatarSize::Xl))
+                .filter(|size| {
+                    matches!(
+                        size,
+                        AvatarSize::Xs | AvatarSize::M | AvatarSize::L | AvatarSize::Xl
+                    )
+                })
                 .map(|size| {
                     let overlap = match size {
                         AvatarSize::Xl => AvatarStackOverlap::L,
@@ -124,16 +128,15 @@ impl Render for AvatarStackDemo {
             .child(row("overlap + size", overlap_row))
             .child(row("clickable more", clickable_stack))
             .child(
-                Text::new(format!(
-                    "More button clicked {} time(s)",
-                    self.clicks
-                ))
-                .variant(TextVariant::Body1)
-                .color(TextColor::Secondary),
+                Text::new(format!("More button clicked {} time(s)", self.clicks))
+                    .variant(TextVariant::Body1)
+                    .color(TextColor::Secondary),
             )
     }
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_keyed_state("section-avatar-stack", cx, |_, _| AvatarStackDemo { clicks: 0 })
+    window.use_keyed_state("section-avatar-stack", cx, |_, _| AvatarStackDemo {
+        clicks: 0,
+    })
 }

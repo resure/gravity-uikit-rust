@@ -126,6 +126,15 @@ impl ListSize {
         spacing::X2
     }
 
+    /// The size of the icons inside the slots (`--_--controls-icon-size`: 12px for `s`, 16px
+    /// otherwise).
+    pub const fn controls_icon_size(self) -> Pixels {
+        match self {
+            Self::S => px(12.0),
+            Self::M | Self::L | Self::Xl => px(16.0),
+        }
+    }
+
     /// The typography variant of the row content.
     pub fn text_variant(self) -> crate::typography::TextVariant {
         match self {
@@ -332,12 +341,7 @@ struct RowColors {
     background_hover: Hsla,
 }
 
-fn row_colors(
-    theme: &Theme,
-    selected: bool,
-    active: bool,
-    disabled: bool,
-) -> RowColors {
+fn row_colors(theme: &Theme, selected: bool, active: bool, disabled: bool) -> RowColors {
     let c = &theme.color;
     if disabled {
         return RowColors {
@@ -471,7 +475,9 @@ impl RenderOnce for ListItemView {
                     .h(size.controls_size())
                     .text_color(check_color)
                     .child(if selected {
-                        Icon::new(IconName::Check).size(px(16.0)).into_any_element()
+                        Icon::new(IconName::Check)
+                            .size(size.controls_icon_size())
+                            .into_any_element()
                     } else {
                         div().into_any_element()
                     }),
@@ -495,7 +501,7 @@ impl RenderOnce for ListItemView {
                     .items_center()
                     .justify_center()
                     .flex_shrink_0()
-                    .child(Icon::new(icon).size(px(16.0))),
+                    .child(Icon::new(icon).size(size.controls_icon_size())),
             );
         }
 
@@ -722,6 +728,9 @@ mod tests {
         assert_eq!(ListSize::Xl.padding_block(), px(12.0));
         assert_eq!(ListSize::S.controls_size(), px(20.0));
         assert_eq!(ListSize::M.controls_size(), px(24.0));
+        assert_eq!(ListSize::S.controls_icon_size(), px(12.0));
+        assert_eq!(ListSize::M.controls_icon_size(), px(16.0));
+        assert_eq!(ListSize::Xl.controls_icon_size(), px(16.0));
     }
 
     #[test]

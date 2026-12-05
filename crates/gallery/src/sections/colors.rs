@@ -1,9 +1,95 @@
 //! Gallery section: Colors.
+//!
+//! Mirrors the Gravity UI Storybook "Colors" stories: the colour token swatches (`--g-color-*`)
+//! and the complete "Texts" page — main, semantic (including the heavy variants), brand/link,
+//! always-dark, always-light and inverted text colours — with the title coloured in its own token
+//! and a secondary description, like the web `ColorPanel`.
+//!
+//! The "always light" and "inversion" panels are rendered on a dark surface (the same `#444`
+//! hardcoded demo surface as Gravity's `ColorPanel.scss`), because those colours are meant for
+//! dark backgrounds in both themes.
 
-use gpui::{App, IntoElement, Window, prelude::*, px};
+use gpui::{App, Hsla, IntoElement, Window, div, prelude::*, px, rgb};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::v_flex;
+
+use TextColor::*;
+
+/// One `ColorPanel` item: a swatch in the token colour, the coloured title and a description.
+fn text_item(color: TextColor, theme: &Theme) -> impl IntoElement {
+    let value: Hsla = color.color(theme);
+    v_flex()
+        .gap(px(2.0))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(16.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(theme.color.line_generic)
+                        .bg(value),
+                )
+                .child(
+                    Text::new(color.name())
+                        .variant(TextVariant::Body2)
+                        .color(color),
+                ),
+        )
+        .child(
+            Text::new(match color {
+                Primary => "Primary text on the page.",
+                Complementary => "Complementary text on the page.",
+                Secondary => "Secondary text, captions.",
+                Hint => "Control hint.",
+                _ => "The quick brown fox jumps over the lazy dog.",
+            })
+            .variant(TextVariant::Body1)
+            .color(TextColor::Secondary),
+        )
+}
+
+fn text_panel(
+    title: &'static str,
+    description: &'static str,
+    colors: &[TextColor],
+    on_dark: bool,
+    theme: &Theme,
+) -> impl IntoElement {
+    v_flex()
+        .gap(px(8.0))
+        .p(px(16.0))
+        .rounded(px(8.0))
+        .when(on_dark, |panel| panel.bg(rgb(0x444444)))
+        .child(
+            Text::new(title)
+                .variant(TextVariant::Subheader1)
+                .color(if on_dark {
+                    TextColor::LightPrimary
+                } else {
+                    TextColor::Primary
+                }),
+        )
+        .child(
+            Text::new(description)
+                .variant(TextVariant::Body1)
+                .color(if on_dark {
+                    TextColor::LightSecondary
+                } else {
+                    TextColor::Secondary
+                }),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap(px(24.0))
+                .children(colors.iter().map(|color| text_item(*color, theme))),
+        )
+}
 
 pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
     let theme = cx.theme();
@@ -22,15 +108,10 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
         ("base-utility-light", theme.color.base_utility_light),
         ("text-primary", theme.color.text_primary),
         ("text-secondary", theme.color.text_secondary),
-        ("text-complementary", theme.color.text_complementary),
         ("text-hint", theme.color.text_hint),
         ("text-brand", theme.color.text_brand),
         ("text-link", theme.color.text_link),
         ("text-danger", theme.color.text_danger),
-        ("text-warning", theme.color.text_warning),
-        ("text-positive", theme.color.text_positive),
-        ("text-info", theme.color.text_info),
-        ("text-utility", theme.color.text_utility),
         ("line-generic", theme.color.line_generic),
         ("line-brand", theme.color.line_brand),
         ("line-danger", theme.color.line_danger),
@@ -44,7 +125,7 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .gap(px(6.0))
                 .w(px(158.0))
                 .child(
-                    gpui::div()
+                    div()
                         .w_full()
                         .h(px(48.0))
                         .rounded(theme.radius.m)
@@ -60,40 +141,75 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
         );
     }
 
-    let text_colors = [
-        (TextColor::Primary, "primary"),
-        (TextColor::Secondary, "secondary"),
-        (TextColor::Complementary, "complementary"),
-        (TextColor::Hint, "hint"),
-        (TextColor::Brand, "brand"),
-        (TextColor::Link, "link"),
-        (TextColor::Danger, "danger"),
-        (TextColor::Warning, "warning"),
-        (TextColor::Positive, "positive"),
-        (TextColor::Info, "info"),
-        (TextColor::Utility, "utility"),
-        (TextColor::Misc, "misc"),
-        (TextColor::DangerHeavy, "danger-heavy"),
-        (TextColor::InvertedPrimary, "inverted-primary"),
-    ];
-    let mut text_grid = h_flex().flex_wrap().gap(px(20.0));
-    for (color, name) in text_colors {
-        text_grid = text_grid.child(
-            v_flex()
-                .gap(px(2.0))
-                .child(Text::new(name).color(color))
-                .child(
-                    Text::new("The quick brown fox")
-                        .variant(TextVariant::Caption2)
-                        .color(TextColor::Hint),
-                ),
-        );
-    }
-
     v_flex()
         .gap(px(20.0))
         .child(Text::new("Colour tokens").variant(TextVariant::Subheader2))
         .child(grid)
-        .child(Text::new("Text colours").variant(TextVariant::Subheader2))
-        .child(text_grid)
+        .child(Text::new("Texts").variant(TextVariant::Subheader2))
+        .child(text_panel(
+            "Main",
+            "Majority of all texts.",
+            &[Primary, Complementary, Secondary, Hint],
+            false,
+            theme,
+        ))
+        .child(text_panel(
+            "Semantic",
+            "Texts with semantic meaning.",
+            &[
+                Info,
+                InfoHeavy,
+                Positive,
+                PositiveHeavy,
+                Warning,
+                WarningHeavy,
+                Danger,
+                DangerHeavy,
+                Utility,
+                UtilityHeavy,
+                Misc,
+                MiscHeavy,
+            ],
+            false,
+            theme,
+        ))
+        .child(text_panel(
+            "Brand",
+            "Links and usernames.",
+            &[
+                Brand,
+                TextColor::Link,
+                TextColor::LinkHover,
+                TextColor::LinkVisited,
+                TextColor::LinkVisitedHover,
+            ],
+            false,
+            theme,
+        ))
+        .child(text_panel(
+            "Always dark",
+            "Dark text in both themes.",
+            &[DarkPrimary, DarkComplementary, DarkSecondary],
+            false,
+            theme,
+        ))
+        .child(text_panel(
+            "Always light",
+            "Texts over special backgrounds (blue, red, etc.).",
+            &[LightPrimary, LightComplementary, LightSecondary, LightHint],
+            true,
+            theme,
+        ))
+        .child(text_panel(
+            "Main inversion",
+            "Use with backgrounds that flip contrast.",
+            &[
+                InvertedPrimary,
+                InvertedComplementary,
+                InvertedSecondary,
+                InvertedHint,
+            ],
+            true,
+            theme,
+        ))
 }

@@ -23,7 +23,9 @@ fn block(title: &'static str, children: impl IntoElement) -> gpui::Div {
         .child(children)
 }
 
-/// A grey 1:1 placeholder image block sized like Gravity's story image.
+/// The 1:1 placeholder image from Gravity's story (`ImageComponentTest`): a `#dddddd` square with
+/// a centred `#999999` "1:1" caption in the SVG's 26px font, scaled with the image width. The
+/// colours are literal because they belong to the story's SVG fixture, not to a theme token.
 fn image(size: f32, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     div()
@@ -32,13 +34,11 @@ fn image(size: f32, cx: &App) -> gpui::Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme.radius.m)
-        .bg(theme.color.base_generic)
-        .child(
-            Text::new("1:1")
-                .variant(TextVariant::Caption1)
-                .color(TextColor::Secondary),
-        )
+        .bg(gpui::rgb(0xdddddd))
+        .font_family(theme.font_sans)
+        .text_size(px(26.0 * size / 230.0))
+        .text_color(gpui::rgb(0x999999))
+        .child("1:1")
 }
 
 struct ActionsDemo {

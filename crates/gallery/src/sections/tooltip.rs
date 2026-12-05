@@ -27,9 +27,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(
             Button::new("tooltip-anchor")
                 .label("Hover me")
-                .tooltip(|window, cx| {
-                    Tooltip::new("Tooltip content").build(window, cx)
-                }),
+                .tooltip(|window, cx| Tooltip::new("Tooltip content").build(window, cx)),
         )
         .child(
             Button::new("tooltip-anchor-icon")
@@ -68,9 +66,11 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         )
         .child(Tooltip::new("Small").size(TooltipSize::S).build(window, cx))
         .child(
-            Tooltip::new("Long text is clamped to the Gravity max-width of 360px and wraps onto \
-                          multiple lines, exactly like the web tooltip.")
-                .build(window, cx),
+            Tooltip::new(
+                "Long text is clamped to the Gravity max-width of 360px and wraps onto \
+                          multiple lines, exactly like the web tooltip.",
+            )
+            .build(window, cx),
         );
 
     v_flex()

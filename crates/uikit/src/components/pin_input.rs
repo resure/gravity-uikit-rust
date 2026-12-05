@@ -38,15 +38,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, BoxShadow, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::*, px,
+    App, BoxShadow, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, point, prelude::*, px,
 };
 
 use crate::components::text_input::{
     TextInput, TextInputFilter, TextInputSize, TextInputState, TextInputView,
 };
 use crate::styling::{h_flex, v_flex};
-use crate::theme::{ActiveTheme, Theme, TextMetrics};
+use crate::theme::{ActiveTheme, TextMetrics, Theme};
 use crate::typography::{Text, TextColor, TextStyled as _, TextVariant};
 
 /// The kind of characters a [`PinInput`] accepts, mirroring Gravity's `type` prop.
@@ -131,7 +131,11 @@ impl PinInput {
 
     /// The cells (Gravity `value?: string[]`).
     pub fn value(mut self, value: Vec<impl Into<SharedString>>) -> Self {
-        self.value = value.into_iter().map(Into::into).map(String::from).collect();
+        self.value = value
+            .into_iter()
+            .map(Into::into)
+            .map(String::from)
+            .collect();
         self
     }
 
@@ -415,7 +419,12 @@ impl RenderOnce for PinInput {
         let characters: Vec<char> = value.chars().take(length).collect();
         let active_index = if focused {
             let cursor = state.read(cx).cursor_offset().min(value.len());
-            Some(value[..cursor].chars().count().min(length.saturating_sub(1)))
+            Some(
+                value[..cursor]
+                    .chars()
+                    .count()
+                    .min(length.saturating_sub(1)),
+            )
         } else {
             None
         };

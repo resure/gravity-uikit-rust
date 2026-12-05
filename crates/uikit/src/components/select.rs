@@ -84,9 +84,9 @@ use std::fmt;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, Entity, FocusHandle, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, prelude::*, px,
+    AnyElement, App, ElementId, Entity, FocusHandle, FontWeight, Hsla, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::*,
+    px,
 };
 
 use crate::components::popup::{Popup, PopupPlacement};
@@ -432,12 +432,7 @@ struct RowColors {
     description: Hsla,
 }
 
-fn row_colors(
-    theme: &Theme,
-    selected: bool,
-    highlighted: bool,
-    disabled: bool,
-) -> RowColors {
+fn row_colors(theme: &Theme, selected: bool, highlighted: bool, disabled: bool) -> RowColors {
     let c = &theme.color;
     if disabled {
         return RowColors {
@@ -919,7 +914,12 @@ fn render_option_row(
 }
 
 /// A group header, following `List.SectionHeader.scss`.
-fn render_group_header(title: &SharedString, size: SelectSize, first: bool, theme: &Theme) -> AnyElement {
+fn render_group_header(
+    title: &SharedString,
+    size: SelectSize,
+    first: bool,
+    theme: &Theme,
+) -> AnyElement {
     let metrics = size.row_variant().metrics(theme);
     let block = size.row_padding_block();
     let extra = if first { px(0.0) } else { spacing::X2 };
@@ -1083,24 +1083,26 @@ impl RenderOnce for Select {
             let close = close.clone();
             let on_change = on_change.clone();
             let value = current_value.clone();
-            Rc::new(move |option_value: SharedString, window: &mut Window, cx: &mut App| {
-                let mut next: Vec<SharedString> = value.as_ref().clone();
-                if multiple {
-                    if let Some(index) = next.iter().position(|item| item == &option_value) {
-                        next.remove(index);
+            Rc::new(
+                move |option_value: SharedString, window: &mut Window, cx: &mut App| {
+                    let mut next: Vec<SharedString> = value.as_ref().clone();
+                    if multiple {
+                        if let Some(index) = next.iter().position(|item| item == &option_value) {
+                            next.remove(index);
+                        } else {
+                            next.push(option_value);
+                        }
                     } else {
-                        next.push(option_value);
+                        next = vec![option_value];
                     }
-                } else {
-                    next = vec![option_value];
-                }
-                if let Some(handler) = on_change.as_ref() {
-                    handler(&next, window, cx);
-                }
-                if !multiple {
-                    close(window, cx);
-                }
-            })
+                    if let Some(handler) = on_change.as_ref() {
+                        handler(&next, window, cx);
+                    }
+                    if !multiple {
+                        close(window, cx);
+                    }
+                },
+            )
         };
 
         // -- the control -------------------------------------------------------------------
@@ -1108,23 +1110,18 @@ impl RenderOnce for Select {
         let on_click_select = select.clone();
         let on_hover_highlight = {
             let state = state.clone();
-            Rc::new(move |highlighted: Option<SharedString>, _window: &mut Window, cx: &mut App| {
-                state.update(cx, |state, cx| {
-                    state.highlighted = highlighted;
-                    cx.notify();
-                });
-            }) as OptionHighlightHandler
+            Rc::new(
+                move |highlighted: Option<SharedString>, _window: &mut Window, cx: &mut App| {
+                    state.update(cx, |state, cx| {
+                        state.highlighted = highlighted;
+                        cx.notify();
+                    });
+                },
+            ) as OptionHighlightHandler
         };
 
         let control_focus_handle: Option<FocusHandle> = if enabled {
-            Some(
-                keyed_focus_handle(
-                    ElementId::Name(format!("{id}-control").into()),
-                    window,
-                    cx,
-                )
-                .0,
-            )
+            Some(keyed_focus_handle(ElementId::Name(format!("{id}-control").into()), window, cx).0)
         } else {
             None
         };
@@ -1418,10 +1415,11 @@ impl RenderOnce for Select {
             theme.color.text_secondary
         };
         control = control.child(
-            h_flex()
-                .flex_shrink_0()
-                .ml(gpui::auto())
-                .child(Icon::new(IconName::ChevronDown).size(px(16.0)).color(chevron_color)),
+            h_flex().flex_shrink_0().ml(gpui::auto()).child(
+                Icon::new(IconName::ChevronDown)
+                    .size(px(16.0))
+                    .color(chevron_color),
+            ),
         );
 
         // Width strategy.
@@ -1458,38 +1456,35 @@ impl RenderOnce for Select {
             };
             // `SelectPopup.scss`: `max-height: 90vh`; the list scrolls inside it.
             let viewport_height = window.viewport_size().height;
-            let list_max_height = (viewport_height * 0.9 - filter_height - spacing::X2)
-                .max(px(120.0));
+            let list_max_height =
+                (viewport_height * 0.9 - filter_height - spacing::X2).max(px(120.0));
 
-            let mut content = v_flex()
-                .flex_col()
-                .w_full()
-                .when(filterable, |content| {
-                    let on_filter_change = on_filter_change.clone();
-                    let state = state.clone();
-                    let input = input.clone();
-                    content.child(
-                        div().px(spacing::X1).pt(spacing::X1).child(
-                            TextInput::new(format!("{id}-filter"), input.clone())
-                                .size(size.filter_size())
-                                .placeholder(
-                                    filter_placeholder
-                                        .clone()
-                                        .unwrap_or_else(|| "Search".into()),
-                                )
-                                .on_change(move |value, window, cx| {
-                                    state.update(cx, |state, cx| {
-                                        state.filter = value.to_string();
-                                        state.highlighted = None;
-                                        cx.notify();
-                                    });
-                                    if let Some(handler) = on_filter_change.as_ref() {
-                                        handler(value, window, cx);
-                                    }
-                                }),
-                        ),
-                    )
-                });
+            let mut content = v_flex().flex_col().w_full().when(filterable, |content| {
+                let on_filter_change = on_filter_change.clone();
+                let state = state.clone();
+                let input = input.clone();
+                content.child(
+                    div().px(spacing::X1).pt(spacing::X1).child(
+                        TextInput::new(format!("{id}-filter"), input.clone())
+                            .size(size.filter_size())
+                            .placeholder(
+                                filter_placeholder
+                                    .clone()
+                                    .unwrap_or_else(|| "Search".into()),
+                            )
+                            .on_change(move |value, window, cx| {
+                                state.update(cx, |state, cx| {
+                                    state.filter = value.to_string();
+                                    state.highlighted = None;
+                                    cx.notify();
+                                });
+                                if let Some(handler) = on_filter_change.as_ref() {
+                                    handler(value, window, cx);
+                                }
+                            }),
+                    ),
+                )
+            });
 
             let mut list = v_flex()
                 .id(ElementId::Name(format!("{id}-list").into()))
@@ -1502,8 +1497,7 @@ impl RenderOnce for Select {
                 let select = on_click_select.clone();
                 Rc::new(move |value, window, cx| select(value, window, cx))
             });
-            let row_on_highlight: Option<OptionHighlightHandler> =
-                Some(on_hover_highlight.clone());
+            let row_on_highlight: Option<OptionHighlightHandler> = Some(on_hover_highlight.clone());
 
             for row in rows {
                 match row {
@@ -1516,18 +1510,12 @@ impl RenderOnce for Select {
                                 .flex_shrink_0()
                                 .w_full()
                                 .py(spacing::X1)
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h(px(1.0))
-                                        .bg(theme.color.line_generic),
-                                ),
+                                .child(div().w_full().h(px(1.0)).bg(theme.color.line_generic)),
                         );
                     }
                     SelectRow::Option(option) => {
                         let selected = value.iter().any(|value| value == &option.value);
-                        let highlighted =
-                            highlighted.as_ref() == Some(&option.value);
+                        let highlighted = highlighted.as_ref() == Some(&option.value);
                         list = list.child(render_option_row(
                             option,
                             size,
@@ -1641,7 +1629,10 @@ mod tests {
         ];
         let all = Select::build_rows(entries, "");
         assert!(matches!(all[0], SelectRow::Option(_)));
-        assert!(matches!(all[1], SelectRow::GroupHeader { first: false, .. }));
+        assert!(matches!(
+            all[1],
+            SelectRow::GroupHeader { first: false, .. }
+        ));
         assert_eq!(all.len(), 6);
         let entries = vec![
             SelectEntry::Group(
@@ -1653,7 +1644,10 @@ mod tests {
         ];
         let filtered = Select::build_rows(entries, "lem");
         assert_eq!(filtered.len(), 2);
-        assert!(matches!(filtered[0], SelectRow::GroupHeader { first: true, .. }));
+        assert!(matches!(
+            filtered[0],
+            SelectRow::GroupHeader { first: true, .. }
+        ));
         assert!(matches!(&filtered[1], SelectRow::Option(option) if option.value == "b"));
         let entries = vec![SelectEntry::Group(
             SelectGroup::new("Citrus").option(SelectOption::new("b", "Lemon")),

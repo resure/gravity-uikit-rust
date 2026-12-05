@@ -12,9 +12,7 @@ const EMOJIS: [&str; 20] = [
     "😀", "❤️", "👍", "😂", "🥰", "😎", "😘", "😍", "🥳", "😊", "🌈", "😋", "😜", "😢", "😭", "😡",
     "🤩", "😴", "😇", "😈",
 ];
-const LETTERS: [&str; 12] = [
-    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L",
-];
+const LETTERS: [&str; 12] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"];
 
 fn emoji_options() -> Vec<PaletteOption> {
     EMOJIS
@@ -183,8 +181,8 @@ impl Render for PaletteDemo {
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-palette", cx, |_, _cx| PaletteDemo {
-            multiple: vec!["😀".into(), "❤️".into(), "😎".into()],
-            single: vec!["C".into()],
-            sized: vec!["😀".into()],
-        })
+        multiple: vec!["😀".into(), "❤️".into(), "😎".into()],
+        single: vec!["C".into()],
+        sized: vec!["😀".into()],
+    })
 }

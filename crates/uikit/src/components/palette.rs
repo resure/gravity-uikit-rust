@@ -23,8 +23,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, prelude::*, px,
+    App, ClickEvent, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 
 use crate::styling::{h_flex, keyed_focus_handle, v_flex};
@@ -231,7 +231,6 @@ impl Palette {
         self.on_update = Some(Rc::new(handler));
         self
     }
-
 }
 
 /// Gravity's `handleSelection`: toggle in multiple mode, replace in single mode.
@@ -422,10 +421,7 @@ mod tests {
     #[test]
     fn single_selection_replaces() {
         let current = values(&["a"]);
-        assert_eq!(
-            next_selection(false, &current, &"b".into()),
-            values(&["b"])
-        );
+        assert_eq!(next_selection(false, &current, &"b".into()), values(&["b"]));
         assert_eq!(next_selection(false, &current, &"a".into()), values(&["a"]));
     }
 

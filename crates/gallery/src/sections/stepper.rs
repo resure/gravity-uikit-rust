@@ -43,9 +43,7 @@ impl Render for StepperDemo {
                         }
                     })),
             )
-            .child(
-                Text::new(format!("Current step: {}", self.value + 1)).color(TextColor::Hint),
-            )
+            .child(Text::new(format!("Current step: {}", self.value + 1)).color(TextColor::Hint))
     }
 }
 
@@ -79,16 +77,15 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(default_stepper("gallery-stepper-default")),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("View"))
-                .child(
-                    Stepper::new("gallery-stepper-view")
-                        .item(StepperItem::new("Step 1"))
-                        .item(StepperItem::new("Step 2").view(StepperView::Error))
-                        .item(StepperItem::new("Step 3").view(StepperView::Error))
-                        .item(StepperItem::new("Step 4 with very long title").view(StepperView::Success)),
-                ),
+            v_flex().gap(px(8.0)).child(label("View")).child(
+                Stepper::new("gallery-stepper-view")
+                    .item(StepperItem::new("Step 1"))
+                    .item(StepperItem::new("Step 2").view(StepperView::Error))
+                    .item(StepperItem::new("Step 3").view(StepperView::Error))
+                    .item(
+                        StepperItem::new("Step 4 with very long title").view(StepperView::Success),
+                    ),
+            ),
         )
         .child(
             v_flex()
@@ -117,36 +114,30 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Disabled"))
-                .child(
-                    Stepper::new("gallery-stepper-disabled")
-                        .item(StepperItem::new("Step 1"))
-                        .item(StepperItem::new("Step 2").disabled(true))
-                        .item(StepperItem::new("Step 3").disabled(true))
-                        .item(StepperItem::new("Step 4 with very long title").disabled(true)),
-                ),
+            v_flex().gap(px(8.0)).child(label("Disabled")).child(
+                Stepper::new("gallery-stepper-disabled")
+                    .item(StepperItem::new("Step 1"))
+                    .item(StepperItem::new("Step 2").disabled(true))
+                    .item(StepperItem::new("Step 3").disabled(true))
+                    .item(StepperItem::new("Step 4 with very long title").disabled(true)),
+            ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Custom icons"))
-                .child(
-                    Stepper::new("gallery-stepper-custom-icons")
-                        .item(StepperItem::new("Step 1").icon(IconName::Gear))
-                        .item(
-                            StepperItem::new("Step 2")
-                                .view(StepperView::Error)
-                                .icon(IconName::Gear),
-                        )
-                        .item(
-                            StepperItem::new("Step 3")
-                                .view(StepperView::Success)
-                                .icon(IconName::Gear),
-                        )
-                        .item(StepperItem::new("Step 4 with very long title")),
-                ),
+            v_flex().gap(px(8.0)).child(label("Custom icons")).child(
+                Stepper::new("gallery-stepper-custom-icons")
+                    .item(StepperItem::new("Step 1").icon(IconName::Gear))
+                    .item(
+                        StepperItem::new("Step 2")
+                            .view(StepperView::Error)
+                            .icon(IconName::Gear),
+                    )
+                    .item(
+                        StepperItem::new("Step 3")
+                            .view(StepperView::Success)
+                            .icon(IconName::Gear),
+                    )
+                    .item(StepperItem::new("Step 4 with very long title")),
+            ),
         )
         .child(
             v_flex()

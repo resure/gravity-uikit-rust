@@ -30,8 +30,8 @@ use gpui::{
     SharedString, Styled, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
-use crate::theme::{ActiveTheme, TextMetrics};
 use crate::theme::control_heights;
+use crate::theme::{ActiveTheme, TextMetrics};
 use crate::typography::TextVariant;
 
 /// The animation applied to a [`Skeleton`], mirroring Gravity's `animation` prop.

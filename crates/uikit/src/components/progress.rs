@@ -401,6 +401,9 @@ mod tests {
         assert_eq!(item.value, 25.0);
         assert_eq!(item.theme, ProgressTheme::Success);
         assert!(item.loading);
-        assert_eq!(item.content.as_ref().map(|value| value.as_str()), Some("25%"));
+        assert_eq!(
+            item.content.as_ref().map(|value| value.as_str()),
+            Some("25%")
+        );
     }
 }

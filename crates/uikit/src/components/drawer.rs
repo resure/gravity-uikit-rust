@@ -36,8 +36,8 @@
 use std::{fmt, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ElementId, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    RenderOnce, Window, div, prelude::*, px,
+    AnyElement, App, ElementId, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, RenderOnce, Window, div, prelude::*, px,
 };
 
 use crate::components::overlay::{is_escape, layer, sync_overlay_focus, window_layer};
@@ -183,8 +183,12 @@ impl RenderOnce for Drawer {
             children,
         } = self;
 
-        let focus_handle =
-            sync_overlay_focus(ElementId::Name(format!("{id}-focus").into()), open, window, cx);
+        let focus_handle = sync_overlay_focus(
+            ElementId::Name(format!("{id}-focus").into()),
+            open,
+            window,
+            cx,
+        );
 
         if !open {
             return div().into_any_element();

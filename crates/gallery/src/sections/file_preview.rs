@@ -24,9 +24,13 @@ use gravity_uikit::{
 
 /// The Storybook image used by the Collage/View/Selected stories, downloaded next to the
 /// reference screenshots so the gallery does not depend on the network.
+///
+/// It is pre-cropped to the 3:2 ratio of the 96×64 thumbnail: GPUI paints `object_fit: cover`
+/// images on a quad that can exceed the element bounds (where the rounded corners are lost), so
+/// an exactly matching ratio is what makes the demo show the intended 4px corner radius.
 const IMAGE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../reference/file_preview/changelog-dialog-picture-2.png"
+    "/../../reference/file_preview/changelog-dialog-picture-2--3x2.png"
 );
 
 fn image_path() -> PathBuf {
@@ -62,10 +66,16 @@ impl FilePreviewDemo {
         cx: &mut Context<Self>,
         id: &'static str,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |this: &mut FilePreviewDemo, _: &ClickEvent, _window, cx| {
-            this.selected = if this.selected == Some(id) { None } else { Some(id) };
-            cx.notify();
-        })
+        cx.listener(
+            move |this: &mut FilePreviewDemo, _: &ClickEvent, _window, cx| {
+                this.selected = if this.selected == Some(id) {
+                    None
+                } else {
+                    Some(id)
+                };
+                cx.notify();
+            },
+        )
     }
 
     /// The two actions of the Storybook Default/Collage stories.
@@ -127,12 +137,7 @@ impl Render for FilePreviewDemo {
 
         // The story's collage order: every file type with the image preview spliced in after
         // "code" (`items.splice(4, 0, …)` in FilePreview.stories.tsx).
-        let cell = |content: FilePreview| {
-            h_flex()
-                .w(px(128.0))
-                .justify_center()
-                .child(content)
-        };
+        let cell = |content: FilePreview| h_flex().w(px(128.0)).justify_center().child(content);
         let mut collage = h_flex().flex_wrap().items_start().gap(px(8.0)).w(px(400.0));
         for file_type in FileType::ALL {
             if file_type == FileType::Archive {
@@ -349,5 +354,7 @@ impl Render for FilePreviewDemo {
 
 /// Renders the section content (the gallery wraps it with the section header).
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_keyed_state("section-file-preview", cx, |_window, _cx| FilePreviewDemo::new())
+    window.use_keyed_state("section-file-preview", cx, |_window, _cx| {
+        FilePreviewDemo::new()
+    })
 }

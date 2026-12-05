@@ -32,7 +32,8 @@
 use std::fmt;
 
 use gpui::{
-    AnyView, App, Context, IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnyView, App, Context, IntoElement, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
 use crate::styling::{h_flex, v_flex};
@@ -189,7 +190,10 @@ mod tests {
         assert_eq!(TooltipSize::M.variant(), TextVariant::Body1);
         assert_eq!(TooltipSize::S.variant(), TextVariant::Body2);
         assert_eq!(TooltipSize::M.padding(), crate::theme::spacing::X1);
-        assert_eq!(TooltipSize::M.horizontal_padding(), crate::theme::spacing::X2);
+        assert_eq!(
+            TooltipSize::M.horizontal_padding(),
+            crate::theme::spacing::X2
+        );
         // Sanity check: both variants exist in the generated scale.
         let _ = TextVariant::Body1.metrics(&theme);
     }

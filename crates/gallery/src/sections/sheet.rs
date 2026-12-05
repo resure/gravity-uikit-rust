@@ -6,7 +6,7 @@
 use gpui::{App, Context, IntoElement, Render, Window, prelude::*, px};
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::{Button, ButtonView, Sheet};
+use gravity_uikit::{Button, ButtonSize, ButtonView, ButtonWidth, Checkbox, Sheet};
 
 struct SheetDemo {
     open: bool,
@@ -33,22 +33,19 @@ impl Render for SheetDemo {
                 .color(TextColor::Secondary),
             )
             .child(
-                h_flex().child(
-                    Button::new("sheet-trigger")
-                        .label("Open sheet")
-                        .on_click(move |_, _window, cx| {
-                            open.update(cx, |this, cx| {
-                                this.open = true;
-                                cx.notify();
-                            });
-                        }),
-                ),
+                h_flex().child(Button::new("sheet-trigger").label("Open sheet").on_click(
+                    move |_, _window, cx| {
+                        open.update(cx, |this, cx| {
+                            this.open = true;
+                            cx.notify();
+                        });
+                    },
+                )),
             )
             .child(
                 Sheet::new("gallery-sheet")
                     .open(self.open)
                     .title("Sheet title")
-                    .max_width(px(720.0))
                     .on_close(move |_window, cx| {
                         close.update(cx, |this, cx| {
                             this.open = false;
@@ -58,29 +55,17 @@ impl Render for SheetDemo {
                     .child(
                         v_flex()
                             .gap(px(12.0))
+                            .child(Checkbox::new("sheet-extra").label("Extra content"))
                             .child(
-                                Text::new(
-                                    "Sheet content. On mobile this window slides up from the \
-                                     bottom and can be dismissed with a swipe; on desktop it is \
-                                     dismissed with Escape or a backdrop click.",
-                                )
-                                .color(TextColor::Secondary),
+                                Checkbox::new("sheet-extra-more")
+                                    .label("Extra content more then viewport"),
                             )
                             .child(
-                                Text::new(
-                                    "The top bar carries the drag handle from Gravity's Sheet; \
-                                     the content area scrolls when it overflows 90% of the window \
-                                     height.",
-                                )
-                                .color(TextColor::Secondary),
-                            )
-                            .child(
-                                h_flex().gap(px(8.0)).child(
-                                    Button::new("sheet-inner")
-                                        .label("Sheet action")
-                                        .view(ButtonView::Outlined)
-                                        .size(ButtonSize::M),
-                                ),
+                                Button::new("sheet-inner")
+                                    .label("Action")
+                                    .view(ButtonView::Action)
+                                    .size(ButtonSize::S)
+                                    .width(ButtonWidth::Max),
                             ),
                     ),
             )

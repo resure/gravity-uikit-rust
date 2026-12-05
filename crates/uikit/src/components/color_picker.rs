@@ -270,7 +270,10 @@ impl ColorPicker {
     }
 
     /// Called when the panel should open/close (Gravity `onOpenChange`).
-    pub fn on_open_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_open_change(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_open_change = Some(Rc::new(handler));
         self
     }
@@ -397,7 +400,11 @@ impl ColorPicker {
             .rounded(theme.radius.s)
             .border_1()
             .border_color(input_border)
-            .text_color(if has_text { text_color } else { placeholder_color })
+            .text_color(if has_text {
+                text_color
+            } else {
+                placeholder_color
+            })
             .font_family(theme.font_sans)
             .text_size(theme.typography.body_1.font_size)
             .line_height(theme.typography.body_1.line_height)

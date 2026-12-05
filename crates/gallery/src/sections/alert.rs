@@ -23,15 +23,18 @@ fn close(alert: Alert) -> Alert {
 
 pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
     // "Default" + "WithoutCloseBtn" stories.
-    let basic = v_flex().gap(px(12.0)).child(close(
-        Alert::new("alert-default")
-            .title("Where will you go, hero?")
-            .message("Choose wisely: the end of the fairy tale depends on your decision"),
-    )).child(
-        Alert::new("alert-no-close")
-            .title("Where will you go, hero?")
-            .message("Choose wisely: the end of the fairy tale depends on your decision"),
-    );
+    let basic = v_flex()
+        .gap(px(12.0))
+        .child(close(
+            Alert::new("alert-default")
+                .title("Where will you go, hero?")
+                .message("Choose wisely: the end of the fairy tale depends on your decision"),
+        ))
+        .child(
+            Alert::new("alert-no-close")
+                .title("Where will you go, hero?")
+                .message("Choose wisely: the end of the fairy tale depends on your decision"),
+        );
 
     // "Theme" story: every theme, filled.
     let mut themed = v_flex().gap(px(12.0));
@@ -71,63 +74,71 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
     }
 
     // "Layout" story: content above/below vs beside the actions.
-    let layouts = v_flex().gap(px(12.0)).child(close(
-        Alert::new("alert-layout-vertical")
-            .layout(AlertLayout::Vertical)
-            .title("Vertical layout")
-            .message("Content on top, horizontal actions below.")
-            .actions([
-                AlertAction::new("First action"),
-                AlertAction::new("Second action"),
-            ]),
-    )).child(close(
-        Alert::new("alert-layout-horizontal")
-            .layout(AlertLayout::Horizontal)
-            .title("Horizontal layout")
-            .message("Content on the left, vertical actions on the right.")
-            .actions([
-                AlertAction::new("First action"),
-                AlertAction::new("Second action"),
-            ]),
-    ));
+    let layouts = v_flex()
+        .gap(px(12.0))
+        .child(close(
+            Alert::new("alert-layout-vertical")
+                .layout(AlertLayout::Vertical)
+                .title("Vertical layout")
+                .message("Content on top, horizontal actions below.")
+                .actions([
+                    AlertAction::new("First action"),
+                    AlertAction::new("Second action"),
+                ]),
+        ))
+        .child(close(
+            Alert::new("alert-layout-horizontal")
+                .layout(AlertLayout::Horizontal)
+                .title("Horizontal layout")
+                .message("Content on the left, vertical actions on the right.")
+                .actions([
+                    AlertAction::new("First action"),
+                    AlertAction::new("Second action"),
+                ]),
+        ));
 
     // "Corners", "CustomIcon" and "Align" stories.
-    let misc = h_flex().flex_wrap().items_start().gap(px(24.0)).child(
-        v_flex()
-            .flex_1()
-            .gap(px(12.0))
-            .child(close(
-                Alert::new("alert-corners-rounded")
-                    .corners(AlertCorners::Rounded)
-                    .title("Rounded corners")
-                    .message("The default corner treatment."),
-            ))
-            .child(close(
-                Alert::new("alert-corners-square")
-                    .corners(AlertCorners::Square)
-                    .title("Square corners")
-                    .message("A 0 radius card."),
-            )),
-    ).child(
-        v_flex()
-            .flex_1()
-            .gap(px(12.0))
-            .child(close(
-                Alert::new("alert-custom-icon")
-                    .theme(AlertTheme::Info)
-                    .icon(Icon::new(IconName::Gear).size(16.0))
-                    .title("Custom icon")
-                    .message("The built-in theme icon is replaced by a gear."),
-            ))
-            .child(close(
-                Alert::new("alert-align-center")
-                    .theme(AlertTheme::Warning)
-                    .align(AlertAlign::Center)
-                    .title("Centered alignment")
-                    .message("Everything is vertically centred.")
-                    .actions([AlertAction::new("Action")]),
-            )),
-    );
+    let misc = h_flex()
+        .flex_wrap()
+        .items_start()
+        .gap(px(24.0))
+        .child(
+            v_flex()
+                .flex_1()
+                .gap(px(12.0))
+                .child(close(
+                    Alert::new("alert-corners-rounded")
+                        .corners(AlertCorners::Rounded)
+                        .title("Rounded corners")
+                        .message("The default corner treatment."),
+                ))
+                .child(close(
+                    Alert::new("alert-corners-square")
+                        .corners(AlertCorners::Square)
+                        .title("Square corners")
+                        .message("A 0 radius card."),
+                )),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .gap(px(12.0))
+                .child(close(
+                    Alert::new("alert-custom-icon")
+                        .theme(AlertTheme::Info)
+                        .icon(Icon::new(IconName::Gear).size(16.0))
+                        .title("Custom icon")
+                        .message("The built-in theme icon is replaced by a gear."),
+                ))
+                .child(close(
+                    Alert::new("alert-align-center")
+                        .theme(AlertTheme::Warning)
+                        .align(AlertAlign::Center)
+                        .title("Centered alignment")
+                        .message("Everything is vertically centred.")
+                        .actions([AlertAction::new("Action")]),
+                )),
+        );
 
     // "Actions" story: array actions and a horizontal actions block override.
     let actions = close(

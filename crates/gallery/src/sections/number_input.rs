@@ -45,7 +45,13 @@ struct NumberInputDemo {
 impl NumberInputDemo {
     fn new() -> Self {
         Self {
-            sizes: [Some(1.0), Some(12.0), Some(123.0), Some(1234.0), Some(12_345.0)],
+            sizes: [
+                Some(1.0),
+                Some(12.0),
+                Some(123.0),
+                Some(1234.0),
+                Some(12_345.0),
+            ],
             live: Some(42.0),
             stepped: Some(10.0),
             bounded: Some(50.0),
@@ -114,9 +120,7 @@ impl Render for NumberInputDemo {
         let error = NumberInput::new("error")
             .value(Some(5.0))
             .error("Value is out of range");
-        let disabled = NumberInput::new("disabled")
-            .value(Some(7.0))
-            .disabled(true);
+        let disabled = NumberInput::new("disabled").value(Some(7.0)).disabled(true);
         let readonly = NumberInput::new("readonly")
             .value(Some(3.0))
             .read_only(true);
@@ -179,7 +183,5 @@ impl Render for NumberInputDemo {
 /// Renders the section content (the gallery wraps it with the section header).
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     gravity_uikit::components::text_input::init(cx);
-    window.use_keyed_state("section-number_input", cx, |_, _cx| {
-        NumberInputDemo::new()
-    })
+    window.use_keyed_state("section-number_input", cx, |_, _cx| NumberInputDemo::new())
 }

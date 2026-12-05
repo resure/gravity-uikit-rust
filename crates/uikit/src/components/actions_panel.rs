@@ -401,13 +401,8 @@ impl RenderOnce for ActionsPanel {
         let mut actions_row = h_flex().flex_1().items_center().gap(spacing::X2).relative();
         for action in inline {
             let element_id = ElementId::Name(format!("{}-action-{}", self.id, action.id).into());
-            actions_row = actions_row.child(Self::render_action(
-                element_id,
-                action,
-                &theme,
-                window,
-                cx,
-            ));
+            actions_row =
+                actions_row.child(Self::render_action(element_id, action, &theme, window, cx));
         }
         if !overflow.is_empty() {
             let more_id = ElementId::Name(format!("{}-more", self.id).into());
@@ -455,12 +450,7 @@ impl RenderOnce for ActionsPanel {
                     .shadow(theme.shadows.popup.clone());
                 for action in overflow {
                     menu = menu.child(Self::render_overflow_item(
-                        &self.id,
-                        action,
-                        &theme,
-                        window,
-                        cx,
-                        &state,
+                        &self.id, action, &theme, window, cx, &state,
                     ));
                 }
                 actions_row = actions_row.child(menu);
@@ -532,10 +522,16 @@ mod tests {
 
     #[test]
     fn icon_only_detection() {
-        assert!(ActionsPanelAction::new("a").icon(IconName::Copy).is_icon_only());
-        assert!(!ActionsPanelAction::new("a")
-            .icon(IconName::Copy)
-            .label("Copy")
-            .is_icon_only());
+        assert!(
+            ActionsPanelAction::new("a")
+                .icon(IconName::Copy)
+                .is_icon_only()
+        );
+        assert!(
+            !ActionsPanelAction::new("a")
+                .icon(IconName::Copy)
+                .label("Copy")
+                .is_icon_only()
+        );
     }
 }

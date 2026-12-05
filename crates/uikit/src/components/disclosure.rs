@@ -172,7 +172,8 @@ impl Disclosure {
 
     /// Several details children, rendered below the trigger while expanded.
     pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
-        self.details.extend(children.into_iter().map(IntoElement::into_any_element));
+        self.details
+            .extend(children.into_iter().map(IntoElement::into_any_element));
         self
     }
 
@@ -203,10 +204,7 @@ impl Disclosure {
     }
 
     /// Called with the next expanded state when the trigger is activated (mouse or Enter/Space).
-    pub fn on_update(
-        mut self,
-        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_update(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_update = Some(Rc::new(handler));
         self
     }
@@ -374,7 +372,10 @@ mod tests {
 
     #[test]
     fn sizes_and_positions_have_css_names() {
-        assert_eq!(DisclosureSize::ALL.map(DisclosureSize::name), ["m", "l", "xl"]);
+        assert_eq!(
+            DisclosureSize::ALL.map(DisclosureSize::name),
+            ["m", "l", "xl"]
+        );
         assert_eq!(DisclosureArrowPosition::Start.name(), "start");
         assert_eq!(DisclosureArrowPosition::End.name(), "end");
         let theme = Theme::light();

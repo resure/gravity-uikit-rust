@@ -322,8 +322,16 @@ impl RenderOnce for NumberInput {
         }
 
         let config = NumberConfig {
-            min: if this.min.is_finite() { this.min } else { f64::MIN },
-            max: if this.max.is_finite() { this.max } else { f64::MAX },
+            min: if this.min.is_finite() {
+                this.min
+            } else {
+                f64::MIN
+            },
+            max: if this.max.is_finite() {
+                this.max
+            } else {
+                f64::MAX
+            },
             step: this.step,
             shift_multiplier: this.shift_multiplier,
             allow_decimal: this.allow_decimal,

@@ -367,10 +367,9 @@ impl RenderOnce for Tabs {
                     .flex_shrink_0()
                     .text_color(child_color);
                 if !disabled && !is_active {
-                    icon_box =
-                        icon_box.group_hover(group.clone(), move |style| {
-                            style.text_color(hovered_child_color)
-                        });
+                    icon_box = icon_box.group_hover(group.clone(), move |style| {
+                        style.text_color(hovered_child_color)
+                    });
                 }
                 content = content.child(icon_box.child(Icon::new(icon).size_16()));
             }
@@ -382,10 +381,7 @@ impl RenderOnce for Tabs {
                     .child(title),
             );
             if let Some(counter) = counter {
-                let mut counter_box = div()
-                    .flex_shrink_0()
-                    .text_color(child_color)
-                    .child(counter);
+                let mut counter_box = div().flex_shrink_0().text_color(child_color).child(counter);
                 if !disabled && !is_active {
                     counter_box = counter_box.group_hover(group.clone(), move |style| {
                         style.text_color(hovered_child_color)
@@ -487,7 +483,10 @@ impl RenderOnce for Tabs {
                     );
             }
             TabsOverflow::Scroll => {
-                list = list.overflow_x_scroll().border_b_1().border_color(line_color);
+                list = list
+                    .overflow_x_scroll()
+                    .border_b_1()
+                    .border_color(line_color);
                 list = list.child(tabs_row.flex_nowrap());
             }
         }

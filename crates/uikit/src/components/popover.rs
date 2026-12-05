@@ -172,9 +172,7 @@ impl RenderOnce for Popover {
         let state: Entity<PopoverState> = window.use_keyed_state(
             ElementId::Name(format!("{id}-popover-state").into()),
             cx,
-            |_, _| PopoverState {
-                open: default_open,
-            },
+            |_, _| PopoverState { open: default_open },
         );
         let open = state.read(cx).open && !disabled;
 
@@ -225,7 +223,6 @@ impl RenderOnce for Popover {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::theme::Theme;
 
     #[test]

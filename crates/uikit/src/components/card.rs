@@ -450,9 +450,7 @@ impl Card {
         id: impl Into<SharedString>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self::new(id)
-            .card_type(CardType::Action)
-            .on_click(on_click)
+        Self::new(id).card_type(CardType::Action).on_click(on_click)
     }
 
     /// A selection card with the given selected state.

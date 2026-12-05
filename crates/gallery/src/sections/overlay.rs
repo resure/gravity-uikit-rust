@@ -108,8 +108,16 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(
             h_flex()
                 .gap(px(16.0))
-                .child(static_overlay("Base", OverlayBackground::Base, panel_background))
-                .child(static_overlay("Float", OverlayBackground::Float, panel_background)),
+                .child(static_overlay(
+                    "Base",
+                    OverlayBackground::Base,
+                    panel_background,
+                ))
+                .child(static_overlay(
+                    "Float",
+                    OverlayBackground::Float,
+                    panel_background,
+                )),
         )
         .child(
             Text::new("Interactive: visible prop")

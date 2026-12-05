@@ -1,14 +1,16 @@
 //! Gallery section: ControlLabel.
 //!
-//! Gravity's `ControlLabel` is the `<label>` wrapper around a control. The real controls
-//! (Checkbox/Radio/Switch) are separate components of this port, so this section demonstrates the
-//! label layout with simple placeholder controls so the alignment, sizes and disabled state can be
-//! checked visually against the Gravity checkbox/radio/switch showcases.
+//! Gravity's `ControlLabel` is the `<label>` wrapper around a control. It is not a standalone
+//! Storybook page — it is exercised through the Checkbox/Radio/Switch showcases — so this section
+//! pairs the real controls of this port with the label layout: the `m`/`l`/`xl` sizes, the 8px
+//! control–text gap, wrapping text, mixed control heights and the disabled state.
 
 use gpui::{App, IntoElement, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::{ControlLabel, ControlLabelSize};
+use gravity_uikit::{
+    Checkbox, CheckboxSize, ControlLabel, ControlLabelSize, Radio, RadioSize, Switch, SwitchSize,
+};
 
 fn block(title: &'static str, children: impl IntoElement) -> gpui::Div {
     v_flex()
@@ -25,116 +27,135 @@ fn row() -> gpui::Div {
     h_flex().flex_wrap().items_center().gap(px(24.0))
 }
 
-/// A rounded square that looks like a checkbox of the given control size
-/// (Gravity checkbox indicators are 14/18/24px for m/l/xl).
-fn checkbox_stub(checked: bool, size: f32, cx: &App) -> gpui::Div {
-    let theme = cx.theme();
-    let mut stub = div()
-        .w(px(size))
-        .h(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radius.xs)
-        .border_1()
-        .border_color(theme.color.line_generic);
-    if checked {
-        stub = stub
-            .bg(theme.color.base_brand)
-            .border_color(theme.color.base_brand);
-    }
-    stub
-}
-
-/// A pill that looks like a Gravity switch (36×20 for m, 42×24 for l).
-fn switch_stub(on: bool, width: f32, height: f32, cx: &App) -> gpui::Div {
-    let theme = cx.theme();
-    let knob = height - 4.0;
-    let mut stub = div()
-        .w(px(width))
-        .h(px(height))
-        .flex()
-        .items_center()
-        .rounded(px(height / 2.0));
-    if on {
-        stub = stub.bg(theme.color.base_brand).justify_end();
-    } else {
-        stub = stub.bg(theme.color.line_generic).justify_start();
-    }
-    stub.child(
-        div()
-            .m(px(2.0))
-            .w(px(knob))
-            .h(px(knob))
-            .rounded(px(knob / 2.0))
-            .bg(theme.color.base_float)
-            .shadow(theme.shadows.float.clone()),
-    )
-}
-
-pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let sizes = row()
+pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    // The label sizes track the control sizes of the checkbox/radio stories (`m`/`l`/`xl`).
+    let checkbox_sizes = row()
         .child(
-            ControlLabel::new(checkbox_stub(false, 14.0, cx))
-                .content("Size s")
-                .size(ControlLabelSize::S),
-        )
-        .child(
-            ControlLabel::new(checkbox_stub(true, 14.0, cx))
+            ControlLabel::new(Checkbox::new("control-label-checkbox-m").size(CheckboxSize::M))
                 .content("Size m")
                 .size(ControlLabelSize::M),
         )
         .child(
-            ControlLabel::new(checkbox_stub(false, 18.0, cx))
-                .content("Size l")
-                .size(ControlLabelSize::L),
+            ControlLabel::new(
+                Checkbox::new("control-label-checkbox-l")
+                    .size(CheckboxSize::L)
+                    .checked(true),
+            )
+            .content("Size l")
+            .size(ControlLabelSize::L),
         )
         .child(
-            ControlLabel::new(checkbox_stub(true, 24.0, cx))
-                .content("Size xl")
+            ControlLabel::new(
+                Checkbox::new("control-label-checkbox-xl")
+                    .size(CheckboxSize::Xl)
+                    .indeterminate(true),
+            )
+            .content("Size xl")
+            .size(ControlLabelSize::Xl),
+        );
+
+    // Radios use the same `m`/`l`/`xl` scale; the xl label switches to body-2.
+    let radio_sizes = row()
+        .child(
+            ControlLabel::new(Radio::new("control-label-radio-m").size(RadioSize::M))
+                .content("Radio m")
+                .size(ControlLabelSize::M),
+        )
+        .child(
+            ControlLabel::new(
+                Radio::new("control-label-radio-l")
+                    .size(RadioSize::L)
+                    .checked(true),
+            )
+            .content("Radio l")
+            .size(ControlLabelSize::L),
+        )
+        .child(
+            ControlLabel::new(Radio::new("control-label-radio-xl").size(RadioSize::Xl))
+                .content("Radio xl")
                 .size(ControlLabelSize::Xl),
         );
 
-    let tall_controls = row()
+    // Taller controls (switches) set the row height; the text follows the control height.
+    let switch_sizes = row()
         .child(
-            ControlLabel::new(switch_stub(false, 36.0, 20.0, cx))
-                .content("Switch off")
+            ControlLabel::new(Switch::new("control-label-switch-s").size(SwitchSize::S))
+                .content("Switch s")
                 .size(ControlLabelSize::M),
         )
         .child(
-            ControlLabel::new(switch_stub(true, 42.0, 24.0, cx))
-                .content("Switch on")
-                .size(ControlLabelSize::M),
+            ControlLabel::new(
+                Switch::new("control-label-switch-m")
+                    .size(SwitchSize::M)
+                    .checked(true),
+            )
+            .content("Switch m")
+            .size(ControlLabelSize::M),
         )
         .child(
-            ControlLabel::new(checkbox_stub(false, 14.0, cx))
-                .content("Long label text that wraps over multiple lines to exercise the flex layout of the control label wrapper")
-                .size(ControlLabelSize::M),
+            ControlLabel::new(
+                Switch::new("control-label-switch-l")
+                    .size(SwitchSize::L)
+                    .checked(true),
+            )
+            .content("Switch l")
+            .size(ControlLabelSize::L),
         );
+
+    let wrapping = row().child(
+        ControlLabel::new(Checkbox::new("control-label-wrapping").size(CheckboxSize::M)).content(
+            "Long label text that wraps over multiple lines to exercise the flex layout of the \
+             control label wrapper",
+        ),
+    );
 
     let disabled = row()
         .child(
-            ControlLabel::new(checkbox_stub(false, 14.0, cx))
-                .content("Disabled checkbox")
-                .disabled(true)
-                .size(ControlLabelSize::M),
+            ControlLabel::new(
+                Checkbox::new("control-label-disabled")
+                    .size(CheckboxSize::M)
+                    .disabled(true),
+            )
+            .content("Disabled checkbox")
+            .disabled(true),
         )
         .child(
-            ControlLabel::new(checkbox_stub(true, 14.0, cx))
-                .content("Disabled checked")
-                .disabled(true)
-                .size(ControlLabelSize::M),
+            ControlLabel::new(
+                Checkbox::new("control-label-disabled-checked")
+                    .size(CheckboxSize::M)
+                    .checked(true)
+                    .disabled(true),
+            )
+            .content("Disabled checked")
+            .disabled(true),
         )
         .child(
-            ControlLabel::new(switch_stub(true, 42.0, 24.0, cx))
-                .content("Disabled switch")
-                .disabled(true)
-                .size(ControlLabelSize::Xl),
+            ControlLabel::new(
+                Switch::new("control-label-disabled-switch")
+                    .size(SwitchSize::L)
+                    .checked(true)
+                    .disabled(true),
+            )
+            .content("Disabled switch")
+            .size(ControlLabelSize::L)
+            .disabled(true),
         );
 
     v_flex()
         .gap(px(24.0))
-        .child(block("Sizes", sizes))
-        .child(block("Mixed control heights and wrapping", tall_controls))
+        .child(block("Checkbox (sizes m / l / xl)", checkbox_sizes))
+        .child(block("Radio (sizes m / l / xl)", radio_sizes))
+        .child(block("Switch (mixed control heights)", switch_sizes))
+        .child(block("Wrapping content", wrapping))
         .child(block("Disabled", disabled))
+        .child(
+            div().pt(px(4.0)).child(
+                Text::new(
+                    "ControlLabel ports ControlLabel.scss: 8px control–text gap, body-1 (body-2 \
+                       for xl), 0.6 text opacity when disabled.",
+                )
+                .variant(TextVariant::Caption2)
+                .color(TextColor::Hint),
+            ),
+        )
 }

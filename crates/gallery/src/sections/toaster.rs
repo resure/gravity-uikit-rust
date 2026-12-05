@@ -37,7 +37,6 @@ fn seed_toasts(cx: &mut App) {
         cx,
         Toast::info("New version available")
             .description("Gravity UI 8.3.0 is ready to install")
-            .progress(true)
             .auto_hide(Duration::from_secs(30)),
     );
     Toaster::push(

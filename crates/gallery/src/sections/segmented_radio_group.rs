@@ -7,8 +7,8 @@ use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    SegmentedRadioGroup, SegmentedRadioGroupOption, SegmentedRadioGroupSize, SegmentedRadioGroupWidth,
-    Text, TextColor, TextVariant,
+    SegmentedRadioGroup, SegmentedRadioGroupOption, SegmentedRadioGroupSize,
+    SegmentedRadioGroupWidth, Text, TextColor, TextVariant,
 };
 
 /// A controlled segmented group demonstrating the `value` + `on_change` loop.
@@ -129,28 +129,32 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .items_center()
                         .gap(px(16.0))
                         .child(caption("auto"))
-                        .child(div().w(px(220.0)).child(
-                            SegmentedRadioGroup::new("segmented-width-auto")
-                                .options(vec![
-                                    SegmentedRadioGroupOption::new("1", "auto"),
-                                    SegmentedRadioGroupOption::new("2", "auto********"),
-                                ])
-                                .width(SegmentedRadioGroupWidth::Auto),
-                        )),
+                        .child(
+                            div().w(px(220.0)).child(
+                                SegmentedRadioGroup::new("segmented-width-auto")
+                                    .options(vec![
+                                        SegmentedRadioGroupOption::new("1", "auto"),
+                                        SegmentedRadioGroupOption::new("2", "auto********"),
+                                    ])
+                                    .width(SegmentedRadioGroupWidth::Auto),
+                            ),
+                        ),
                 )
                 .child(
                     h_flex()
                         .items_center()
                         .gap(px(16.0))
                         .child(caption("max"))
-                        .child(div().w(px(220.0)).child(
-                            SegmentedRadioGroup::new("segmented-width-max")
-                                .options(vec![
-                                    SegmentedRadioGroupOption::new("1", "max"),
-                                    SegmentedRadioGroupOption::new("2", "max"),
-                                ])
-                                .width(SegmentedRadioGroupWidth::Max),
-                        )),
+                        .child(
+                            div().w(px(220.0)).child(
+                                SegmentedRadioGroup::new("segmented-width-max")
+                                    .options(vec![
+                                        SegmentedRadioGroupOption::new("1", "max"),
+                                        SegmentedRadioGroupOption::new("2", "max"),
+                                    ])
+                                    .width(SegmentedRadioGroupWidth::Max),
+                            ),
+                        ),
                 ),
         )
         .child(div().pt(px(8.0)).child(caption("Controlled")))

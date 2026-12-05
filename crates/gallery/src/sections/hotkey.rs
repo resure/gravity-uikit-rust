@@ -54,7 +54,9 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(Hotkey::new("mod+a mod+c mod+v"))
         .child(Hotkey::new("mod+shift+s").platform(HotkeyPlatform::Pc));
 
-    let dark_background = cx.theme().color.base_contrast;
+    // `view: dark` hotkeys carry light-on-dark colours, so the demo keeps a dark backdrop in
+    // both themes (`base-contrast-dark` is the black contrast surface token).
+    let dark_background = cx.theme().color.base_contrast_dark;
     let dark_view = h_flex()
         .items_center()
         .gap(px(16.0))
@@ -82,6 +84,8 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
         .gap(px(24.0))
         .child(group("Default", default))
         .child(group("Examples (PC / Mac)", example_rows()))
-        .child(group("View", dark_view))
+        // The dark demo surface must shrink-wrap its hotkeys instead of stretching over the
+        // whole gallery column (Gravity shows it as an inline pill).
+        .child(group("View", h_flex().child(dark_view)))
         .child(group("Platform", platform_note))
 }

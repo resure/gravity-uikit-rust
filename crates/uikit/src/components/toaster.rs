@@ -535,9 +535,7 @@ impl ToasterHost {
                     .with_animation(
                         ElementId::Name(format!("{}-progress", toast.id).into()),
                         Animation::new(after),
-                        |this, delta| {
-                            this.w(px(f32::from(TOASTER_WIDTH) * (1.0 - delta)))
-                        },
+                        |this, delta| this.w(px(f32::from(TOASTER_WIDTH) * (1.0 - delta))),
                     );
                 root = root.child(
                     div()

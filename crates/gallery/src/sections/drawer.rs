@@ -1,7 +1,7 @@
 //! Gallery section: Drawer.
 //!
 //! Mirrors the Gravity UI Storybook "Drawer" stories: a side panel over the veil backdrop.
-//! The drawer starts open so the screenshot captures it.
+//! The drawer starts open (left placement, Gravity's default) so the screenshot captures it.
 
 use gpui::{App, ClickEvent, Context, Entity, IntoElement, Render, Window, div, prelude::*, px};
 
@@ -17,7 +17,8 @@ impl DrawerDemo {
     fn new() -> Self {
         Self {
             open: true,
-            placement: DrawerPlacement::Right,
+            // Gravity's `Drawer` default placement is `left` (the Default story).
+            placement: DrawerPlacement::Left,
         }
     }
 }
@@ -101,12 +102,7 @@ impl Render for DrawerDemo {
                                 )
                                 .color(TextColor::Secondary),
                             )
-                            .child(
-                                div()
-                                    .h(px(1.0))
-                                    .w_full()
-                                    .bg(cx.theme().color.line_generic),
-                            )
+                            .child(div().h(px(1.0)).w_full().bg(cx.theme().color.line_generic))
                             .child(Button::new("drawer-inner").label("Drawer action")),
                     ),
             )

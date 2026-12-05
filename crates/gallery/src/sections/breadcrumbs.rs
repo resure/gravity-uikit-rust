@@ -93,55 +93,48 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("With icons"))
-                .child(
-                    Breadcrumbs::new("gallery-breadcrumbs-icons")
-                        .item(BreadcrumbItem::new("uikit").icon(IconName::House))
-                        .item(BreadcrumbItem::new("components").icon(IconName::Flame))
-                        .item(BreadcrumbItem::new("Breadcrumbs").icon(IconName::Rocket)),
-                ),
+            v_flex().gap(px(8.0)).child(label("With icons")).child(
+                Breadcrumbs::new("gallery-breadcrumbs-icons")
+                    .item(BreadcrumbItem::new("uikit").icon(IconName::House))
+                    .item(BreadcrumbItem::new("components").icon(IconName::Flame))
+                    .item(BreadcrumbItem::new("Breadcrumbs").icon(IconName::Rocket)),
+            ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Disabled items"))
-                .child(
-                    Breadcrumbs::new("gallery-breadcrumbs-disabled")
-                        .item(BreadcrumbItem::new("Region"))
-                        .item(BreadcrumbItem::new("Country").disabled(true))
-                        .item(BreadcrumbItem::new("City"))
-                        .item(BreadcrumbItem::new("District").disabled(true))
-                        .item(BreadcrumbItem::new("Street")),
-                ),
+            v_flex().gap(px(8.0)).child(label("Disabled items")).child(
+                Breadcrumbs::new("gallery-breadcrumbs-disabled")
+                    .item(BreadcrumbItem::new("Region"))
+                    .item(BreadcrumbItem::new("Country").disabled(true))
+                    .item(BreadcrumbItem::new("City"))
+                    .item(BreadcrumbItem::new("District").disabled(true))
+                    .item(BreadcrumbItem::new("Street")),
+            ),
         )
         .child(
             v_flex()
                 .gap(px(8.0))
                 .child(label("Root context (collapsed: showRoot + maxItems)"))
-                .child(div().w(px(320.0)).child(
-                    Breadcrumbs::new("gallery-breadcrumbs-root")
-                        .show_root(true)
-                        .max_items(3)
-                        .items(location_items()),
-                )),
+                .child(
+                    div().w(px(320.0)).child(
+                        Breadcrumbs::new("gallery-breadcrumbs-root")
+                            .show_root(true)
+                            .max_items(3)
+                            .items(location_items()),
+                    ),
+                ),
         )
         .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("End content"))
-                .child(
-                    Breadcrumbs::new("gallery-breadcrumbs-end-content")
-                        .items(location_items())
-                        .end_content(
-                            h_flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .pl(px(4.0))
-                                .child(Button::new("end-1").label("Test1").size(ButtonSize::S))
-                                .child(Button::new("end-2").label("Test2").size(ButtonSize::S)),
-                        ),
-                ),
+            v_flex().gap(px(8.0)).child(label("End content")).child(
+                Breadcrumbs::new("gallery-breadcrumbs-end-content")
+                    .items(location_items())
+                    .end_content(
+                        h_flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .pl(px(4.0))
+                            .child(Button::new("end-1").label("Test1").size(ButtonSize::S))
+                            .child(Button::new("end-2").label("Test2").size(ButtonSize::S)),
+                    ),
+            ),
         )
 }

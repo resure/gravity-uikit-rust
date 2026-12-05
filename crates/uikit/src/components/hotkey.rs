@@ -328,11 +328,7 @@ impl RenderOnce for Hotkey {
             for (index, key) in group.into_iter().enumerate() {
                 if index > 0 {
                     // Gravity wraps the `+` in narrow no-break spaces and tints it hint.
-                    root = root.child(
-                        div()
-                            .text_color(separator_color)
-                            .child("\u{202f}+\u{202f}"),
-                    );
+                    root = root.child(div().text_color(separator_color).child("\u{202f}+\u{202f}"));
                 }
                 root = root.child(div().child(key));
             }

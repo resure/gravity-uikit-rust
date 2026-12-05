@@ -218,18 +218,15 @@ impl DefinitionListItem {
             .overflow_hidden()
             .child(term);
         if horizontal {
-            if self.responsive || self.term_width.is_none() {
-                // `flex: 1 0 min-content` in the SCSS.
+            if self.responsive {
+                // `&_responsive #{$block}__term-container { --_--term-width: auto;
+                // flex: 1 0 min-content }`.
                 term_container = term_container.flex_grow().flex_shrink_0();
             } else {
+                // The default term column is a fixed 300px (`--_--term-width`); `nameMaxWidth`
+                // replaces that width through the inline style of `keyStyle`.
                 let width = self.term_width.unwrap_or(DEFAULT_TERM_WIDTH);
-                term_container = term_container
-                    .w(width)
-                    .max_w(width)
-                    .flex_shrink_0();
-            }
-            if let Some(width) = self.content_width {
-                term_container = term_container.max_w(width);
+                term_container = term_container.w(width).max_w(width).flex_shrink_0();
             }
             term_container = term_container.child(
                 div()
@@ -292,12 +289,8 @@ impl DefinitionListItem {
 
             // The copy button is only focusable when the item has a stable id.
             if let Some(id) = self.id.as_ref() {
-                let handle: FocusHandle = keyed_focus_handle(
-                    ElementId::Name(format!("{id}-copy").into()),
-                    window,
-                    cx,
-                )
-                .0;
+                let handle: FocusHandle =
+                    keyed_focus_handle(ElementId::Name(format!("{id}-copy").into()), window, cx).0;
                 copy_button = copy_button
                     .track_focus(&handle)
                     .focus(move |style| style.opacity(1.0).shadow(focus_ring.clone()));
@@ -324,20 +317,15 @@ impl DefinitionListItem {
             definition = definition.child(value);
         }
 
-        let mut item = div()
-            .flex()
-            .items_baseline()
-            .gap(COLUMN_GAP)
-            .w_full();
+        let mut item = div().flex().items_baseline().gap(COLUMN_GAP).w_full();
         if horizontal {
             item = item.flex_row();
         } else {
-            item = item
-                .flex_col()
-                .items_start()
-                .gap(px(2.0));
+            item = item.flex_col().items_start().gap(px(2.0));
         }
-        item.child(term_container).child(definition).into_any_element()
+        item.child(term_container)
+            .child(definition)
+            .into_any_element()
     }
 }
 

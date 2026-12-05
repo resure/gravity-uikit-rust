@@ -42,6 +42,12 @@
 //!   `aria-*` and `role` have no GPUI equivalent.
 //! * The `--_-box-shadow` custom property set by `.g-file-preview__card:hover` is not used by
 //!   any rule in v8.3.0 (dead custom property), so hovered cards paint no shadow.
+//! * Images are painted through GPUI's `img()` element with `object-fit: cover`. GPUI paints a
+//!   cover-fitted image on a quad that can be larger than the element, so the thumbnail's 4px
+//!   corner radius is only painted when the source already has the thumbnail's 3:2 ratio (GPUI
+//!   has no rounded rectangle clipping). The gallery uses a 3:2 source; pass a pre-cropped image
+//!   for pixel-exact web parity, otherwise the photo shows square corners inside its rounded
+//!   container.
 //! * Action `href` navigation is not implemented: every action calls `on_click`, like every
 //!   link in this port.
 //!
@@ -73,9 +79,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    TextAlign, Window, div, img, prelude::*, px,
+    App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, TextAlign,
+    Window, div, img, prelude::*, px,
 };
 
 use crate::components::button::{Button, ButtonIcon, ButtonPin, ButtonSize, ButtonView};
@@ -247,10 +253,10 @@ impl FileType {
             | "kt" | "kts" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "yml" | "yaml"
             | "toml" | "ini" | "cfg" | "conf" | "sql" | "graphql" | "gql" | "vue" | "svelte"
             | "exe" | "dll" | "bin" | "dmg" | "app" => Self::Code,
-            "zip" | "rar" | "tar" | "gz" | "tgz" | "7z" | "bz2" | "xz" | "lz" | "lzma"
-            | "jarz" | "iso" => Self::Archive,
-            "mp3" | "wav" | "ogg" | "flac" | "aac" | "m4a" | "opus" | "wma" | "aiff"
-            | "mid" | "midi" | "amr" => Self::Audio,
+            "zip" | "rar" | "tar" | "gz" | "tgz" | "7z" | "bz2" | "xz" | "lz" | "lzma" | "jarz"
+            | "iso" => Self::Archive,
+            "mp3" | "wav" | "ogg" | "flac" | "aac" | "m4a" | "opus" | "wma" | "aiff" | "mid"
+            | "midi" | "amr" => Self::Audio,
             "txt" | "md" | "markdown" | "rst" | "log" | "doc" | "docx" | "rtf" | "odt"
             | "pages" | "tex" => Self::Text,
             "pdf" => Self::Pdf,
@@ -517,29 +523,31 @@ impl FilePreviewImage {
             icon_box = icon_box.w(ICON_BOX).h(ICON_BOX);
         }
         match self.state {
-            FilePreviewImageState::Ready => icon_box.bg(self.file_type.icon_background(theme)).child(
-                Icon::new(self.file_type.icon())
-                    .size(ICON_SIZE)
-                    .color(theme.color.base_background),
-            ),
+            FilePreviewImageState::Ready => {
+                icon_box.bg(self.file_type.icon_background(theme)).child(
+                    Icon::new(self.file_type.icon())
+                        .size(ICON_SIZE)
+                        .color(theme.color.base_background),
+                )
+            }
             FilePreviewImageState::Loading => {
                 // Extension: Gravity has no loading skin for the thumbnail, reuse the spinner of
                 // the loader family on the file-type background.
                 let spinner = Spinner::new(px(16.0), theme.color.base_background)
                     .id(ElementId::Name(format!("{}-spinner", self.id).into()))
                     .animated();
-                icon_box.bg(self.file_type.icon_background(theme)).child(spinner)
+                icon_box
+                    .bg(self.file_type.icon_background(theme))
+                    .child(spinner)
             }
             FilePreviewImageState::Error => {
                 // Extension: Gravity's removed mobile full-screen preview showed a localized
                 // “Failed to load image” label; paint a danger-tinted warning icon instead.
-                icon_box
-                    .bg(theme.color.base_danger_light)
-                    .child(
-                        Icon::new(IconName::CircleExclamation)
-                            .size(ICON_SIZE)
-                            .color(theme.color.text_danger),
-                    )
+                icon_box.bg(theme.color.base_danger_light).child(
+                    Icon::new(IconName::CircleExclamation)
+                        .size(ICON_SIZE)
+                        .color(theme.color.text_danger),
+                )
             }
         }
     }
@@ -715,15 +723,13 @@ impl RenderOnce for FilePreviewActions {
             } else {
                 button = button.cursor_pointer();
                 if let Some(handler) = on_click {
-                    button =
-                        button.on_click(move |event, window, cx| handler(event, window, cx));
+                    button = button.on_click(move |event, window, cx| handler(event, window, cx));
                 }
             }
             if tooltip {
                 let title = title.clone();
-                button = button.tooltip(move |window, cx| {
-                    Tooltip::new(title.clone()).build(window, cx)
-                });
+                button =
+                    button.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx));
             }
             button = button.child(
                 Button::new(format!("{id}-action-{action_id}-button"))
@@ -944,10 +950,7 @@ impl RenderOnce for FilePreview {
             .items_center()
             .rounded(CARD_RADIUS);
         if compact {
-            card = card
-                .w_full()
-                .h_full()
-                .p(px(4.0));
+            card = card.w_full().h_full().p(px(4.0));
         } else {
             card = card
                 .pt(CARD_PADDING_Y)
@@ -962,9 +965,9 @@ impl RenderOnce for FilePreview {
             }
         }
         if clickable {
-            card = card.cursor_pointer().focus(move |style| {
-                style.shadow(theme.shadows.focus_ring.clone())
-            });
+            card = card
+                .cursor_pointer()
+                .focus(move |style| style.shadow(theme.shadows.focus_ring.clone()));
         }
 
         if let Some(state) = card_hover.clone() {
@@ -995,9 +998,7 @@ impl RenderOnce for FilePreview {
                     // web component.
                     .w(TEXT_WIDTH)
                     .mt(NAME_MARGIN_TOP)
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(name_text.clone()).build(window, cx)
-                    })
+                    .tooltip(move |window, cx| Tooltip::new(name_text.clone()).build(window, cx))
                     .child(
                         Text::new(file_name)
                             .color(TextColor::Secondary)
@@ -1045,14 +1046,11 @@ impl RenderOnce for FilePreview {
             card = card.on_click(move |event, window, cx| handler(event, window, cx));
         }
 
-        let mut root = v_flex()
-            .relative()
-            .flex_shrink_0()
-            .w(if compact {
-                COMPACT_CARD_SIZE
-            } else {
-                CARD_WIDTH
-            });
+        let mut root = v_flex().relative().flex_shrink_0().w(if compact {
+            COMPACT_CARD_SIZE
+        } else {
+            CARD_WIDTH
+        });
         if compact {
             root = root.h(COMPACT_CARD_SIZE);
         }
@@ -1073,7 +1071,10 @@ mod tests {
 
     #[test]
     fn file_types_match_gravity_order_and_names() {
-        let names: Vec<&str> = FileType::ALL.iter().map(|file_type| file_type.name()).collect();
+        let names: Vec<&str> = FileType::ALL
+            .iter()
+            .map(|file_type| file_type.name())
+            .collect();
         assert_eq!(
             names,
             vec![

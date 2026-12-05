@@ -36,11 +36,7 @@ pub fn with_alpha_value(color: impl Into<Hsla>, alpha: f32) -> Hsla {
 ///
 /// The handle survives re-renders, which lets stateless [`gpui::RenderOnce`] components support
 /// keyboard focus.
-pub fn keyed_focus_handle(
-    id: ElementId,
-    window: &mut Window,
-    cx: &mut App,
-) -> (FocusHandle, bool) {
+pub fn keyed_focus_handle(id: ElementId, window: &mut Window, cx: &mut App) -> (FocusHandle, bool) {
     let handle = window
         .use_keyed_state(id, cx, |_, cx| cx.focus_handle())
         .read(cx)

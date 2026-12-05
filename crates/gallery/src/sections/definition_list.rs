@@ -27,17 +27,30 @@ fn item(name: impl IntoElement) -> DefinitionListItem {
 }
 
 pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    // The Storybook "Default" story passes `contentMaxWidth: 480`.
     let horizontal = DefinitionList::new()
+        .content_max_width(px(480.0))
         .item(
-            item(Link::new("dl-link").child("String value").view(LinkView::Normal))
-                .content(Text::new("value")),
+            item(
+                Link::new("dl-link")
+                    .child("String value")
+                    .view(LinkView::Normal),
+            )
+            .content(Text::new("value"))
+            .note("link"),
         )
-        .item(item(Text::new("Number value")).content(Text::new("2")))
-        .item(item(Text::new("Node value")).content(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(Text::new("value")),
-        ))
+        .item(
+            item(Text::new("Number value"))
+                .content(Text::new("2"))
+                .note("This is value"),
+        )
+        .item(
+            item(Text::new("Node value")).content(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(Text::new("value")),
+            ),
+        )
         .item(item(Text::new("Empty value")))
         .item(
             item(Text::new("String value with copy"))
@@ -56,22 +69,24 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
                 .content(Text::new("value"))
                 .note("This is a simple string value"),
         )
-        .item(item(Text::new("Label value")).content(
-            Label::new("dl-label-value")
-                .content("label")
-                .size(gravity_uikit::LabelSize::Xs),
-        ))
         .item(
-            item(Text::new("String long value")).content(Text::new(
-                "The HTML <dl> element represents a description list. The element encloses a \
+            item(Text::new("Label value")).content(
+                Label::new("dl-label-value")
+                    .content("label")
+                    .size(gravity_uikit::LabelSize::Xs),
+            ),
+        )
+        .item(item(Text::new("String long value")).content(Text::new(
+            "The HTML <dl> element represents a description list. The element encloses a \
                  list of groups of terms and descriptions. Common uses are glossaries or \
                  metadata (a list of key-value pairs).",
-            )),
-        )
+        )))
         .item(
-            item(Text::new("Very long term that is longer than the 300px term column so that the \
-                           dotted leader wraps onto the next line"))
-                .content(Text::new("value")),
+            item(Text::new(
+                "Very long term that is longer than the 300px term column so that the \
+                           dotted leader wraps onto the next line",
+            ))
+            .content(Text::new("value")),
         );
 
     let vertical = DefinitionList::new()

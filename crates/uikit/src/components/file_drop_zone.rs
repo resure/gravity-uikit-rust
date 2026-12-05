@@ -36,7 +36,7 @@ use gpui::{
 
 use crate::components::button::{Button, ButtonSize, ButtonView};
 use crate::icons::{Icon, IconName as GravityIconName};
-use crate::styling::{v_flex, keyed_focus_handle};
+use crate::styling::{keyed_focus_handle, v_flex};
 use crate::theme::{ActiveTheme, Theme, spacing};
 use crate::typography::{Text, TextColor, TextVariant};
 
@@ -124,7 +124,7 @@ impl FileDropZone {
     /// The default multiple-file button label (`button_select-file-multiple` i18n string).
     pub const BUTTON_MULTIPLE: &'static str = "Select files";
 
-    /// An empty multiple-file drop zone.
+    /// An empty single-file drop zone (Gravity `multiple` defaults to `false`).
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -136,7 +136,7 @@ impl FileDropZone {
             error_message: None,
             invalid: false,
             accept: Vec::new(),
-            multiple: true,
+            multiple: false,
             disabled: false,
             on_files: None,
         }
@@ -191,13 +191,18 @@ impl FileDropZone {
             .into_iter()
             .map(|extension| {
                 let extension = extension.into();
-                SharedString::from(extension.as_ref().trim_start_matches('.').to_ascii_lowercase())
+                SharedString::from(
+                    extension
+                        .as_ref()
+                        .trim_start_matches('.')
+                        .to_ascii_lowercase(),
+                )
             })
             .collect();
         self
     }
 
-    /// Whether several files can be selected/dropped (Gravity `multiple`, default `true`).
+    /// Whether several files can be selected/dropped (Gravity `multiple`, default `false`).
     pub fn multiple(mut self, multiple: bool) -> Self {
         self.multiple = multiple;
         self
@@ -308,7 +313,11 @@ impl RenderOnce for FileDropZone {
             .unwrap_or_else(|| self.resolved_title());
         let button_text = self.resolved_button_text();
         let description = self.description.clone();
-        let icon = if has_error { self.error_icon } else { self.icon };
+        let icon = if has_error {
+            self.error_icon
+        } else {
+            self.icon
+        };
 
         let border_color = if has_error {
             theme.color.line_danger
@@ -479,13 +488,23 @@ mod tests {
 
     #[test]
     fn defaults_match_gravity_i18n() {
+        // Gravity's `multiple` prop defaults to `false` (README), so the default texts are the
+        // singular i18n strings.
         let zone = FileDropZone::new("zone");
-        assert_eq!(zone.resolved_title().as_ref(), FileDropZone::TITLE_MULTIPLE);
+        assert!(!zone.multiple);
+        assert_eq!(zone.resolved_title().as_ref(), FileDropZone::TITLE_SINGLE);
         assert_eq!(
             zone.resolved_button_text().as_ref(),
+            FileDropZone::BUTTON_SINGLE
+        );
+        let multiple = FileDropZone::new("zone").multiple(true);
+        assert_eq!(
+            multiple.resolved_title().as_ref(),
+            FileDropZone::TITLE_MULTIPLE
+        );
+        assert_eq!(
+            multiple.resolved_button_text().as_ref(),
             FileDropZone::BUTTON_MULTIPLE
         );
-        let single = FileDropZone::new("zone").multiple(false);
-        assert_eq!(single.resolved_title().as_ref(), FileDropZone::TITLE_SINGLE);
     }
 }

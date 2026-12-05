@@ -78,14 +78,11 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .items_center()
                 .gap(px(16.0))
                 .child(
-                    v_flex()
-                        .w(px(240.0))
-                        .text_metrics(metrics, &theme)
-                        .child(
-                            Skeleton::new(format!("skeleton-text-{}", variant.name()))
-                                .variant(SkeletonVariant::Text)
-                                .text_variant(variant),
-                        ),
+                    v_flex().w(px(240.0)).text_metrics(metrics, &theme).child(
+                        Skeleton::new(format!("skeleton-text-{}", variant.name()))
+                            .variant(SkeletonVariant::Text)
+                            .text_variant(variant),
+                    ),
                 )
                 .child(Text::new(variant.name()).variant(variant)),
         );

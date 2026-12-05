@@ -76,10 +76,11 @@ pub const POPUP_ARROW_OFFSET: Pixels = px(8.0);
 pub const POPUP_OVERFLOW_PADDING: Pixels = px(4.0);
 /// The Gravity popup border radius (`--g-popup-border-radius: 4px`).
 pub const POPUP_BORDER_RADIUS: Pixels = px(4.0);
-/// Width of the rendered arrow (Gravity's arrow is 18×18, drawn here as a 16×8 triangle).
-pub const POPUP_ARROW_WIDTH: f32 = 16.0;
-/// Height of the rendered arrow.
-pub const POPUP_ARROW_HEIGHT: f32 = 8.0;
+/// Width of the rendered arrow (Gravity's arrow is an 18×9 rounded arch made of two 9×9
+/// quarter-circle wrappers, see `Popup.scss` `$arrow-size: 18px` / `$arrow-offset: 9px`).
+pub const POPUP_ARROW_WIDTH: f32 = 18.0;
+/// Height of the rendered arrow (the visible protrusion of the Gravity arch).
+pub const POPUP_ARROW_HEIGHT: f32 = 9.0;
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 type ContentBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
@@ -477,16 +478,14 @@ impl Element for Popup {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let shared = window.with_optional_element_state::<Rc<RefCell<PopupRuntime>>, _>(
-            id,
-            |state, _| {
+        let shared =
+            window.with_optional_element_state::<Rc<RefCell<PopupRuntime>>, _>(id, |state, _| {
                 let shared = match state {
                     Some(Some(shared)) => shared,
                     _ => Rc::new(RefCell::new(PopupRuntime::default())),
                 };
                 (shared.clone(), Some(shared))
-            },
-        );
+            });
 
         if shared.borrow().focus_handle.is_none() {
             shared.borrow_mut().focus_handle = Some(cx.focus_handle());
@@ -498,7 +497,9 @@ impl Element for Popup {
             self.trigger.take()
         };
         let mut trigger = trigger;
-        let trigger_layout_id = trigger.as_mut().map(|trigger| trigger.request_layout(window, cx));
+        let trigger_layout_id = trigger
+            .as_mut()
+            .map(|trigger| trigger.request_layout(window, cx));
 
         let popup = if self.open {
             let panel = self.build_panel(window, cx, &shared);
@@ -666,7 +667,12 @@ fn resolve_position(
     viewport: Bounds<Pixels>,
     has_arrow: bool,
 ) -> (Point<Pixels>, PopupSide) {
-    let main = DEFAULT_POPUP_OFFSET + if has_arrow { POPUP_ARROW_OFFSET } else { px(0.0) };
+    let main = DEFAULT_POPUP_OFFSET
+        + if has_arrow {
+            POPUP_ARROW_OFFSET
+        } else {
+            px(0.0)
+        };
     let padding = POPUP_OVERFLOW_PADDING;
     let min_left = viewport.left() + padding;
     let min_top = viewport.top() + padding;
@@ -677,15 +683,12 @@ fn resolve_position(
     let height = popup_size.height;
     let align = placement.align();
 
-    let cross_start = |align: PopupAlign, anchor_start: Pixels, anchor_end: Pixels, size: Pixels| {
-        match align {
+    let cross_start =
+        |align: PopupAlign, anchor_start: Pixels, anchor_end: Pixels, size: Pixels| match align {
             PopupAlign::Start => anchor_start,
-            PopupAlign::Center => {
-                anchor_start + (anchor_end - anchor_start) * 0.5 - size * 0.5
-            }
+            PopupAlign::Center => anchor_start + (anchor_end - anchor_start) * 0.5 - size * 0.5,
             PopupAlign::End => anchor_end - size,
-        }
-    };
+        };
 
     let mut side = placement.side();
     match side {
@@ -704,15 +707,13 @@ fn resolve_position(
             }
         }
         PopupSide::Right => {
-            if anchor.right() + main + width > max_right
-                && anchor.left() - main - width >= min_left
+            if anchor.right() + main + width > max_right && anchor.left() - main - width >= min_left
             {
                 side = PopupSide::Left;
             }
         }
         PopupSide::Left => {
-            if anchor.left() - main - width < min_left
-                && anchor.right() + main + width <= max_right
+            if anchor.left() - main - width < min_left && anchor.right() + main + width <= max_right
             {
                 side = PopupSide::Right;
             }
@@ -750,10 +751,7 @@ fn resolve_position(
             origin.x = clamp(origin.x, min_left, max_right - width);
         }
     }
-    (
-        point(origin.x + offset.x, origin.y + offset.y),
-        side,
-    )
+    (point(origin.x + offset.x, origin.y + offset.y), side)
 }
 
 fn clamp(value: Pixels, min: Pixels, max: Pixels) -> Pixels {
@@ -764,7 +762,13 @@ fn clamp(value: Pixels, min: Pixels, max: Pixels) -> Pixels {
     }
 }
 
-/// Paints the Gravity-style arrow: a small triangle with a 1px border in the popup background.
+/// Paints the Gravity popup arrow: an 18×9 rounded arch with a 1px border in the popup
+/// border colour and the popup background as its fill, pointing at the anchor.
+///
+/// Gravity implements the arrow as two 9×9 `overflow: hidden` wrappers, each clipping a large
+/// bordered circle, which yields a soft dome rather than a triangle (see `Popup.scss`
+/// `$arrow-size`, `$arrow-offset`, `$arrow-border`). The port draws the same silhouette with two
+/// quadratic curves and an outer + inner fill to get the crisp 1px border.
 fn paint_arrow(
     bounds: Bounds<Pixels>,
     shared: &Rc<RefCell<PopupRuntime>>,
@@ -779,52 +783,52 @@ fn paint_arrow(
         return;
     };
 
-    let points = arrow_points(bounds, anchor, direction);
-    let centroid_x =
-        (f32::from(points[0].x) + f32::from(points[1].x) + f32::from(points[2].x)) / 3.0;
-    let centroid_y =
-        (f32::from(points[0].y) + f32::from(points[1].y) + f32::from(points[2].y)) / 3.0;
-    let expand = |point: Point<Pixels>| -> Point<Pixels> {
-        let dx = f32::from(point.x) - centroid_x;
-        let dy = f32::from(point.y) - centroid_y;
-        let length = (dx * dx + dy * dy).sqrt();
-        if length <= 0.0 {
-            point
-        } else {
-            gpui::point(
-                px(centroid_x + dx / length),
-                px(centroid_y + dy / length),
-            )
-        }
-    };
-
     let theme = cx.theme();
     let border: Hsla = theme.color.line_generic_solid.into();
     let fill: Hsla = theme.color.base_float.into();
 
-    paint_triangle(window, points.map(expand), border);
-    paint_triangle(window, points, fill);
+    // The outer silhouette is 1px larger in every direction, which leaves a 1px border once the
+    // inner silhouette is painted over it in the background colour.
+    paint_arch(
+        window,
+        arch_geometry(bounds, anchor, direction, 1.0),
+        border,
+    );
+    paint_arch(window, arch_geometry(bounds, anchor, direction, 0.0), fill);
 }
 
-fn paint_triangle(window: &mut Window, points: [Point<Pixels>; 3], color: Hsla) {
+/// The two quadratic curves of the arrow arch, in window coordinates.
+struct ArchGeometry {
+    base_start: Point<Pixels>,
+    tip: Point<Pixels>,
+    base_end: Point<Pixels>,
+    control_start: Point<Pixels>,
+    control_end: Point<Pixels>,
+}
+
+fn paint_arch(window: &mut Window, geometry: ArchGeometry, color: Hsla) {
     let mut builder = PathBuilder::fill();
-    builder.move_to(points[0]);
-    builder.line_to(points[1]);
-    builder.line_to(points[2]);
+    builder.move_to(geometry.base_start);
+    builder.curve_to(geometry.tip, geometry.control_start);
+    builder.curve_to(geometry.base_end, geometry.control_end);
     builder.close();
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
     }
 }
 
-/// The three points of the arrow triangle in window coordinates.
-fn arrow_points(
+/// Computes the arrow arch: the base lies on the popup edge that faces the anchor, the tip points
+/// at the anchor. `grow` expands the arch outwards (0 = the visible inner silhouette, 1 = the
+/// border silhouette).
+fn arch_geometry(
     content: Bounds<Pixels>,
     anchor: Bounds<Pixels>,
     direction: ArrowDirection,
-) -> [Point<Pixels>; 3] {
-    let half = px(POPUP_ARROW_WIDTH * 0.5);
-    let height = px(POPUP_ARROW_HEIGHT);
+    grow: f32,
+) -> ArchGeometry {
+    let half = px(POPUP_ARROW_WIDTH * 0.5 + grow);
+    let depth = px(POPUP_ARROW_HEIGHT + grow);
+    // Keep the arrow inside the straight part of the panel edge (away from the 4px corners).
     let margin = px(POPUP_ARROW_WIDTH * 0.5 + 4.0);
     let center_x = clamp(
         anchor.left() + anchor.size.width * 0.5,
@@ -837,33 +841,41 @@ fn arrow_points(
         content.bottom() - margin,
     );
     match direction {
-        ArrowDirection::Up => [
-            point(center_x, content.top() - height),
-            point(center_x - half, content.top()),
-            point(center_x + half, content.top()),
-        ],
-        ArrowDirection::Down => [
-            point(center_x, content.bottom() + height),
-            point(center_x - half, content.bottom()),
-            point(center_x + half, content.bottom()),
-        ],
-        ArrowDirection::Left => [
-            point(content.left() - height, center_y),
-            point(content.left(), center_y - half),
-            point(content.left(), center_y + half),
-        ],
-        ArrowDirection::Right => [
-            point(content.right() + height, center_y),
-            point(content.right(), center_y - half),
-            point(content.right(), center_y + half),
-        ],
+        ArrowDirection::Up => ArchGeometry {
+            base_start: point(center_x - half, content.top()),
+            tip: point(center_x, content.top() - depth),
+            base_end: point(center_x + half, content.top()),
+            control_start: point(center_x - half, content.top() - depth),
+            control_end: point(center_x + half, content.top() - depth),
+        },
+        ArrowDirection::Down => ArchGeometry {
+            base_start: point(center_x - half, content.bottom()),
+            tip: point(center_x, content.bottom() + depth),
+            base_end: point(center_x + half, content.bottom()),
+            control_start: point(center_x - half, content.bottom() + depth),
+            control_end: point(center_x + half, content.bottom() + depth),
+        },
+        ArrowDirection::Left => ArchGeometry {
+            base_start: point(content.left(), center_y - half),
+            tip: point(content.left() - depth, center_y),
+            base_end: point(content.left(), center_y + half),
+            control_start: point(content.left() - depth, center_y - half),
+            control_end: point(content.left() - depth, center_y + half),
+        },
+        ArrowDirection::Right => ArchGeometry {
+            base_start: point(content.right(), center_y - half),
+            tip: point(content.right() + depth, center_y),
+            base_end: point(content.right(), center_y + half),
+            control_start: point(content.right() + depth, center_y - half),
+            control_end: point(content.right() + depth, center_y + half),
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{size, Bounds};
+    use gpui::{Bounds, size};
 
     fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds {
@@ -953,10 +965,26 @@ mod tests {
 
     #[test]
     fn arrow_points_towards_the_anchor() {
-        let content = bounds(100.0, 132.0, 200.0, 100.0);
-        let anchor = bounds(150.0, 100.0, 80.0, 28.0);
-        let points = arrow_points(content, anchor, ArrowDirection::Up);
-        assert_eq!(points[0].y, px(132.0 - POPUP_ARROW_HEIGHT));
-        assert_eq!(points[1].y, px(132.0));
+        let content = bounds(100.0, 100.0, 200.0, 100.0);
+        let anchor = bounds(150.0, 40.0, 100.0, 28.0);
+        // The popup sits below the anchor; the arrow base lies on the popup top edge and the tip
+        // protrudes above it by `POPUP_ARROW_HEIGHT`.
+        let arrow = arch_geometry(content, anchor, ArrowDirection::Up, 0.0);
+        assert_eq!(arrow.base_start.y, px(100.0));
+        assert_eq!(arrow.base_end.y, px(100.0));
+        assert_eq!(arrow.tip.y, px(100.0 - POPUP_ARROW_HEIGHT));
+        assert_eq!(arrow.control_start.y, px(100.0 - POPUP_ARROW_HEIGHT));
+        assert_eq!(arrow.control_end.y, px(100.0 - POPUP_ARROW_HEIGHT));
+    }
+
+    #[test]
+    fn arrow_arch_is_expanded_for_the_border() {
+        let content = bounds(100.0, 100.0, 200.0, 100.0);
+        let anchor = bounds(150.0, 40.0, 100.0, 28.0);
+        let inner = arch_geometry(content, anchor, ArrowDirection::Up, 0.0);
+        let outer = arch_geometry(content, anchor, ArrowDirection::Up, 1.0);
+        assert_eq!(outer.tip.y, inner.tip.y - px(1.0));
+        assert_eq!(outer.base_start.x, inner.base_start.x - px(1.0));
+        assert_eq!(outer.base_end.x, inner.base_end.x + px(1.0));
     }
 }

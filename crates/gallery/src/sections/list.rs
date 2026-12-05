@@ -7,9 +7,7 @@
 use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::{
-    List, ListItemView, ListSelectionStyle, ListSize, h_flex, v_flex,
-};
+use gravity_uikit::{List, ListItemView, ListSelectionStyle, ListSize, h_flex, v_flex};
 
 struct ListDemo {
     selected: Option<SharedString>,
@@ -47,13 +45,11 @@ impl Render for ListDemo {
         let mut sizes = h_flex().items_start().gap(px(32.0));
         for size in ListSize::ALL {
             let prefix = size.name();
-            let list = List::new(format!("list-size-{prefix}"))
-                .size(size)
-                .items([
-                    row(format!("{prefix}-1"), "TypeScript"),
-                    row(format!("{prefix}-2"), "JavaScript"),
-                    row(format!("{prefix}-3"), "Rust"),
-                ]);
+            let list = List::new(format!("list-size-{prefix}")).size(size).items([
+                row(format!("{prefix}-1"), "TypeScript"),
+                row(format!("{prefix}-2"), "JavaScript"),
+                row(format!("{prefix}-3"), "Rust"),
+            ]);
             sizes = sizes.child(
                 v_flex()
                     .w(px(180.0))
@@ -120,11 +116,7 @@ impl Render for ListDemo {
             .selectable(true)
             .selection_style(ListSelectionStyle::Check)
             .selected(self.checked.clone())
-            .items([
-                row("c1", "Apple"),
-                row("c2", "Banana"),
-                row("c3", "Cherry"),
-            ])
+            .items([row("c1", "Apple"), row("c2", "Banana"), row("c3", "Cherry")])
             .on_select(move |id, _window, cx| {
                 let _ = check_entity.update(cx, |this: &mut ListDemo, cx| {
                     this.checked = Some(id);
@@ -132,20 +124,20 @@ impl Render for ListDemo {
                 });
             });
 
-        let separators = List::new("list-separators")
-            .separators(true)
-            .items([
-                row("sep1", "List item one"),
-                row("sep2", "List item two"),
-                row("sep3", "List item three"),
-            ]);
+        let separators = List::new("list-separators").separators(true).items([
+            row("sep1", "List item one"),
+            row("sep2", "List item two"),
+            row("sep3", "List item three"),
+        ]);
 
         let states = List::new("list-states").items([
             row("state-normal", "Normal row"),
             ListItemView::new("state-hovered")
                 .title("Hovered row")
                 .hovered(true),
-            ListItemView::new("state-active").title("Active row").active(true),
+            ListItemView::new("state-active")
+                .title("Active row")
+                .active(true),
             ListItemView::new("state-selected")
                 .title("Selected row")
                 .selected(true),
@@ -202,7 +194,10 @@ impl Render for ListDemo {
                         v_flex()
                             .w(px(300.0))
                             .gap(px(8.0))
-                            .child(Self::caption("Item slots (icon / title / description / end content)", &theme))
+                            .child(Self::caption(
+                                "Item slots (icon / title / description / end content)",
+                                &theme,
+                            ))
                             .child(slots),
                     )
                     .child(
@@ -235,7 +230,10 @@ impl Render for ListDemo {
                         v_flex()
                             .w(px(240.0))
                             .gap(px(8.0))
-                            .child(Self::caption("Selection style: check (interactive)", &theme))
+                            .child(Self::caption(
+                                "Selection style: check (interactive)",
+                                &theme,
+                            ))
                             .child(checked_interactive),
                     ),
             )
@@ -263,7 +261,7 @@ impl Render for ListDemo {
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-list", cx, |_, _cx| ListDemo {
-            selected: Some("rust".into()),
-            checked: Some("c2".into()),
-        })
+        selected: Some("rust".into()),
+        checked: Some("c2".into()),
+    })
 }

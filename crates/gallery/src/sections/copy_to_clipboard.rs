@@ -57,28 +57,31 @@ impl Render for CopyToClipboardDemo {
             CopyToClipboardStatus::Error => theme.color.text_danger,
         };
 
-        let status_row = h_flex().items_center().gap(px(8.0)).child(
-            div()
-                .text_variant(TextVariant::Body1, &theme)
-                .text_color(theme.color.text_secondary)
-                .child("Status:"),
-        )
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(theme.radius.s)
-                .bg(theme.color.base_generic)
-                .text_variant(TextVariant::CodeInline1, &theme)
-                .text_color(status_color)
-                .child(status.name()),
-        )
-        .child(
-            div()
-                .text_variant(TextVariant::Body1, &theme)
-                .text_color(theme.color.text_hint)
-                .child(format!("copies: {}", self.copies)),
-        );
+        let status_row = h_flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_variant(TextVariant::Body1, &theme)
+                    .text_color(theme.color.text_secondary)
+                    .child("Status:"),
+            )
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(theme.radius.s)
+                    .bg(theme.color.base_generic)
+                    .text_variant(TextVariant::CodeInline1, &theme)
+                    .text_color(status_color)
+                    .child(status.name()),
+            )
+            .child(
+                div()
+                    .text_variant(TextVariant::Body1, &theme)
+                    .text_color(theme.color.text_hint)
+                    .child(format!("copies: {}", self.copies)),
+            );
 
         let snippet = div()
             .id("copy-to-clipboard-snippet")
@@ -91,7 +94,9 @@ impl Render for CopyToClipboardDemo {
             .text_color(theme.color.text_primary)
             .child(SNIPPET);
 
-        let buttons = h_flex().items_center().gap(px(8.0))
+        let buttons = h_flex()
+            .items_center()
+            .gap(px(8.0))
             .child(
                 Button::new("copy-success")
                     .label("Copy snippet")
@@ -179,8 +184,10 @@ impl Render for CopyToClipboardDemo {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_keyed_state("section-copy-to-clipboard", cx, |_, _cx| CopyToClipboardDemo {
+    window.use_keyed_state("section-copy-to-clipboard", cx, |_, _cx| {
+        CopyToClipboardDemo {
             state: CopyToClipboardState::new(),
             copies: 0,
-        })
+        }
+    })
 }
