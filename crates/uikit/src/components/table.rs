@@ -1,1 +1,577 @@
-//! TODO: port this component from @gravity-ui/uikit.
+//! Gravity-style [`Table`] — a **library extension**, not part of `@gravity-ui/uikit`.
+//!
+//! `@gravity-ui/uikit` v8.3.0 has no `Table` component (data tables live in the separate
+//! `@gravity-ui/table` package). This module therefore does not port a web component; it is our
+//! own desktop table rendered in the Gravity visual language, reusing the tokens and metrics of
+//! the components that *are* in the port:
+//!
+//! * **Row separators** use `line-generic`, exactly like the legacy table that used to ship in
+//!   `@gravity-ui/uikit` (`src/components/legacy/Table/Table.scss`: `border-block-end: 1px solid
+//!   line-generic`, `text-accent` header cells, `body-1` cells).
+//! * **Hover** uses `base-simple-hover-solid`, **selection** uses `base-selection` /
+//!   `base-selection-hover` and **disabled** rows use `text-hint` — the same state tokens as
+//!   [`crate::List`] and [`crate::Label`].
+//! * **Striped rows** use `base-generic-ultralight`.
+//! * Cell padding (`11px 12px`, sizes from the `$height-*` scale) and the header/body typography
+//!   follow the legacy table's `11px`/`10px` cell padding, rounded to symmetric values.
+//!
+//! Features: header row, striped rows, hover, single-select rows (controlled), disabled rows,
+//! cell alignment (`start`/`center`/`end`) and optional column widths.
+//!
+//! Deviations/limitations (documented because they are extensions, not ports):
+//!
+//! * Column sorting, resizing, sticky columns, row drag & drop, pagination and virtual scroll are
+//!   out of scope (the web's real `@gravity-ui/table` provides them).
+//! * Selection is single-row; there is no checkbox multi-select column yet (the `Checkbox` port
+//!   arrives in another task).
+//! * Cells are either text or a custom GPUI element; there is no cell renderer registry.
+
+use std::fmt;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, Div, ElementId, Hsla, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, Styled, TextAlign, Window, div, prelude::*, px,
+};
+
+use crate::styling::{h_flex, keyed_focus_handle, v_flex};
+use crate::theme::{ActiveTheme, Theme, spacing};
+
+/// The horizontal alignment of a [`TableColumn`] and its cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TableCellAlign {
+    /// Start of the cell (the default).
+    #[default]
+    Start,
+    /// Centred.
+    Center,
+    /// End of the cell.
+    End,
+}
+
+impl TableCellAlign {
+    /// The Gravity CSS name, e.g. `"center"`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Center => "center",
+            Self::End => "end",
+        }
+    }
+}
+
+/// The size of a table (component extension; metrics follow the legacy table paddings).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TableSize {
+    /// 30px rows, 6px block padding (`s`).
+    S,
+    /// 40px rows, 11px block padding (`m`). The default.
+    #[default]
+    M,
+    /// 50px rows, 16px block padding (`l`).
+    L,
+}
+
+impl TableSize {
+    pub const ALL: [Self; 3] = [Self::S, Self::M, Self::L];
+
+    /// The Gravity CSS-style name, e.g. `"m"`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::S => "s",
+            Self::M => "m",
+            Self::L => "l",
+        }
+    }
+
+    /// The vertical cell padding.
+    pub const fn padding_block(self) -> Pixels {
+        match self {
+            Self::S => px(6.0),
+            Self::M => px(11.0),
+            Self::L => px(16.0),
+        }
+    }
+}
+
+/// One cell of a [`TableRow`]: either plain text or a custom GPUI element.
+pub enum TableCell {
+    /// A text cell, styled with the table's body typography and state colour.
+    Text(SharedString),
+    /// A custom cell element, rendered as-is (except for column alignment).
+    Element(AnyElement),
+}
+
+impl TableCell {
+    /// A text cell.
+    pub fn text(content: impl Into<SharedString>) -> Self {
+        Self::Text(content.into())
+    }
+
+    /// A custom element cell.
+    pub fn element(element: impl IntoElement) -> Self {
+        Self::Element(element.into_any_element())
+    }
+}
+
+impl From<&str> for TableCell {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_string().into())
+    }
+}
+
+impl From<String> for TableCell {
+    fn from(value: String) -> Self {
+        Self::Text(value.into())
+    }
+}
+
+impl From<SharedString> for TableCell {
+    fn from(value: SharedString) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl fmt::Debug for TableCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
+            Self::Element(_) => f.debug_tuple("Element").finish_non_exhaustive(),
+        }
+    }
+}
+
+/// One column of a [`Table`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableColumn {
+    title: SharedString,
+    width: Option<Pixels>,
+    align: TableCellAlign,
+}
+
+impl TableColumn {
+    /// A column with a header title.
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            width: None,
+            align: TableCellAlign::Start,
+        }
+    }
+
+    /// A fixed column width; flexible (`flex_1`) when unset.
+    pub fn width(mut self, width: impl Into<Pixels>) -> Self {
+        self.width = Some(width.into());
+        self
+    }
+
+    /// The alignment of the header and its cells.
+    pub fn align(mut self, align: TableCellAlign) -> Self {
+        self.align = align;
+        self
+    }
+}
+
+/// One data row of a [`Table`].
+#[derive(Debug)]
+pub struct TableRow {
+    id: SharedString,
+    cells: Vec<TableCell>,
+    selected: bool,
+    disabled: bool,
+}
+
+impl TableRow {
+    /// An empty row with `id` (row identity for selection and focus).
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            cells: Vec::new(),
+            selected: false,
+            disabled: false,
+        }
+    }
+
+    /// The row cells, in column order.
+    pub fn cells(mut self, cells: impl IntoIterator<Item = impl Into<TableCell>>) -> Self {
+        self.cells = cells.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// A statically selected row (combine with the controlled [`Table::selected`]).
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// A disabled row: hint text, no pointer interaction.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// The row id.
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+}
+
+/// A controlled desktop table in the Gravity visual language (library extension).
+///
+/// ```no_run
+/// # use gpui::prelude::*;
+/// # use gravity_uikit::{Table, TableCellAlign, TableColumn, TableRow};
+/// # fn build() -> impl gpui::IntoElement {
+/// Table::new("services")
+///     .column(TableColumn::new("Name"))
+///     .column(TableColumn::new("CPU").align(TableCellAlign::End))
+///     .row(TableRow::new("api").cells(["api", "12%"]))
+///     .striped(true)
+///     .on_row_click(|_id, _window, _cx| {})
+/// # }
+/// ```
+#[derive(IntoElement)]
+pub struct Table {
+    id: SharedString,
+    columns: Vec<TableColumn>,
+    rows: Vec<TableRow>,
+    size: TableSize,
+    striped: bool,
+    hoverable: bool,
+    selectable: bool,
+    selected: Option<SharedString>,
+    empty_label: SharedString,
+    on_select: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>>,
+    on_row_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>>,
+}
+
+impl Table {
+    /// An empty table.
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            size: TableSize::M,
+            striped: false,
+            hoverable: true,
+            selectable: false,
+            selected: None,
+            empty_label: "No data".into(),
+            on_select: None,
+            on_row_click: None,
+        }
+    }
+
+    /// Replaces the columns.
+    pub fn columns(mut self, columns: impl IntoIterator<Item = TableColumn>) -> Self {
+        self.columns = columns.into_iter().collect();
+        self
+    }
+
+    /// Appends one column.
+    pub fn column(mut self, column: TableColumn) -> Self {
+        self.columns.push(column);
+        self
+    }
+
+    /// Replaces the rows.
+    pub fn rows(mut self, rows: impl IntoIterator<Item = TableRow>) -> Self {
+        self.rows = rows.into_iter().collect();
+        self
+    }
+
+    /// Appends one row.
+    pub fn row(mut self, row: TableRow) -> Self {
+        self.rows.push(row);
+        self
+    }
+
+    /// The table size (component extension, default `m`).
+    pub fn size(mut self, size: TableSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Stripes even rows with `base-generic-ultralight`.
+    pub fn striped(mut self, striped: bool) -> Self {
+        self.striped = striped;
+        self
+    }
+
+    /// Row hover highlight (default `true`).
+    pub fn hoverable(mut self, hoverable: bool) -> Self {
+        self.hoverable = hoverable;
+        self
+    }
+
+    /// Enables single-row selection.
+    pub fn selectable(mut self, selectable: bool) -> Self {
+        self.selectable = selectable;
+        self
+    }
+
+    /// The selected row id (controlled).
+    pub fn selected(mut self, selected: Option<SharedString>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// The label shown when the table has no rows.
+    pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.empty_label = label.into();
+        self
+    }
+
+    /// Called with the row id when a selectable row is activated.
+    pub fn on_select(
+        mut self,
+        handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called with the row id whenever a row is clicked (regardless of selection).
+    pub fn on_row_click(
+        mut self,
+        handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_row_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl fmt::Debug for Table {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Table")
+            .field("id", &self.id)
+            .field("columns", &self.columns)
+            .field("rows", &self.rows)
+            .field("size", &self.size)
+            .field("striped", &self.striped)
+            .field("selectable", &self.selectable)
+            .field("selected", &self.selected)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Builds one cell container with the table's paddings and alignment.
+fn cell_container(theme: &Theme, size: TableSize, align: TableCellAlign) -> Div {
+    let container = h_flex()
+        .items_center()
+        .px(spacing::X3)
+        .pt(size.padding_block())
+        .pb(size.padding_block())
+        .text_size(theme.typography.body_1.font_size)
+        .line_height(theme.typography.body_1.line_height);
+    match align {
+        TableCellAlign::Start => container.justify_start(),
+        TableCellAlign::Center => container.justify_center(),
+        TableCellAlign::End => container.justify_end(),
+    }
+}
+
+impl RenderOnce for Table {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let Self {
+            id,
+            columns,
+            rows,
+            size,
+            striped,
+            hoverable,
+            selectable,
+            selected,
+            empty_label,
+            on_select,
+            on_row_click,
+        } = self;
+
+        let mut table = v_flex().id(ElementId::Name(id.clone())).w_full();
+
+        // Header row: `text-accent` cells (Gravity's legacy table head).
+        if !columns.is_empty() {
+            let mut header = h_flex()
+                .w_full()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.color.line_generic);
+            for column in &columns {
+                let cell = cell_container(&theme, size, column.align).child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.color.text_primary)
+                        .text_align(match column.align {
+                            TableCellAlign::Start => TextAlign::Left,
+                            TableCellAlign::Center => TextAlign::Center,
+                            TableCellAlign::End => TextAlign::Right,
+                        })
+                        .child(column.title.clone()),
+                );
+                let cell = match column.width {
+                    Some(width) => cell.w(width).flex_shrink_0(),
+                    None => cell.flex_1().min_w(px(0.0)),
+                };
+                header = header.child(cell);
+            }
+            table = table.child(header);
+        }
+
+        if rows.is_empty() {
+            return table.child(
+                div()
+                    .w_full()
+                    .py(spacing::X6)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.color.text_secondary)
+                    .child(empty_label),
+            );
+        }
+
+        let row_count = rows.len();
+        for (index, row) in rows.into_iter().enumerate() {
+            let row_selected = row.selected || selected.as_ref() == Some(&row.id);
+            let disabled = row.disabled;
+            let striped_background: Hsla = if striped && index % 2 == 1 {
+                theme.color.base_generic_ultralight.into()
+            } else {
+                Hsla::transparent_black()
+            };
+            let background = if disabled {
+                striped_background
+            } else if row_selected {
+                theme.color.base_selection.into()
+            } else {
+                striped_background
+            };
+            let hover_background = if row_selected {
+                theme.color.base_selection_hover
+            } else {
+                theme.color.base_simple_hover_solid
+            };
+            let text_color: Hsla = if disabled {
+                theme.color.text_hint.into()
+            } else {
+                theme.color.text_primary.into()
+            };
+            let clickable = !disabled && (selectable || on_select.is_some() || on_row_click.is_some());
+
+            let element_id = ElementId::Name(format!("{id}-row-{}", row.id).into());
+            let focus_handle = if clickable {
+                Some(keyed_focus_handle(element_id.clone(), window, cx).0)
+            } else {
+                None
+            };
+            let focus_ring = theme.shadows.focus_ring.clone();
+            let row_id = row.id.clone();
+            let select_handler = on_select.clone();
+            let click_handler = on_row_click.clone();
+
+            let mut row_element = h_flex()
+                .id(element_id)
+                .w_full()
+                .items_center()
+                .bg(background)
+                .text_color(text_color)
+                .font_family(theme.font_sans)
+                .when(index + 1 < row_count, |row_element| {
+                    row_element
+                        .border_b_1()
+                        .border_color(theme.color.line_generic)
+                });
+
+            if let Some(focus_handle) = focus_handle.as_ref() {
+                row_element = row_element
+                    .track_focus(focus_handle)
+                    .focus(move |row_element| row_element.shadow(focus_ring.clone()));
+            }
+
+            if disabled {
+                row_element = row_element.cursor_default();
+            } else if clickable {
+                row_element = row_element
+                    .cursor_pointer()
+                    .hover(move |row_element| row_element.bg(hover_background))
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        if let Some(handler) = &click_handler {
+                            handler(row_id.clone(), window, cx);
+                        }
+                        if selectable {
+                            if let Some(handler) = &select_handler {
+                                handler(row_id.clone(), window, cx);
+                            }
+                        }
+                    });
+            } else if hoverable {
+                row_element = row_element.hover(move |row_element| row_element.bg(hover_background));
+            }
+
+            let mut cells = row.cells.into_iter();
+            for column in &columns {
+                let content = cells.next();
+                let mut cell = cell_container(&theme, size, column.align);
+                cell = match column.width {
+                    Some(width) => cell.w(width).flex_shrink_0(),
+                    None => cell.flex_1().min_w(px(0.0)),
+                };
+                if let Some(content) = content {
+                    match content {
+                        TableCell::Text(text) => {
+                            cell = cell.child(
+                                div()
+                                    .text_align(match column.align {
+                                        TableCellAlign::Start => TextAlign::Left,
+                                        TableCellAlign::Center => TextAlign::Center,
+                                        TableCellAlign::End => TextAlign::Right,
+                                    })
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(text),
+                            );
+                        }
+                        TableCell::Element(element) => {
+                            cell = cell.child(element);
+                        }
+                    }
+                }
+                row_element = row_element.child(cell);
+            }
+
+            table = table.child(row_element);
+        }
+
+        table
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alignment_names_match_legacy_table_classes() {
+        assert_eq!(TableCellAlign::Start.name(), "start");
+        assert_eq!(TableCellAlign::Center.name(), "center");
+        assert_eq!(TableCellAlign::End.name(), "end");
+    }
+
+    #[test]
+    fn size_paddings_follow_legacy_cell_padding() {
+        assert_eq!(TableSize::S.padding_block(), px(6.0));
+        assert_eq!(TableSize::M.padding_block(), px(11.0));
+        assert_eq!(TableSize::L.padding_block(), px(16.0));
+    }
+
+    #[test]
+    fn cells_convert_from_text_types() {
+        let cell: TableCell = "text".into();
+        assert!(matches!(cell, TableCell::Text(_)));
+        let cell: TableCell = SharedString::from("text").into();
+        assert!(matches!(cell, TableCell::Text(_)));
+    }
+}

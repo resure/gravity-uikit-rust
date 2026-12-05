@@ -1,10 +1,183 @@
-//! Gallery section: table.
+//! Gallery section: Table (library extension).
 //!
-//! TODO: port the `table` showcase from Gravity UI Storybook.
+//! `@gravity-ui/uikit` has no Table component, so this section showcases our own Gravity-styled
+//! table: header row, striped/hover/selectable rows, cell alignment, sizes, custom cell elements,
+//! disabled rows and the empty state. See `components/table.rs` for the documented extension notes.
 
-use gpui::{App, IntoElement, Window, div, prelude::*};
+use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
 
-/// Renders the section content (the gallery wraps it with the section header).
-pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
-    div()
+use gravity_uikit::prelude::*;
+use gravity_uikit::{
+    Table, TableCell, TableCellAlign, TableColumn, TableRow, TableSize, h_flex, v_flex,
+};
+
+struct TableDemo {
+    selected: Option<SharedString>,
+}
+
+impl TableDemo {
+    fn caption(text: &'static str, theme: &Theme) -> impl IntoElement {
+        div()
+            .text_variant(TextVariant::Caption2, theme)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme.color.text_hint)
+            .child(text)
+    }
+
+    fn badge(text: &str, theme: &Theme) -> impl IntoElement {
+        div()
+            .px(px(6.0))
+            .rounded(theme.radius.s)
+            .bg(theme.color.base_generic)
+            .text_variant(TextVariant::Body1, theme)
+            .text_color(theme.color.text_secondary)
+            .child(text.to_string())
+    }
+
+    fn columns() -> Vec<TableColumn> {
+        vec![
+            TableColumn::new("Service").width(px(180.0)),
+            TableColumn::new("Environment").width(px(140.0)),
+            TableColumn::new("CPU").align(TableCellAlign::End).width(px(90.0)),
+            TableColumn::new("Memory").align(TableCellAlign::End).width(px(90.0)),
+            TableColumn::new("Uptime").align(TableCellAlign::Center),
+        ]
+    }
+}
+
+impl Render for TableDemo {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+
+        let environments = [
+            ("api", "production", "12%", "256 MB", "42d"),
+            ("worker", "production", "48%", "1.2 GB", "42d"),
+            ("scheduler", "staging", "3%", "128 MB", "6d"),
+            ("web", "production", "22%", "512 MB", "42d"),
+            ("analytics", "development", "81%", "4.0 GB", "2h"),
+        ];
+        let mut rows = Vec::new();
+        for (index, (name, env, cpu, memory, uptime)) in environments.into_iter().enumerate() {
+            let env_element = Self::badge(env, &theme).into_any_element();
+            rows.push(
+                TableRow::new(format!("service-{index}"))
+                    .cells([
+                        TableCell::text(name),
+                        TableCell::element(env_element),
+                        TableCell::text(cpu),
+                        TableCell::text(memory),
+                        TableCell::text(uptime),
+                    ])
+                    .disabled(index == 4),
+            );
+        }
+
+        let select_entity = cx.entity().downgrade();
+        let services = Table::new("table-services")
+            .columns(Self::columns())
+            .rows(rows)
+            .striped(true)
+            .selectable(true)
+            .selected(self.selected.clone())
+            .on_select(move |id, _window, cx| {
+                let _ = select_entity.update(cx, |this: &mut TableDemo, cx| {
+                    this.selected = Some(id);
+                    cx.notify();
+                });
+            });
+
+        let mut size_tables = h_flex().items_start().gap(px(32.0));
+        for size in TableSize::ALL {
+            size_tables = size_tables.child(
+                v_flex()
+                    .gap(px(8.0))
+                    .child(Self::caption(size.name(), &theme))
+                    .child(
+                        Table::new(format!("table-size-{}", size.name()))
+                            .size(size)
+                            .hoverable(false)
+                            .columns([
+                                TableColumn::new("Key"),
+                                TableColumn::new("Value").align(TableCellAlign::End),
+                            ])
+                            .rows([
+                                TableRow::new("k1").cells(["region", "eu-west-1"]),
+                                TableRow::new("k2").cells(["replicas", "3"]),
+                            ]),
+                    ),
+            );
+        }
+
+        let aligned = Table::new("table-aligned")
+            .columns([
+                TableColumn::new("Start").width(px(120.0)),
+                TableColumn::new("Center")
+                    .align(TableCellAlign::Center)
+                    .width(px(120.0)),
+                TableColumn::new("End")
+                    .align(TableCellAlign::End)
+                    .width(px(120.0)),
+            ])
+            .rows([
+                TableRow::new("align-1").cells(["left", "middle", "right"]),
+                TableRow::new("align-2").cells(["start", "center", "end"]),
+            ]);
+
+        let empty = Table::new("table-empty")
+            .columns([TableColumn::new("Name"), TableColumn::new("Status")])
+            .empty_label("No services yet");
+
+        v_flex()
+            .gap(px(24.0))
+            .child(
+                v_flex()
+                    .gap(px(8.0))
+                    .child(Self::caption(
+                        "Selectable + striped + hover (custom element cells, disabled row)",
+                        &theme,
+                    ))
+                    .child(services),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(64.0))
+                    .child(
+                        v_flex()
+                            .gap(px(8.0))
+                            .child(Self::caption("Sizes s / m / l", &theme))
+                            .child(size_tables),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(px(8.0))
+                            .child(Self::caption("Cell alignment", &theme))
+                            .child(aligned),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(px(8.0))
+                            .child(Self::caption("Empty state", &theme))
+                            .child(empty),
+                    ),
+            )
+            .child(
+                div()
+                    .text_variant(TextVariant::Body1, &theme)
+                    .text_color(theme.color.text_secondary)
+                    .child(format!(
+                        "Selected: {} — Table is a documented library extension (no @gravity-ui/uikit Table)",
+                        self.selected
+                            .as_ref()
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "—".into())
+                    )),
+            )
+    }
+}
+
+pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window.use_keyed_state("section-table", cx, |_, _cx| TableDemo {
+            selected: Some("service-1".into()),
+        })
 }

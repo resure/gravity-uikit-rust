@@ -7,18 +7,65 @@
 //! cargo run -p gravity-uikit-gallery -- --list
 //! ```
 //!
-//! The CLI makes the gallery usable as a visual-regression harness: `scripts/capture.sh` starts
-//! the binary with a unique window title, finds the window, and screenshots it.
+//! With no `--section` the gallery shows a sidebar with every section (grouped like the Gravity
+//! Storybook) and renders the selected one. `--section` renders a single section, optionally
+//! `--bare` (no headers), which is what `scripts/capture.sh` uses for visual regression shots.
 
 mod sections;
 
 use gpui::{
-    App, Application, Bounds, Context, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Application, Bounds, Context, ElementId, MouseButton, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::theme;
+use gravity_uikit::{Button, ButtonSize, ButtonView, Theme};
+
+/// Whether this launch should stay out of the user's way: windows open without taking focus and
+/// the app never activates itself.
+///
+/// `GRAVITY_NO_FOCUS=1` (used by every capture/dev script) or `--no-focus` makes the gallery
+/// render and remain scriptable while you keep working in another app. `GRAVITY_NO_FOCUS=0`
+/// forces the normal foreground behaviour.
+fn launches_in_background() -> bool {
+    if std::env::var("GRAVITY_FOCUS").map(|value| value != "0").unwrap_or(false) {
+        return false;
+    }
+    if std::env::var("GRAVITY_NO_FOCUS")
+        .map(|value| value != "0")
+        .unwrap_or(false)
+        || std::env::var_os("GN_NO_FOCUS").is_some_and(|value| value != "0")
+        || std::env::var_os("GRAVITY_BACKGROUND").is_some()
+    {
+        return true;
+    }
+    // Development launches should not yank focus; release builds behave like a normal app.
+    cfg!(debug_assertions)
+}
+
+/// Switch the macOS application activation policy.
+///
+/// A `Regular` app is activated whenever one of its windows is ordered front, even when the
+/// window is created with `focus: false` — scripted launches would steal focus. In background
+/// mode the app runs as an `Accessory`: its windows still render and can be captured, but the
+/// previously frontmost application keeps focus.
+#[cfg(target_os = "macos")]
+fn set_activation_policy(background: bool) {
+    use cocoa::appkit::{NSApplication, NSApplicationActivationPolicy};
+    use cocoa::base::nil;
+    unsafe {
+        let app = NSApplication::sharedApplication(nil);
+        let policy = if background {
+            NSApplicationActivationPolicy::NSApplicationActivationPolicyAccessory
+        } else {
+            NSApplicationActivationPolicy::NSApplicationActivationPolicyRegular
+        };
+        app.setActivationPolicy_(policy);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_activation_policy(_background: bool) {}
 
 #[derive(Clone, Debug, Default)]
 struct Options {
@@ -33,8 +80,8 @@ struct Options {
 impl Options {
     fn parse() -> Self {
         let mut options = Self {
-            width: 1200.0,
-            height: 820.0,
+            width: 1280.0,
+            height: 860.0,
             title: "Gravity UI Gallery".to_string(),
             ..Default::default()
         };
@@ -52,8 +99,8 @@ impl Options {
                 "--size" => {
                     if let Some(value) = args.next() {
                         if let Some((width, height)) = value.split_once('x') {
-                            options.width = width.parse().unwrap_or(1200.0);
-                            options.height = height.parse().unwrap_or(820.0);
+                            options.width = width.parse().unwrap_or(1280.0);
+                            options.height = height.parse().unwrap_or(860.0);
                         }
                     }
                 }
@@ -63,6 +110,14 @@ impl Options {
                     }
                 }
                 "--bare" => options.bare = true,
+                "--no-focus" => {
+                    // SAFETY: single-threaded argument parsing, before any other thread exists.
+                    unsafe { std::env::set_var("GRAVITY_NO_FOCUS", "1") };
+                }
+                "--focus" => {
+                    // SAFETY: single-threaded argument parsing, before any other thread exists.
+                    unsafe { std::env::set_var("GRAVITY_FOCUS", "1") };
+                }
                 "--list" => {
                     for section in sections::all() {
                         println!("{}", section.id);
@@ -78,53 +133,53 @@ impl Options {
 
 struct Gallery {
     options: Options,
+    /// Currently selected section id when browsing (no `--section`).
+    selected: &'static str,
 }
 
 impl Gallery {
     fn new(options: Options) -> Self {
-        Self { options }
+        Self {
+            selected: "overview",
+            options,
+        }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A custom-drawn titlebar (the native one is transparent): draggable, themed, with the
+    /// window title on the left after the traffic lights and the theme switch on the right.
+    fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let mode = theme.mode;
-        let title = match self.options.section.as_deref() {
-            Some(id) => sections::all()
-                .into_iter()
-                .find(|section| section.id == id)
-                .map(|section| format!("{} — Gravity UI for GPUI", section.title))
-                .unwrap_or_else(|| "Gravity UI for GPUI".to_string()),
-            None => "Gravity UI for GPUI".to_string(),
-        };
         h_flex()
+            .id("gallery-titlebar")
+            .h(px(44.0))
+            .w_full()
+            .flex_shrink_0()
             .items_center()
             .justify_between()
-            .px(px(24.0))
-            .py(px(14.0))
-            .border_b_1()
-            .border_color(theme.color.line_generic)
+            .pl(px(84.0))
+            .pr(px(16.0))
             .bg(theme.color.base_background)
+            .on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
             .child(
-                v_flex()
-                    .gap(px(2.0))
-                    .child(Text::new(title).variant(TextVariant::Header1))
-                    .child(
-                        Text::new(format!(
-                            "@gravity-ui/uikit {} · {} theme",
-                            gravity_uikit::GRAVITY_UI_VERSION,
-                            if mode.is_dark() { "dark" } else { "light" }
-                        ))
-                        .color(TextColor::Secondary)
-                        .variant(TextVariant::Body1),
-                    ),
+                Text::new("Gravity UI for GPUI")
+                    .variant(TextVariant::Body1)
+                    .color(TextColor::Secondary),
             )
             .child(
                 h_flex()
                     .gap(px(8.0))
                     .child(
-                        Button::new("light")
+                        Button::new("theme-light-top")
                             .label("Light")
                             .size(ButtonSize::S)
+                            .view(ButtonView::Flat)
                             .selected(mode.is_light())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.options.theme = Some(ThemeMode::Light);
@@ -136,9 +191,10 @@ impl Gallery {
                             })),
                     )
                     .child(
-                        Button::new("dark")
+                        Button::new("theme-dark-top")
                             .label("Dark")
                             .size(ButtonSize::S)
+                            .view(ButtonView::Flat)
                             .selected(mode.is_dark())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.options.theme = Some(ThemeMode::Dark);
@@ -151,31 +207,142 @@ impl Gallery {
                     ),
             )
     }
+
+    fn select(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = id;
+        window.refresh();
+        cx.notify();
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut groups: Vec<(&'static str, Vec<sections::SectionInfo>)> = Vec::new();
+        for section in sections::all() {
+            match groups.iter_mut().find(|(group, _)| *group == section.group) {
+                Some((_, list)) => list.push(section),
+                None => groups.push((section.group, vec![section])),
+            }
+        }
+
+        let mut sidebar = v_flex()
+            .id("gallery-sidebar")
+            .w(px(240.0))
+            .h_full()
+            .flex_shrink_0()
+            .gap(px(2.0))
+            .px(px(12.0))
+            .py(px(16.0))
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(theme.color.line_generic)
+            .bg(theme.color.base_background);
+
+        for (group, items) in groups {
+            sidebar = sidebar.child(
+                div()
+                    .px(px(12.0))
+                    .pt(px(14.0))
+                    .pb(px(6.0))
+                    .child(
+                        Text::new(group.to_uppercase())
+                            .variant(TextVariant::Caption2)
+                            .color(TextColor::Hint)
+                            .weight(gpui::FontWeight::SEMIBOLD),
+                    ),
+            );
+            for item in items {
+                let active = item.id == self.selected;
+                let is_active = active;
+                sidebar = sidebar.child(
+                    div()
+                        .id(ElementId::Name(item.id.into()))
+                        .h(px(32.0))
+                        .w_full()
+                        .px(px(12.0))
+                        .flex()
+                        .items_center()
+                        .rounded(theme.radius.m)
+                        .cursor_pointer()
+                        .when(is_active, |element| element.bg(theme.color.base_selection))
+                        .text_color(if is_active {
+                            theme.color.text_brand_heavy
+                        } else {
+                            theme.color.text_primary
+                        })
+                        .text_size(theme.typography.body_1.font_size)
+                        .when(!is_active, |element| {
+                            element.hover(|style| style.bg(theme.color.base_simple_hover))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select(item.id, window, cx);
+                        }))
+                        .child(Text::new(item.title).variant(TextVariant::Body1).color(
+                            if is_active {
+                                TextColor::Brand
+                            } else {
+                                TextColor::Primary
+                            },
+                        )),
+                );
+            }
+        }
+        sidebar
+    }
+
+    fn header(&self, section: Option<&sections::SectionInfo>, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let title = section
+            .map(|section| section.title.to_string())
+            .unwrap_or_else(|| "Gravity UI for GPUI".to_string());
+        let subtitle = section
+            .map(|section| section.description.to_string())
+            .unwrap_or_else(|| {
+                format!(
+                    "A native Rust/GPUI port of @gravity-ui/uikit {}",
+                    gravity_uikit::GRAVITY_UI_VERSION
+                )
+            });
+        h_flex()
+            .items_center()
+            .justify_between()
+            .px(px(28.0))
+            .py(px(18.0))
+            .border_b_1()
+            .border_color(theme.color.line_generic)
+            .bg(theme.color.base_background)
+            .child(
+                v_flex()
+                    .gap(px(2.0))
+                    .child(Text::new(title).variant(TextVariant::Header2))
+                    .child(
+                        Text::new(subtitle)
+                            .color(TextColor::Secondary)
+                            .variant(TextVariant::Body1),
+                    ),
+            )
+    }
 }
 
-fn section_block(
-    section: &sections::SectionInfo,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
+fn section_block(section: &sections::SectionInfo, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let theme = cx.theme();
     v_flex()
         .gap(px(16.0))
-        .px(px(24.0))
+        .px(px(28.0))
         .py(px(20.0))
-        .border_b_1()
-        .border_color(theme.color.line_generic)
+        .child((section.build)(window, cx))
         .child(
-            v_flex()
-                .gap(px(4.0))
-                .child(Text::new(section.title).variant(TextVariant::Header1))
+            div()
+                .pt(px(8.0))
                 .child(
-                    Text::new(section.description)
-                        .color(TextColor::Secondary)
-                        .variant(TextVariant::Body1),
+                    Text::new(format!(
+                        "Gravity UI {} · section \"{}\" · both themes supported",
+                        gravity_uikit::GRAVITY_UI_VERSION,
+                        section.id
+                    ))
+                    .variant(TextVariant::Caption2)
+                    .color(TextColor::Hint),
                 ),
         )
-        .child((section.build)(window, cx))
 }
 
 impl Render for Gallery {
@@ -183,29 +350,48 @@ impl Render for Gallery {
         let theme = cx.theme().clone();
         window.set_background_appearance(WindowBackgroundAppearance::Opaque);
         let all_sections = sections::all();
-        let selected: Vec<sections::SectionInfo> = match self.options.section.as_deref() {
-            Some(id) => all_sections
-                .into_iter()
-                .filter(|section| section.id == id)
-                .collect(),
-            None => all_sections,
-        };
-        if selected.is_empty() {
-            eprintln!("unknown section: {:?}", self.options.section);
-            std::process::exit(2);
+
+        // Capture / single-section mode: render one section, optionally without chrome.
+        if let Some(id) = self.options.section.as_deref() {
+            let section = all_sections
+                .iter()
+                .find(|section| section.id == id)
+                .unwrap_or_else(|| {
+                    eprintln!("unknown section: {id:?}");
+                    std::process::exit(2)
+                });
+            let mut content = v_flex()
+                .id("gallery-scroll")
+                .flex_1()
+                .overflow_y_scroll();
+            if !self.options.bare {
+                content = content.child(self.header(Some(section), cx));
+            }
+            content = content.child(section_block(section, window, cx));
+            return v_flex()
+                .size_full()
+                .bg(theme.color.base_background)
+                .text_color(theme.color.text_primary)
+                .font_family(theme.font_sans)
+                .text_size(theme.typography.body_1.font_size)
+                .line_height(theme.typography.body_1.line_height)
+                .child(self.titlebar(cx))
+                .child(content);
         }
 
+        // Browse mode: sidebar + selected section.
+        let selected = all_sections
+            .iter()
+            .find(|section| section.id == self.selected)
+            .or_else(|| all_sections.first());
         let mut content = v_flex()
             .id("gallery-scroll")
             .flex_1()
+            .min_w_0()
             .overflow_y_scroll();
-        if !self.options.bare {
-            content = content.child(self.header(cx));
-        }
-        for section in &selected {
+        if let Some(section) = selected {
             content = content.child(section_block(section, window, cx));
         }
-        content = content.child(div().h(px(24.0)));
 
         v_flex()
             .size_full()
@@ -214,7 +400,9 @@ impl Render for Gallery {
             .font_family(theme.font_sans)
             .text_size(theme.typography.body_1.font_size)
             .line_height(theme.typography.body_1.line_height)
-            .child(content)
+            .child(self.titlebar(cx))
+            .child(self.header(selected, cx))
+            .child(h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(content))
     }
 }
 
@@ -224,48 +412,49 @@ fn main() {
     let height = options.height;
     let title = options.title.clone();
     let forced_theme = options.theme;
+    let single_section = options.section.is_some();
+    let background = launches_in_background();
     let application = Application::new().with_assets(gravity_uikit::Assets);
     application.run(move |cx: &mut App| {
+        // Must happen before the first window is ordered front.
+        set_activation_policy(background);
         gravity_uikit::init_with_mode(cx, forced_theme.unwrap_or(ThemeMode::Light));
-        if std::env::var_os("GRAVITY_DEBUG_FONTS").is_some() {
-            let names = cx.text_system().all_font_names();
-            eprintln!(
-                "fonts matching Inter: {:?}",
-                names.iter().filter(|name| name.contains("Inter")).collect::<Vec<_>>()
-            );
-            for weight in [400.0f32, 500.0, 600.0, 700.0] {
-                let mut font = gpui::font("Inter");
-                font.weight = gpui::FontWeight(weight);
-                let id = cx.text_system().resolve_font(&font);
-                eprintln!("weight {weight} -> {:?}", cx.text_system().get_font_for_id(id));
-            }
-        }
 
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let window_options = WindowOptions {
+            focus: !background,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(480.0), px(320.0))),
+            window_min_size: Some(size(px(520.0), px(360.0))),
             window_background: WindowBackgroundAppearance::Opaque,
             titlebar: Some(TitlebarOptions {
                 title: Some(title.clone().into()),
-                ..Default::default()
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.0), px(14.0))),
             }),
             ..Default::default()
         };
+        let foreground = !background;
         cx.open_window(window_options, move |window, cx| {
+            if foreground {
+                window.activate_window();
+            }
             match forced_theme {
                 Some(mode) => Theme::init(cx, mode),
                 None => {
-                    // Follow the OS appearance until the user picks a mode in the header.
-                    let mode = ThemeMode::for_window(window);
-                    Theme::init(cx, mode);
-                    let subscription = theme::follow_system_appearance(window, cx);
-                    std::mem::forget(subscription);
+                    // Start from the OS appearance; the in-app switch overrides it.
+                    Theme::init(cx, ThemeMode::for_window(window));
                 }
             }
-            cx.new(|_cx| Gallery::new(options))
+            let mut gallery = Gallery::new(options);
+            if single_section {
+                // In capture mode the CLI picks the section; keep the browse default sane.
+                gallery.selected = "overview";
+            }
+            cx.new(|_cx| gallery)
         })
         .expect("failed to open the gallery window");
-        cx.activate(true);
+        if !background {
+            cx.activate(true);
+        }
     });
 }

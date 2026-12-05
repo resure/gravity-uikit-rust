@@ -16,7 +16,6 @@ use crate::components::loading::LoadingStripes;
 use crate::icons::{Icon, IconName};
 use crate::styling::{CornerRadii, RoundCorners as _, keyed_focus_handle};
 use crate::theme::{ActiveTheme, Theme, control_heights};
-use crate::typography::TextStyled;
 
 /// The visual style of a button, mirroring Gravity's `view` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -845,7 +844,6 @@ impl RenderOnce for Button {
         let icon_only = label.is_none() && (start_icon.is_some() || end_icon.is_some());
         let has_icon = start_icon.is_some() || end_icon.is_some();
         let text_hover = style.text_hover;
-        let text_disabled = style.text_disabled;
         let background = style.background;
         let background_hover = style.background_hover;
         let border = style.border;
@@ -917,7 +915,9 @@ impl RenderOnce for Button {
             // Gravity's loading pattern: background-color stays the view's background, and
             // the diagonal stripes are painted in the view's *hover* background.
             root = root.child(
-                LoadingStripes::new(background_hover).id(ElementId::Name(
+                LoadingStripes::new(background)
+                    .stripe(background_hover)
+                    .id(ElementId::Name(
                     format!("{id}-loading").into(),
                 )),
             );

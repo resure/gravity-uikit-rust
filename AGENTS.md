@@ -51,6 +51,21 @@ The whole team shares one `target/` directory: `cargo` serialises behind a lock,
 wait for another agent. That is expected — if you need to iterate quickly, keep changes small and
 re-run `cargo check -p gravity-uikit` after each chunk rather than rebuilding the gallery repeatedly.
 
+### Development without focus stealing
+
+The gallery must never pull focus away from your editor while you work:
+
+* **Debug builds launch in the background by default** — the window appears and renders, but
+  macOS keeps the previously frontmost app focused. The gallery switches the app to the
+  `NSApplicationActivationPolicyAccessory` policy (setting `WindowOptions.focus = false` alone is
+  not enough: ordering a Regular app's window front activates it), and never calls
+  `cx.activate(true)` / `window.activate_window()`.
+* Release builds behave like a normal foreground app.
+* Overrides: `GRAVITY_FOCUS=1` / `--focus` forces foreground, `GRAVITY_NO_FOCUS=1` (and
+  `GN_NO_FOCUS=1`, `GRAVITY_BACKGROUND`) / `--no-focus` forces background.
+* `scripts/capture.sh` and `scripts/capture_all.sh` set `GRAVITY_NO_FOCUS=1` automatically, so
+  all screenshot runs are non-intrusive and the window stays capturable.
+
 ## Visual verification (required)
 
 Every component must be checked visually before you call it done. Two tools exist:
@@ -175,12 +190,15 @@ impl Render for CheckboxDemo {
 }
 
 pub fn section(window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
-    window.use_keyed_state("section-checkbox", cx, |_, cx| cx.new(|_| CheckboxDemo { checked: true }))
+    // Correct gpui 0.2.2 signature: the init closure returns the *state* value itself, not an
+    // entity created with cx.new — use_keyed_state wraps it into Entity<S> for you.
+    window.use_keyed_state("section-checkbox", cx, |_window, _cx| CheckboxDemo { checked: true })
 }
 ```
 
 `window.use_keyed_state` returns `Entity<Demo>`, which renders directly as a child. Keep the
-section’s id stable and unique (`"section-<name>"`).
+section’s id stable and unique (`"section-<name>"`). Do **not** pass `cx.new(|_| Demo { .. })` to
+`use_keyed_state`: that yields `Entity<Entity<Demo>>`, which is not `IntoElement`.
 
 ## Definition of done
 

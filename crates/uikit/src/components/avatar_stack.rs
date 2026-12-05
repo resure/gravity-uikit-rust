@@ -1,1 +1,545 @@
-//! TODO: port this component from @gravity-ui/uikit.
+//! Gravity [`AvatarStack`] — a horizontal stack of overlapping [`Avatar`]s with a “+N” badge
+//! for the remaining items.
+//!
+//! Ported from `@gravity-ui/uikit` v8.3.0 `src/components/AvatarStack/`: `AvatarStack.tsx`,
+//! `AvatarStack.scss` (CSS block `.g-avatar-stack`), `AvatarStackItem.tsx`, `AvatarStackMore.tsx`
+//! and `AvatarStackMoreButton.tsx`. Covered: `overlapSize`, `max`, `total`, `size`, the
+//! `counter`/`dots` more variants, the default 1px more-button border and the
+//! `AVATAR_STACK_DEFAULT_MAX` / `COMPONENT_SIZE_TO_MORE_ICON_SIZE` constants.
+//!
+//! Deviations from the web component:
+//!
+//! * Children are `Avatar` values instead of arbitrary React nodes: tooltip-wrapped avatars or
+//!   other custom items can be put next to a stack manually. A custom more element can still be
+//!   composed from [`AvatarStackMore`] / [`AvatarStackMoreButton`] (the `renderMore` escape hatch
+//!   is replaced by these public components).
+//! * The web component relies on `z-index` to paint the first avatar above the following ones.
+//!   GPUI has no `z-index`, so the items are placed with explicit absolute offsets (the stack
+//!   width is the sum of the item sizes minus the overlaps) and mounted in reverse order: the
+//!   visual result — each earlier avatar overlapping and painting over the next — matches.
+//! * `onClick` of `AvatarStack.MoreButton` is exposed as [`AvatarStack::on_more_click`]; keyboard
+//!   activation (Enter/Space) comes for free through GPUI's focus handling.
+
+use std::fmt;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+};
+
+use crate::components::avatar::{Avatar, AvatarSize};
+use crate::icons::{Icon, IconName};
+use crate::styling::keyed_focus_handle;
+use crate::theme::{ActiveTheme, TextMetrics, Theme, spacing};
+use crate::typography::TextStyled;
+
+/// The default amount of avatars shown before the more badge (`AVATAR_STACK_DEFAULT_MAX`).
+pub const AVATAR_STACK_DEFAULT_MAX: usize = 3;
+
+/// How much each avatar overlaps the next one, mirroring Gravity's `overlapSize` prop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AvatarStackOverlap {
+    /// 4px (`--g-spacing-1`). The default; recommended for `xs`–`m` avatars.
+    #[default]
+    S,
+    /// 8px (`--g-spacing-2`). Recommended for `l`.
+    M,
+    /// 12px (`--g-spacing-3`). Recommended for `xl`.
+    L,
+}
+
+impl AvatarStackOverlap {
+    /// The Gravity CSS name, e.g. `"s"`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::S => "s",
+            Self::M => "m",
+            Self::L => "l",
+        }
+    }
+
+    /// The overlap in pixels (`--_--overlap`).
+    pub fn overlap(self) -> Pixels {
+        match self {
+            Self::S => spacing::X1,
+            Self::M => spacing::X2,
+            Self::L => spacing::X3,
+        }
+    }
+}
+
+/// How the “remaining avatars” badge is drawn, mirroring Gravity's `moreVariant` prop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AvatarStackMoreVariant {
+    /// A `+N` counter. The default.
+    #[default]
+    Counter,
+    /// An ellipsis icon.
+    Dots,
+}
+
+impl AvatarStackMoreVariant {
+    /// The Gravity CSS name, `"counter"` or `"dots"`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Counter => "counter",
+            Self::Dots => "dots",
+        }
+    }
+}
+
+/// The font of the `+N` label in the more badge (`&__more_size_*` in `AvatarStack.scss`).
+fn more_text_metrics(size: AvatarSize, theme: &Theme) -> TextMetrics {
+    let typography = &theme.typography;
+    match size {
+        AvatarSize::X3s | AvatarSize::X2s | AvatarSize::Xs => typography.caption_1,
+        AvatarSize::S => typography.caption_2,
+        AvatarSize::M | AvatarSize::L => typography.body_1,
+        AvatarSize::Xl => typography.body_2,
+    }
+}
+
+/// The “remaining avatars” badge: a circle with `+N` or an ellipsis (Gravity's
+/// `AvatarStack.More`).
+#[derive(Clone, Debug, IntoElement)]
+pub struct AvatarStackMore {
+    count: usize,
+    size: AvatarSize,
+    variant: AvatarStackMoreVariant,
+    border_color: Option<Hsla>,
+    show_border: bool,
+}
+
+impl AvatarStackMore {
+    /// A counter badge for `count` hidden avatars, with the default `m` size.
+    pub fn new(count: usize) -> Self {
+        Self {
+            count,
+            size: AvatarSize::M,
+            variant: AvatarStackMoreVariant::Counter,
+            border_color: None,
+            show_border: true,
+        }
+    }
+
+    /// The size of the badge. Matches the size of the stacked avatars.
+    pub fn size(mut self, size: AvatarSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Counter (`+N`, default) or dots (ellipsis icon).
+    pub fn variant(mut self, variant: AvatarStackMoreVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// The 1px border colour; defaults to `--g-color-line-generic-solid`.
+    pub fn border_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.border_color = Some(color.into());
+        self.show_border = true;
+        self
+    }
+
+    /// Removes the default 1px border (`borderColor: undefined` on the web component).
+    pub fn border_none(mut self) -> Self {
+        self.show_border = false;
+        self
+    }
+}
+
+impl RenderOnce for AvatarStackMore {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let side = self.size.size();
+        let border_color = self
+            .border_color
+            .unwrap_or_else(|| theme.color.line_generic_solid.into());
+
+        let mut badge = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .w(side)
+            .h(side)
+            .rounded(px(100.0))
+            .bg(theme.color.base_generic)
+            .text_metrics(more_text_metrics(self.size, theme), theme)
+            .text_color(theme.color.text_primary);
+        if self.show_border {
+            badge = badge.border_1().border_color(border_color);
+        }
+
+        match self.variant {
+            AvatarStackMoreVariant::Counter => badge.child(SharedString::from(format!(
+                "+{}",
+                self.count
+            ))),
+            AvatarStackMoreVariant::Dots => {
+                badge.child(Icon::new(IconName::Ellipsis).size(self.size.icon_size()))
+            }
+        }
+    }
+}
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// A clickable “remaining avatars” badge (Gravity's `AvatarStack.MoreButton`).
+#[derive(IntoElement)]
+pub struct AvatarStackMoreButton {
+    id: SharedString,
+    more: AvatarStackMore,
+    on_click: Option<ClickHandler>,
+}
+
+impl AvatarStackMoreButton {
+    /// A counter button for `count` hidden avatars with an element id and the default `m` size.
+    pub fn new(id: impl Into<SharedString>, count: usize) -> Self {
+        Self {
+            id: id.into(),
+            more: AvatarStackMore::new(count),
+            on_click: None,
+        }
+    }
+
+    /// The size of the badge.
+    pub fn size(mut self, size: AvatarSize) -> Self {
+        self.more = self.more.size(size);
+        self
+    }
+
+    /// Counter (`+N`, default) or dots (ellipsis icon).
+    pub fn variant(mut self, variant: AvatarStackMoreVariant) -> Self {
+        self.more = self.more.variant(variant);
+        self
+    }
+
+    /// The 1px border colour.
+    pub fn border_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.more = self.more.border_color(color);
+        self
+    }
+
+    /// Removes the default 1px border.
+    pub fn border_none(mut self) -> Self {
+        self.more = self.more.border_none();
+        self
+    }
+
+    /// The click handler. Keyboard activation (Enter/Space) works whenever the button is focused.
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl fmt::Debug for AvatarStackMoreButton {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AvatarStackMoreButton")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RenderOnce for AvatarStackMoreButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let element_id = ElementId::Name(self.id.clone());
+        let focus_handle = keyed_focus_handle(element_id.clone(), window, cx).0;
+        let theme = cx.theme();
+        let focus_ring = theme.shadows.focus_ring.clone();
+        let mut button = div()
+            .id(element_id)
+            .flex()
+            .flex_shrink_0()
+            .rounded(px(100.0))
+            .cursor_pointer()
+            .track_focus(&focus_handle)
+            .focus(move |style| style.shadow(focus_ring.clone()))
+            .child(self.more);
+        if let Some(handler) = self.on_click {
+            button = button.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        button
+    }
+}
+
+/// A stack of overlapping avatars with a badge for the hidden rest.
+///
+/// ```no_run
+/// # use gpui::prelude::*;
+/// # use gravity_uikit::{Avatar, AvatarStack};
+/// # fn build() -> impl gpui::IntoElement {
+/// AvatarStack::new("team")
+///     .avatars([Avatar::text("Charles Darwin"), Avatar::text("Isaac Newton")])
+///     .max(1)
+/// # }
+/// ```
+#[derive(IntoElement)]
+pub struct AvatarStack {
+    id: SharedString,
+    avatars: Vec<Avatar>,
+    max: usize,
+    total: Option<usize>,
+    overlap: AvatarStackOverlap,
+    size: AvatarSize,
+    more_variant: AvatarStackMoreVariant,
+    more_border_color: Option<Hsla>,
+    on_more_click: Option<ClickHandler>,
+}
+
+impl AvatarStack {
+    /// An empty stack with the default `max` of 3, `s` overlap and `m` avatar size.
+    ///
+    /// `id` is used for the more button's element id and focus tracking.
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            avatars: Vec::new(),
+            max: AVATAR_STACK_DEFAULT_MAX,
+            total: None,
+            overlap: AvatarStackOverlap::S,
+            size: AvatarSize::M,
+            more_variant: AvatarStackMoreVariant::Counter,
+            more_border_color: None,
+            on_more_click: None,
+        }
+    }
+
+    /// Adds one avatar to the end of the stack.
+    pub fn avatar(mut self, avatar: Avatar) -> Self {
+        self.avatars.push(avatar);
+        self
+    }
+
+    /// Adds several avatars (Gravity's `children`).
+    pub fn avatars(mut self, avatars: impl IntoIterator<Item = Avatar>) -> Self {
+        self.avatars.extend(avatars);
+        self
+    }
+
+    /// The amount of avatars shown before the more badge (default 3, Gravity `max`).
+    pub fn max(mut self, max: usize) -> Self {
+        self.max = max;
+        self
+    }
+
+    /// The total amount of avatars, used to compute the hidden count when not all of them are
+    /// passed as children (Gravity `total`).
+    pub fn total(mut self, total: usize) -> Self {
+        self.total = Some(total);
+        self
+    }
+
+    /// How much each avatar overlaps the next one.
+    pub fn overlap_size(mut self, overlap: AvatarStackOverlap) -> Self {
+        self.overlap = overlap;
+        self
+    }
+
+    /// The size of the more badge (Gravity `size`); it does not resize the avatars themselves,
+    /// exactly like the web component.
+    pub fn size(mut self, size: AvatarSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Counter (`+N`, default) or dots (ellipsis icon).
+    pub fn more_variant(mut self, variant: AvatarStackMoreVariant) -> Self {
+        self.more_variant = variant;
+        self
+    }
+
+    /// The 1px border colour of the more badge.
+    pub fn more_border_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.more_border_color = Some(color.into());
+        self
+    }
+
+    /// Makes the more badge a button (Gravity's `AvatarStack.MoreButton` + `onClick`).
+    pub fn on_more_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_more_click = Some(Rc::new(handler));
+        self
+    }
+
+}
+
+/// The number of avatars to show and the number of hidden avatars, following the
+/// normalisation rules of `AvatarStack.tsx`.
+fn split(mut avatars: Vec<Avatar>, max: usize, total: Option<usize>) -> (Vec<Avatar>, usize) {
+    let children = avatars.len();
+    let normalized_total = match total {
+        Some(total) => total.max(max),
+        None => children,
+    };
+    let max = max.max(1);
+    // “Skip rendering badge with +1, just show avatar instead.”
+    let normalized_max = if normalized_total.saturating_sub(max) > 1 {
+        max
+    } else {
+        normalized_total
+    };
+    let more = normalized_total.saturating_sub(normalized_max);
+    avatars.truncate(normalized_max);
+    (avatars, more)
+}
+
+impl fmt::Debug for AvatarStack {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AvatarStack")
+            .field("id", &self.id)
+            .field("avatars", &self.avatars)
+            .field("max", &self.max)
+            .field("total", &self.total)
+            .field("overlap", &self.overlap)
+            .field("size", &self.size)
+            .field("more_variant", &self.more_variant)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RenderOnce for AvatarStack {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            avatars,
+            max,
+            total,
+            overlap,
+            size,
+            more_variant,
+            more_border_color,
+            on_more_click,
+        } = self;
+        let overlap = overlap.overlap();
+
+        let (avatars, more) = split(avatars, max, total);
+
+        // The web component lays the items out in DOM order and paints the first avatar above
+        // the rest via `z-index`. GPUI has no `z-index`, and reverse flex containers do not
+        // report an intrinsic width, so the stack is positioned explicitly: every item is an
+        // absolutely positioned child at the running x offset and is mounted in reverse order,
+        // which makes the first avatar the last painted one (on top), like the web component.
+        let mut items: Vec<(AnyElement, Pixels)> = Vec::with_capacity(avatars.len() + 1);
+        let badge: Option<(AnyElement, Pixels)> = if more > 0 {
+            let badge: gpui::AnyElement = match on_more_click {
+                Some(handler) => {
+                    let mut button = AvatarStackMoreButton::new(format!("{id}-more"), more)
+                        .size(size)
+                        .variant(more_variant)
+                        .on_click(move |event, window, cx| handler(event, window, cx));
+                    if let Some(color) = more_border_color {
+                        button = button.border_color(color);
+                    }
+                    button.into_any_element()
+                }
+                None => {
+                    let mut badge = AvatarStackMore::new(more).size(size).variant(more_variant);
+                    if let Some(color) = more_border_color {
+                        badge = badge.border_color(color);
+                    }
+                    badge.into_any_element()
+                }
+            };
+            Some((badge, size.size()))
+        } else {
+            None
+        };
+        for avatar in avatars {
+            let side = avatar.avatar_size().size();
+            items.push((avatar.into_any_element(), side));
+        }
+        // The “+N” badge is the last item on the inline axis, like `AvatarStack.tsx` renders it.
+        if let Some(badge) = badge {
+            items.push(badge);
+        }
+        if items.is_empty() {
+            return div().flex_shrink_0();
+        }
+
+        // Running x offsets: every item but the first is pulled under the previous one by
+        // `overlap` (`&__item:not(:last-child) { margin-inline-end: -$overlap }`).
+        let gap = overlap / px(1.0);
+        let mut positions: Vec<Pixels> = Vec::with_capacity(items.len());
+        let mut x = 0.0_f32;
+        let mut height = 0.0_f32;
+        for (index, (_, side)) in items.iter().enumerate() {
+            if index > 0 {
+                x -= gap;
+            }
+            positions.push(px(x));
+            let side = *side / px(1.0);
+            x += side;
+            height = height.max(side);
+        }
+
+        let mut stack = div()
+            .flex_shrink_0()
+            .relative()
+            .w(px(x))
+            .h(px(height));
+        for (index, (element, side)) in items.into_iter().enumerate().rev() {
+            let top = (height - side / px(1.0)) / 2.0;
+            stack = stack.child(
+                div()
+                    .absolute()
+                    .left(positions[index])
+                    .top(px(top))
+                    .flex()
+                    .child(element),
+            );
+        }
+        stack
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlap_sizes_follow_the_spacing_scale() {
+        assert_eq!(AvatarStackOverlap::S.overlap(), spacing::X1);
+        assert_eq!(AvatarStackOverlap::M.overlap(), spacing::X2);
+        assert_eq!(AvatarStackOverlap::L.overlap(), spacing::X3);
+        assert_eq!(AvatarStackOverlap::S.name(), "s");
+    }
+
+    #[test]
+    fn split_follows_the_more_button_rules() {
+        let avatars = |count: usize| -> Vec<Avatar> {
+            (0..count)
+                .map(|index| Avatar::text(format!("A{index}")))
+                .collect()
+        };
+
+        // 6 avatars, max 3 => 3 visible + 3 hidden.
+        let (visible, more) = split(avatars(6), 3, None);
+        assert_eq!(visible.len(), 3);
+        assert_eq!(more, 3);
+
+        // Only one avatar would be hidden: show it instead of the +1 badge.
+        let (visible, more) = split(avatars(4), 3, None);
+        assert_eq!(visible.len(), 4);
+        assert_eq!(more, 0);
+
+        // A single avatar always stays.
+        let (visible, more) = split(avatars(1), 3, None);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(more, 0);
+
+        // `total` counts avatars that were not passed as children.
+        let (visible, more) = split(avatars(6), 3, Some(12));
+        assert_eq!(visible.len(), 3);
+        assert_eq!(more, 9);
+    }
+}

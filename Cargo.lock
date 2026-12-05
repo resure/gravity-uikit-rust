@@ -1957,6 +1957,7 @@ dependencies = [
 name = "gravity-uikit-gallery"
 version = "0.1.0"
 dependencies = [
+ "cocoa",
  "gpui",
  "gravity-uikit",
 ]

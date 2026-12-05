@@ -18,18 +18,31 @@ use gpui::{
 #[derive(IntoElement)]
 pub struct LoadingStripes {
     id: ElementId,
-    color: Hsla,
+    base: Hsla,
+    stripe: Hsla,
     progress: f32,
 }
 
 impl LoadingStripes {
-    /// An absolutely positioned stripe overlay in `color`.
-    pub fn new(color: impl Into<Hsla>) -> Self {
+    /// An absolutely positioned stripe overlay.
+    ///
+    /// `base` is painted over the whole area first (Gravity's first gradient stop, which equals
+    /// the button background), then the stripes in [`LoadingStripes::stripe`] colour.
+    pub fn new(base: impl Into<Hsla>) -> Self {
+        let base = base.into();
         Self {
             id: ElementId::Name("gravity-loading-stripes".into()),
-            color: color.into(),
+            base,
+            stripe: base,
             progress: 0.0,
         }
+    }
+
+    /// The colour of the visible stripes (Gravity's second gradient stop, usually the hover
+    /// background of the component).
+    pub fn stripe(mut self, color: impl Into<Hsla>) -> Self {
+        self.stripe = color.into();
+        self
     }
 
     /// The id used for the animation state; defaults to a generic name.
@@ -58,7 +71,9 @@ impl RenderOnce for LoadingStripes {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         canvas(
             |_, _, _| (),
-            move |bounds, _, window, _| paint_stripes(bounds, self.color, self.progress, window),
+            move |bounds, _, window, _| {
+                paint_stripes(bounds, self.base, self.stripe, self.progress, window)
+            },
         )
         .absolute()
         .inset_0()
@@ -66,23 +81,30 @@ impl RenderOnce for LoadingStripes {
     }
 }
 
-fn paint_stripes(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mut Window) {
+fn paint_stripes(
+    bounds: Bounds<Pixels>,
+    base: Hsla,
+    stripe_color: Hsla,
+    progress: f32,
+    window: &mut Window,
+) {
     let width = bounds.size.width;
     let height = bounds.size.height;
     let origin = bounds.origin;
+    window.paint_quad(gpui::fill(bounds, base));
     let period = px(STRIPE_PERIOD);
     let stripe = px(STRIPE_WIDTH);
     let offset = period * progress;
-    // Stripes lean at 45°: a stripe entering the top edge at x leaves the bottom edge at
-    // x + height. Start far enough to the left that the pattern covers the whole rect, and
-    // clip every parallelogram to the rect so nothing bleeds outside the element.
-    let start = px(0.0) - height - period;
+    // Stripes lean at 45° upwards to the right (CSS `repeating-linear-gradient(-45deg, …)`): a
+    // stripe entering the top edge at x leaves the bottom edge at x - height. Clip every
+    // parallelogram to the rect so nothing bleeds outside the element.
+    let start = px(0.0) - period;
     let mut x = start + offset;
-    while x < width + period {
+    while x < width + height + period {
         let top_left = (x, px(0.0));
         let top_right = (x + stripe, px(0.0));
-        let bottom_right = (x + stripe + height, height);
-        let bottom_left = (x + height, height);
+        let bottom_right = (x + stripe - height, height);
+        let bottom_left = (x - height, height);
         let clipped = clip_x(
             &[top_left, top_right, bottom_right, bottom_left],
             px(0.0),
@@ -96,7 +118,7 @@ fn paint_stripes(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mu
             }
             path.close();
             if let Ok(path) = path.build() {
-                window.paint_path(path, color);
+                window.paint_path(path, stripe_color);
             }
         }
         x = x + period;

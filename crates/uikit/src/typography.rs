@@ -1,8 +1,8 @@
 //! Gravity typography: the [`Text`] element and helpers to apply text styles to any element.
 
 use gpui::{
-    App, FontWeight, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
-    TextAlign, Window, div, prelude::*,
+    App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, TextAlign,
+    Window, div,
 };
 
 use crate::theme::{ActiveTheme, FontFamily, TextMetrics, Theme};
@@ -112,6 +112,7 @@ pub enum TextColor {
     Misc,
     MiscHeavy,
     Brand,
+    BrandHeavy,
     Link,
     LinkHover,
     LinkVisited,
@@ -150,6 +151,7 @@ impl TextColor {
             Self::Misc => "misc",
             Self::MiscHeavy => "misc-heavy",
             Self::Brand => "brand",
+            Self::BrandHeavy => "brand-heavy",
             Self::Link => "link",
             Self::LinkHover => "link-hover",
             Self::LinkVisited => "link-visited",
@@ -189,6 +191,7 @@ impl TextColor {
             Self::Misc => c.text_misc,
             Self::MiscHeavy => c.text_misc_heavy,
             Self::Brand => c.text_brand,
+            Self::BrandHeavy => c.text_brand_heavy,
             Self::Link => c.text_link,
             Self::LinkHover => c.text_link_hover,
             Self::LinkVisited => c.text_link_visited,
@@ -225,7 +228,7 @@ pub trait TextStyled: Sized {
 }
 
 impl<T: Styled> TextStyled for T {
-    fn text_metrics(mut self, metrics: TextMetrics, theme: &Theme) -> Self {
+    fn text_metrics(self, metrics: TextMetrics, theme: &Theme) -> Self {
         let family = match metrics.font_family {
             FontFamily::Sans => theme.font_sans,
             FontFamily::Mono => theme.font_mono,

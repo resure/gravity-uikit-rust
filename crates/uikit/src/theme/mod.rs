@@ -24,9 +24,7 @@ pub use tokens::{
     Typography,
 };
 
-use gpui::{
-    App, BoxShadow, Global, Hsla, Pixels, Point, Rgba, Window, WindowAppearance, px, size,
-};
+use gpui::{App, BoxShadow, Global, Hsla, Point, Rgba, Window, WindowAppearance, px};
 
 /// Light or dark appearance, matching Gravity's `g-root_theme_*` classes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -231,14 +229,9 @@ impl Theme {
         cx.set_global(Self::mode(mode));
     }
 
-    /// Replace the process-wide theme, keeping the current colour customisations of the old
-    /// theme only if `reuse_colors` is set.
+    /// Switch this theme value to another mode, discarding colour customisations.
     pub fn set(&mut self, mode: ThemeMode) {
-        let colors = match mode {
-            ThemeMode::Light => Colors::light(),
-            ThemeMode::Dark => Colors::dark(),
-        };
-        *self = Self::from_colors(mode, colors);
+        *self = Self::mode(mode);
     }
 }
 
@@ -266,49 +259,31 @@ impl<T> ActiveTheme for gpui::Context<'_, T> {
 /// Install the Gravity theme, then follow the system light/dark appearance of the window.
 ///
 /// Call this once inside `Application::run`'s callback for every window, or use
-/// [`theme::init`] and switch manually.
+/// [`init`] and switch manually.
 pub fn init(cx: &mut App, mode: ThemeMode) {
     Theme::init(cx, mode);
 }
 
-/// Keep the theme in sync with the OS appearance of `window`.
+/// Set the theme to the OS appearance of `window` and keep it in sync with later OS changes.
 ///
-/// Returns a [`gpui::Subscription`] that must be kept alive (e.g. with `.detach()` or stored on
-/// the view) for the updates to continue.
+/// Returns a [`gpui::Subscription`] that must be kept alive (e.g. stored on the root view or
+/// `.detach()`ed) for the updates to continue. Applications that offer a manual theme switch
+/// should drop the subscription when the user overrides the theme.
 pub fn follow_system_appearance(window: &mut Window, cx: &mut App) -> gpui::Subscription {
-    let mode = ThemeMode::for_window(window);
-    if let Some(theme) = cx.try_global::<Theme>() {
-        if theme.mode != mode {
-            Theme::init(cx, mode);
-        }
-    } else {
-        Theme::init(cx, mode);
-    }
-    let subscription = window.observe_window_appearance(|window, cx| {
+    Theme::init(cx, ThemeMode::for_window(window));
+    window.observe_window_appearance(|window, cx| {
         let mode = ThemeMode::for_window(window);
-        if cx.try_global::<Theme>().is_some_and(|theme| theme.mode != mode) {
+        if cx
+            .try_global::<Theme>()
+            .is_some_and(|theme| theme.mode != mode)
+        {
             Theme::init(cx, mode);
             cx.refresh_windows();
         }
-    });
-    subscription
+    })
 }
 
-/// Window options that make the native window chrome match the Gravity theme.
-pub fn window_appearance(mode: ThemeMode) -> gpui::WindowBackgroundAppearance {
-    match mode {
-        ThemeMode::Light => gpui::WindowBackgroundAppearance::Opaque,
-        ThemeMode::Dark => gpui::WindowBackgroundAppearance::Opaque,
-    }
-}
-
-/// The default window background colour for the current theme
-/// (`--g-color-base-background`).
+/// The window background colour for the current theme (`--g-color-base-background`).
 pub fn background_color(cx: &App) -> Rgba {
     cx.theme().color.base_background
-}
-
-/// Convenience: the default window bounds used by the examples and gallery.
-pub fn default_window_size() -> gpui::Size<Pixels> {
-    size(px(1200.0), px(800.0))
 }

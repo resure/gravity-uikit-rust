@@ -1,10 +1,86 @@
-//! Gallery section: dialog.
+//! Gallery section: Dialog.
 //!
-//! TODO: port the `dialog` showcase from Gravity UI Storybook.
+//! Mirrors the Gravity UI Storybook "Dialog" stories: header, body and footer controls over the
+//! modal backdrop. The dialog starts open so the screenshot captures it.
 
-use gpui::{App, IntoElement, Window, div, prelude::*};
+use gpui::{App, Context, IntoElement, Render, Window, prelude::*, px};
 
-/// Renders the section content (the gallery wraps it with the section header).
-pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
-    div()
+use gravity_uikit::prelude::*;
+use gravity_uikit::{Button, Dialog, DialogMaxWidth};
+
+struct DialogDemo {
+    open: bool,
+}
+
+impl DialogDemo {
+    fn new() -> Self {
+        Self { open: true }
+    }
+}
+
+impl Render for DialogDemo {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = cx.entity();
+        let close = cx.entity();
+        let cancel = cx.entity();
+        let apply = cx.entity();
+
+        v_flex()
+            .gap(px(16.0))
+            .child(
+                Text::new(
+                    "Gravity Dialog: subheader-3 caption, body and right-aligned Cancel/Apply \
+                     buttons, with a flat close button in the top-right corner.",
+                )
+                .color(TextColor::Secondary),
+            )
+            .child(
+                h_flex().child(
+                    Button::new("dialog-trigger")
+                        .label("Open dialog")
+                        .on_click(move |_, _window, cx| {
+                            open.update(cx, |this, cx| {
+                                this.open = true;
+                                cx.notify();
+                            });
+                        }),
+                ),
+            )
+            .child(
+                Dialog::new("gallery-dialog")
+                    .open(self.open)
+                    .max_width(DialogMaxWidth::S)
+                    .on_close(move |_window, cx| {
+                        close.update(cx, |this, cx| {
+                            this.open = false;
+                            cx.notify();
+                        });
+                    })
+                    .caption("Header")
+                    .body(
+                        Text::new(
+                            "Dialog body content. The dialog is composed of a header, body and \
+                             footer; all parts use the Gravity dialog spacing.",
+                        )
+                        .color(TextColor::Secondary),
+                    )
+                    .cancel_button("Cancel", move |_window, cx| {
+                        cancel.update(cx, |this, cx| {
+                            this.open = false;
+                            cx.notify();
+                        });
+                    })
+                    .apply_button("Apply", move |_window, cx| {
+                        apply.update(cx, |this, cx| {
+                            this.open = false;
+                            cx.notify();
+                        });
+                    }),
+            )
+    }
+}
+
+pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let demo = window.use_keyed_state("section-dialog", cx, |_window, _cx| DialogDemo::new());
+    demo
 }

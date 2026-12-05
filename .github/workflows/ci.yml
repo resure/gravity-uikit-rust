@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    name: Build & test (macOS)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Check the library
+        run: cargo check -p gravity-uikit --all-targets
+
+      - name: Run unit tests
+        run: cargo test -p gravity-uikit
+
+      - name: Build the gallery
+        run: cargo build -p gravity-uikit-gallery
+
+      - name: Verify the generated theme tokens are up to date
+        run: |
+          python3 scripts/generate_theme.py
+          git diff --exit-code crates/uikit/src/theme/tokens.rs

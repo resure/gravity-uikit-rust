@@ -13,7 +13,17 @@ OUT="${1:?usage: capture.sh OUT.png [gallery args...]}"
 shift || true
 
 BIN="$ROOT/target/debug/gallery"
-(cd "$ROOT" && cargo build --bin gallery -q)
+# Only rebuild when the binary is missing or older than the newest source/manifest file; agents
+# capture many sections per minute and a full `cargo build` check is surprisingly expensive.
+needs_build=0
+if [ ! -x "$BIN" ]; then
+    needs_build=1
+elif [ -n "$(find "$ROOT/crates" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" -newer "$BIN" \( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' \) 2>/dev/null | head -1)" ]; then
+    needs_build=1
+fi
+if [ "$needs_build" = "1" ]; then
+    (cd "$ROOT" && cargo build --bin gallery -q)
+fi
 
 TOOL=/tmp/gravity-window-id
 if [ ! -x "$TOOL" ] || [ "$ROOT/scripts/window_id.swift" -nt "$TOOL" ]; then
@@ -21,7 +31,8 @@ if [ ! -x "$TOOL" ] || [ "$ROOT/scripts/window_id.swift" -nt "$TOOL" ]; then
 fi
 
 TITLE="GRAVITY_CAPTURE_$$_${RANDOM}"
-"$BIN" --title "$TITLE" "$@" >/tmp/gravity-capture.log 2>&1 &
+# Never steal focus from the user's editor while capturing.
+GRAVITY_NO_FOCUS="${GRAVITY_NO_FOCUS:-1}" "$BIN" --title "$TITLE" "$@" >/tmp/gravity-capture.log 2>&1 &
 PID=$!
 trap 'kill "$PID" 2>/dev/null || true' EXIT
 

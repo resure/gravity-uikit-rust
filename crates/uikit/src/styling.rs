@@ -1,11 +1,11 @@
 //! Shared styling helpers used across components.
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FocusHandle, Hsla, Pixels, Styled, Window, div, prelude::*,
-    px,
+    AnyElement, App, Div, ElementId, FocusHandle, Hsla, Pixels, StyleRefinement, Styled, Window,
+    div, prelude::*, px,
 };
 
-use crate::theme::{ActiveTheme, Theme};
+use crate::theme::Theme;
 
 /// A vertical flex container.
 pub fn v_flex() -> Div {
@@ -127,9 +127,17 @@ pub fn any<E: IntoElement + 'static>(element: E) -> AnyElement {
     element.into_any_element()
 }
 
-/// Applies a style refinement conditionally.
+/// Extends [`Styled`] with helpers used across the component library.
 pub trait StyledExt: Styled + Sized {
-    fn when_style(mut self, condition: bool, style: impl FnOnce(Self) -> Self) -> Self {
+    /// Applies a stored [`StyleRefinement`] to this element.
+    fn refine_style(mut self, style: &StyleRefinement) -> Self {
+        use gpui::Refineable as _;
+        self.style().refine(style);
+        self
+    }
+
+    /// Applies a style refinement conditionally.
+    fn when_style(self, condition: bool, style: impl FnOnce(Self) -> Self) -> Self {
         if condition { style(self) } else { self }
     }
 }

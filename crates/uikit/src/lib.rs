@@ -43,11 +43,9 @@
 //! ## Design parity
 //!
 //! Colours, typography, radii and spacing are generated 1:1 from Gravity's design tokens
-//! (see [`theme`] and [`scripts/generate_theme.py`]). Components follow the original SCSS for
+//! (see [`theme`] and `scripts/generate_theme.py`). Components follow the original SCSS for
 //! sizes, paddings, states and interactions. Icons are the complete `@gravity-ui/icons` set and
 //! the UI font is the same Inter family the web components use.
-
-#![warn(missing_debug_implementations)]
 
 pub mod assets;
 pub mod components;
@@ -103,4 +101,5 @@ pub mod prelude {
     pub use crate::theme::{Theme, ThemeMode};
     pub use crate::typography::{Text, TextColor, TextStyled as _, TextVariant};
     pub use crate::{Button, ButtonPin, ButtonSize, ButtonView, ButtonWidth};
+    pub use crate::{Container, Flex, LayoutBox};
 }
