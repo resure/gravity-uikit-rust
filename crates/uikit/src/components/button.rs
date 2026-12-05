@@ -831,7 +831,11 @@ impl RenderOnce for Button {
         let icon_size = size.icon_size();
         let icon_offset = size.icon_offset();
         let icon_box = size.height();
-        let icon_margin = ((icon_box - size.icon_space()) / 2.0).negate();
+        // Gravity gives the icon a square box as wide as the button is high and cancels the
+        // overhang with negative horizontal margins. Negative margins confuse GPUI's layout of
+        // the following label, so the equivalent geometry is expressed by reducing the button's
+        // inline padding on the side that has an icon.
+        let icon_inset = (icon_box - size.icon_space()) / 2.0;
 
         let element_id = ElementId::Name(id.clone());
         // Focus is tracked through keyed window state so the element stays stateless.
@@ -882,7 +886,18 @@ impl RenderOnce for Button {
         if icon_only {
             root = root.w(size.height()).px(px(0.0));
         } else {
-            root = root.px(size.padding() - px(1.0));
+            let inner_padding = size.padding() - px(1.0);
+            let padding_start = if start_icon.is_some() {
+                (inner_padding - icon_inset).max(px(0.0))
+            } else {
+                inner_padding
+            };
+            let padding_end = if end_icon.is_some() {
+                (inner_padding - icon_inset).max(px(0.0))
+            } else {
+                inner_padding
+            };
+            root = root.pl(padding_start).pr(padding_end);
         }
         if width == ButtonWidth::Max {
             root = root.w_full();
@@ -935,8 +950,6 @@ impl RenderOnce for Button {
                 .flex_shrink_0()
                 .w(icon_box)
                 .h(icon_box - px(2.0))
-                .ml(icon_margin)
-                .mr(icon_margin)
                 .child(icon.render(icon_size, icon_color))
         };
 
@@ -944,16 +957,15 @@ impl RenderOnce for Button {
             root = root.child(icon(icon_element));
         }
         if let Some(label) = label {
-            root = root.child(
-                div()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .when(width == ButtonWidth::Max || has_icon, |element| {
-                        element.flex_shrink()
-                    })
-                    .child(label),
-            );
+            let mut label_element = div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label);
+            if width == ButtonWidth::Max {
+                label_element = label_element.flex_1().min_w_0();
+            }
+            root = root.child(label_element);
         }
         if let Some(icon_element) = end_icon {
             root = root.child(icon(icon_element));
