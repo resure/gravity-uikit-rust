@@ -16,7 +16,7 @@
 //!
 //! Tables support custom header and body cells, row callbacks, controlled selection, and
 //! fixed and flexible column widths. Application code supplies sorting, multi-selection,
-//! and settings through these controls. Column resizing, sticky columns, pagination, and
+//! and settings through these controls. Column resizing, pagination, and
 //! virtualization are available in the web's separate `@gravity-ui/table` package.
 
 use std::collections::BTreeMap;
@@ -25,12 +25,16 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Hsla, IntoElement, MouseButton, ParentElement,
-    Pixels, RenderOnce, SharedString, Styled, TextAlign, Window, div, prelude::*, px,
+    Pixels, RenderOnce, ScrollHandle, SharedString, Styled, TextAlign, Window, div, prelude::*, px,
 };
 
+use crate::components::{ScrollAxes, ScrollContainer, TableColumnSticky};
 use crate::styling::{h_flex, keyed_focus_handle, v_flex};
 use crate::theme::{ActiveTheme, Theme, direction, spacing};
 use crate::typography::{Text, TextWordBreak, collapse_html_whitespace};
+
+mod sticky;
+use sticky::StickyCells;
 
 /// The horizontal alignment of a [`TableColumn`] and its cells.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -175,6 +179,7 @@ pub struct TableColumn {
     width: Option<Pixels>,
     min_width: Option<Pixels>,
     align: TableCellAlign,
+    sticky: Option<TableColumnSticky>,
 }
 
 impl TableColumn {
@@ -185,6 +190,7 @@ impl TableColumn {
             width: None,
             min_width: None,
             align: TableCellAlign::Start,
+            sticky: None,
         }
     }
 
@@ -210,6 +216,11 @@ impl TableColumn {
     /// The alignment of the header and its cells.
     pub fn align(mut self, align: TableCellAlign) -> Self {
         self.align = align;
+        self
+    }
+
+    pub fn sticky(mut self, side: TableColumnSticky) -> Self {
+        self.sticky = Some(side);
         self
     }
 }
@@ -498,6 +509,26 @@ fn cell_text(content: SharedString, align: TableCellAlign, word_wrap: bool) -> D
     }
 }
 
+fn row_cells<R: ParentElement>(
+    row: R,
+    cells: impl IntoIterator<Item = (Option<TableColumnSticky>, Div)>,
+    scroll: Option<&ScrollHandle>,
+    rtl: bool,
+) -> R {
+    if let Some(scroll) = scroll {
+        row.child(StickyCells {
+            cells: cells
+                .into_iter()
+                .map(|(side, cell)| (side, cell.into_any_element()))
+                .collect(),
+            scroll: scroll.clone(),
+            rtl,
+        })
+    } else {
+        row.children(cells.into_iter().map(|(_, cell)| cell))
+    }
+}
+
 impl RenderOnce for Table {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -520,6 +551,27 @@ impl RenderOnce for Table {
             on_row_middle_click,
         } = self;
 
+        let scroll = columns
+            .iter()
+            .any(|column| column.sticky.is_some())
+            .then(|| {
+                window
+                    .use_keyed_state((id.clone(), 0usize), cx, |_, _| ScrollHandle::new())
+                    .read(cx)
+                    .clone()
+            });
+        let wrap = |table: gpui::Stateful<Div>| {
+            if let Some(scroll) = &scroll {
+                ScrollContainer::new(format!("{id}-viewport"))
+                    .axes(ScrollAxes::Horizontal)
+                    .with_scroll_handle(scroll.clone())
+                    .child(table)
+                    .into_any_element()
+            } else {
+                table.into_any_element()
+            }
+        };
+        let surface: Hsla = theme.color.base_background.into();
         let minimum_width = columns
             .iter()
             .filter_map(|column| column.width.or(column.min_width))
@@ -540,13 +592,13 @@ impl RenderOnce for Table {
 
         // Header row: `text-accent` cells (Gravity's legacy table head).
         if !columns.is_empty() {
-            let mut header = h_flex()
+            let header = h_flex()
                 .w_full()
                 .when(rtl, Styled::flex_row_reverse)
                 .items_center()
                 .border_b_1()
                 .border_color(theme.color.line_generic);
-            for (column_index, column) in columns.iter().enumerate() {
+            let cells = columns.iter().enumerate().map(|(column_index, column)| {
                 let align = column.align.physical(rtl);
                 let content = header_cells.remove(&column_index).unwrap_or_else(|| {
                     cell_text(column.title.clone(), align, word_wrap).into_any_element()
@@ -561,26 +613,29 @@ impl RenderOnce for Table {
                 )
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.color.text_primary)
+                .when(column.sticky.is_some(), |cell| cell.bg(surface))
                 .child(content);
-                header = header.child(column.layout(cell));
-            }
-            table = table.child(header);
+                (column.sticky, column.layout(cell))
+            });
+            table = table.child(row_cells(header, cells, scroll.as_ref(), rtl));
         }
 
         if rows.is_empty() {
-            return table.child(
-                div()
-                    .w_full()
-                    .min_w(minimum_width)
-                    .pt(size.padding_block())
-                    .pb(size.padding_block_end())
-                    .border_b_1()
-                    .border_color(Hsla::transparent_black())
-                    .text_size(theme.typography.body_1.font_size)
-                    .line_height(theme.typography.body_1.line_height)
-                    .text_color(theme.color.text_primary)
-                    .text_center()
-                    .child(empty_label),
+            return wrap(
+                table.child(
+                    div()
+                        .w_full()
+                        .min_w(minimum_width)
+                        .pt(size.padding_block())
+                        .pb(size.padding_block_end())
+                        .border_b_1()
+                        .border_color(Hsla::transparent_black())
+                        .text_size(theme.typography.body_1.font_size)
+                        .line_height(theme.typography.body_1.line_height)
+                        .text_color(theme.color.text_primary)
+                        .text_center()
+                        .child(empty_label),
+                ),
             );
         }
 
@@ -599,15 +654,25 @@ impl RenderOnce for Table {
                 striped_background
             };
             let hover_background = if row_selected {
-                theme.color.base_selection_hover
+                Hsla::from(theme.color.base_selection_hover)
             } else {
-                theme.color.base_simple_hover_solid
+                Hsla::from(theme.color.base_simple_hover_solid)
+            };
+            let (background, hover_background) = if scroll.is_some() {
+                (surface.blend(background), surface.blend(hover_background))
+            } else {
+                (background, hover_background)
             };
             // `.g-table__row_disabled { opacity: 0.3 }` — the whole row fades, the cell
             // colours themselves stay.
             let text_color: Hsla = theme.color.text_primary.into();
             let clickable =
                 !disabled && (selectable || on_select.is_some() || on_row_click.is_some());
+            let hovered_sticky = (!disabled && (clickable || row.interactive || hoverable))
+                .then_some(hover_background);
+            let row_group = scroll
+                .as_ref()
+                .map(|_| SharedString::from(format!("{id}-sticky-{}", row.id)));
 
             let element_id = ElementId::Name(format!("{id}-row-{}", row.id).into());
             let focus_handle = if clickable {
@@ -628,6 +693,9 @@ impl RenderOnce for Table {
                 .bg(background)
                 .text_color(text_color)
                 .when(disabled, |row_element| row_element.opacity(0.3))
+                .when_some(row_group.clone(), |row_element, name| {
+                    row_element.group(name)
+                })
                 .font_family(theme.body_font())
                 .border_b_1()
                 .border_color(if index + 1 < row_count {
@@ -676,7 +744,7 @@ impl RenderOnce for Table {
             }
 
             let mut cells = row.cells.into_iter();
-            for (column_index, column) in columns.iter().enumerate() {
+            let cells = columns.iter().enumerate().map(|(column_index, column)| {
                 let content = cells.next();
                 let align = column.align.physical(rtl);
                 let mut cell = cell_container(
@@ -687,7 +755,14 @@ impl RenderOnce for Table {
                     column_index + 1 == column_count,
                     rtl,
                 );
-                cell = column.layout(cell);
+                cell = column.layout(cell).when(column.sticky.is_some(), |cell| {
+                    cell.bg(background).when_some(
+                        hovered_sticky.zip(row_group.as_ref()),
+                        |cell, (hover, group)| {
+                            cell.group_hover(group.clone(), move |style| style.bg(hover))
+                        },
+                    )
+                });
                 if let Some(content) = content {
                     match content {
                         TableCell::Text(text) => {
@@ -698,13 +773,12 @@ impl RenderOnce for Table {
                         }
                     }
                 }
-                row_element = row_element.child(cell);
-            }
-
-            table = table.child(row_element);
+                (column.sticky, cell)
+            });
+            table = table.child(row_cells(row_element, cells, scroll.as_ref(), rtl));
         }
 
-        table
+        wrap(table)
     }
 }
 

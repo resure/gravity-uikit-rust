@@ -11,7 +11,8 @@ use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    Table, TableCell, TableCellAlign, TableColumn, TableRow, TableSize, h_flex, v_flex,
+    Table, TableCell, TableCellAlign, TableColumn, TableColumnSticky, TableRow, TableSize, h_flex,
+    v_flex,
 };
 
 use crate::viewport::horizontal_preview as table_frame;
@@ -135,6 +136,43 @@ impl Render for TableDemo {
         let empty = Table::new("table-empty")
             .columns([TableColumn::new("Name"), TableColumn::new("Status")])
             .empty_label("No services yet");
+        let select_sticky = cx.entity().downgrade();
+        let sticky = Table::new("table-sticky-columns")
+            .selectable(true)
+            .selected(self.selected.clone())
+            .on_select(move |id, _, cx| {
+                let _ = select_sticky.update(cx, |this: &mut TableDemo, cx| {
+                    this.selected = Some(id);
+                    cx.notify();
+                });
+            })
+            .columns([
+                TableColumn::new("Service")
+                    .width(px(112.0))
+                    .sticky(TableColumnSticky::Start),
+                TableColumn::new("Environment").min_width(px(220.0)),
+                TableColumn::new("Deployment").min_width(px(270.0)),
+                TableColumn::new("Availability zone").min_width(px(210.0)),
+                TableColumn::new("Status")
+                    .width(px(100.0))
+                    .sticky(TableColumnSticky::End),
+            ])
+            .rows([
+                TableRow::new("sticky-api").cells([
+                    "API",
+                    "Production",
+                    "API gateway",
+                    "eu-west-1",
+                    "Healthy",
+                ]),
+                TableRow::new("sticky-worker").cells([
+                    "Worker",
+                    "Staging",
+                    "Background jobs",
+                    "us-east-1",
+                    "Updating",
+                ]),
+            ]);
         let text_overflow = h_flex().items_start().gap(px(24.0)).children(
             [("Truncated text", false), ("Wrapped text", true)].map(|(label, wrap)| {
                 v_flex()
@@ -191,6 +229,12 @@ impl Render for TableDemo {
             )
             .child(table_frame("table-variants-viewport", variants))
             .child(table_frame("table-text-overflow-viewport", text_overflow))
+            .child(
+                v_flex()
+                    .gap(px(8.0))
+                    .child(Self::caption("Sticky columns", &theme))
+                    .child(sticky),
+            )
             .child(
                 div()
                     .text_variant(TextVariant::Body1, &theme)
