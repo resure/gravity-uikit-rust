@@ -348,6 +348,7 @@ type OpenChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 #[derive(Default)]
 struct DelayGroupState {
     active: Weak<RefCell<TooltipRuntime>>,
+    open_members: Vec<Weak<RefCell<TooltipRuntime>>>,
     warm_until: Option<Instant>,
 }
 
@@ -379,21 +380,49 @@ impl TooltipDelayGroup {
     }
 
     fn opened(&self, runtime: &Runtime, window: &mut Window, cx: &mut App) {
-        let previous = {
+        let member = Rc::downgrade(runtime);
+        let neighbours = {
             let mut state = self.state.borrow_mut();
+            let mut neighbours = Vec::new();
+            state.open_members.retain(|other| {
+                if Weak::ptr_eq(other, &member) {
+                    return false;
+                }
+                let Some(other) = other.upgrade() else {
+                    return false;
+                };
+                let is_open_here = {
+                    let state = other.borrow();
+                    state.open
+                        && !state.settings.disabled
+                        && state
+                            .settings
+                            .group
+                            .as_ref()
+                            .is_some_and(|group| Rc::ptr_eq(&group.state, &self.state))
+                };
+                if is_open_here {
+                    neighbours.push(other);
+                }
+                is_open_here
+            });
             state.warm_until = None;
-            std::mem::replace(&mut state.active, Rc::downgrade(runtime))
+            state.active = member.clone();
+            state.open_members.push(member);
+            neighbours
         };
-        if let Some(previous) = previous.upgrade()
-            && !Rc::ptr_eq(&previous, runtime)
-        {
-            TooltipRuntime::dismiss(&previous, window, cx);
+        for neighbour in neighbours {
+            TooltipRuntime::dismiss(&neighbour, window, cx);
         }
     }
 
     fn closed(&self, runtime: &Runtime) {
+        let member = Rc::downgrade(runtime);
         let mut state = self.state.borrow_mut();
-        if Weak::ptr_eq(&state.active, &Rc::downgrade(runtime)) {
+        state
+            .open_members
+            .retain(|other| other.strong_count() > 0 && !Weak::ptr_eq(other, &member));
+        if Weak::ptr_eq(&state.active, &member) {
             state.active = Weak::new();
             state.warm_until = Instant::now().checked_add(self.skip_delay);
         }

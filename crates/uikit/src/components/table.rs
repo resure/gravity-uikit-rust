@@ -34,7 +34,7 @@ use crate::theme::{ActiveTheme, Theme, direction, spacing};
 use crate::typography::{Text, TextWordBreak, collapse_html_whitespace};
 
 mod sticky;
-use sticky::StickyCells;
+use sticky::{StickyCells, StickyColors};
 
 /// The horizontal alignment of a [`TableColumn`] and its cells.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -511,18 +511,17 @@ fn cell_text(content: SharedString, align: TableCellAlign, word_wrap: bool) -> D
 
 fn row_cells<R: ParentElement>(
     row: R,
-    cells: impl IntoIterator<Item = (Option<TableColumnSticky>, Div)>,
+    cells: impl IntoIterator<Item = (Option<TableColumnSticky>, AnyElement)>,
     scroll: Option<&ScrollHandle>,
     rtl: bool,
+    colors: StickyColors,
 ) -> R {
     if let Some(scroll) = scroll {
         row.child(StickyCells {
-            cells: cells
-                .into_iter()
-                .map(|(side, cell)| (side, cell.into_any_element()))
-                .collect(),
+            cells: cells.into_iter().collect(),
             scroll: scroll.clone(),
             rtl,
+            colors,
         })
     } else {
         row.children(cells.into_iter().map(|(_, cell)| cell))
@@ -613,11 +612,20 @@ impl RenderOnce for Table {
                 )
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.color.text_primary)
-                .when(column.sticky.is_some(), |cell| cell.bg(surface))
                 .child(content);
-                (column.sticky, column.layout(cell))
+                (column.sticky, column.layout(cell).into_any_element())
             });
-            table = table.child(row_cells(header, cells, scroll.as_ref(), rtl));
+            table = table.child(row_cells(
+                header,
+                cells,
+                scroll.as_ref(),
+                rtl,
+                StickyColors {
+                    row: None,
+                    pinned: surface,
+                    hover: None,
+                },
+            ));
         }
 
         if rows.is_empty() {
@@ -668,11 +676,8 @@ impl RenderOnce for Table {
             let text_color: Hsla = theme.color.text_primary.into();
             let clickable =
                 !disabled && (selectable || on_select.is_some() || on_row_click.is_some());
-            let hovered_sticky = (!disabled && (clickable || row.interactive || hoverable))
+            let hover = (!disabled && (clickable || row.interactive || hoverable))
                 .then_some(hover_background);
-            let row_group = scroll
-                .as_ref()
-                .map(|_| SharedString::from(format!("{id}-sticky-{}", row.id)));
 
             let element_id = ElementId::Name(format!("{id}-row-{}", row.id).into());
             let focus_handle = if clickable {
@@ -684,18 +689,29 @@ impl RenderOnce for Table {
             let row_id = row.id.clone();
             let select_handler = on_select.clone();
             let click_handler = on_row_click.clone();
+            let activate_row = clickable.then(|| {
+                Rc::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    if let Some(handler) = &click_handler {
+                        handler(row_id.clone(), window, cx);
+                    }
+                    if selectable && let Some(handler) = &select_handler {
+                        handler(row_id.clone(), window, cx);
+                    }
+                })
+            });
+            let middle_click = on_row_middle_click.as_ref().filter(|_| !disabled);
 
             let mut row_element = h_flex()
                 .id(element_id)
                 .w_full()
                 .when(rtl, Styled::flex_row_reverse)
                 .items_center()
-                .bg(background)
+                .when(scroll.is_none(), |row| {
+                    row.bg(background)
+                        .when_some(hover, |row, color| row.hover(move |style| style.bg(color)))
+                })
                 .text_color(text_color)
                 .when(disabled, |row_element| row_element.opacity(0.3))
-                .when_some(row_group.clone(), |row_element, name| {
-                    row_element.group(name)
-                })
                 .font_family(theme.body_font())
                 .border_b_1()
                 .border_color(if index + 1 < row_count {
@@ -712,30 +728,15 @@ impl RenderOnce for Table {
 
             if disabled {
                 row_element = row_element.cursor_default();
-            } else if clickable {
-                row_element = row_element
-                    .cursor_pointer()
-                    .hover(move |row_element| row_element.bg(hover_background))
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        if let Some(handler) = &click_handler {
-                            handler(row_id.clone(), window, cx);
-                        }
-                        if selectable {
-                            if let Some(handler) = &select_handler {
-                                handler(row_id.clone(), window, cx);
-                            }
-                        }
-                    });
-            } else if row.interactive {
-                row_element = row_element
-                    .cursor_pointer()
-                    .hover(move |row_element| row_element.bg(hover_background));
-            } else if hoverable {
+            } else if clickable || row.interactive {
+                row_element = row_element.cursor_pointer();
+            }
+            if let Some(activate) = activate_row.clone() {
                 row_element =
-                    row_element.hover(move |row_element| row_element.bg(hover_background));
+                    row_element.on_click(move |event, window, cx| activate(event, window, cx));
             }
 
-            if !disabled && let Some(handler) = on_row_middle_click.clone() {
+            if let Some(handler) = middle_click.cloned() {
                 let row_id = row.id.clone();
                 row_element =
                     row_element.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
@@ -755,14 +756,7 @@ impl RenderOnce for Table {
                     column_index + 1 == column_count,
                     rtl,
                 );
-                cell = column.layout(cell).when(column.sticky.is_some(), |cell| {
-                    cell.bg(background).when_some(
-                        hovered_sticky.zip(row_group.as_ref()),
-                        |cell, (hover, group)| {
-                            cell.group_hover(group.clone(), move |style| style.bg(hover))
-                        },
-                    )
-                });
+                cell = column.layout(cell);
                 if let Some(content) = content {
                     match content {
                         TableCell::Text(text) => {
@@ -773,9 +767,48 @@ impl RenderOnce for Table {
                         }
                     }
                 }
-                (column.sticky, cell)
+                let element = if column.sticky.is_some() {
+                    let mut pinned = cell.id(("sticky-cell", column_index));
+                    if disabled {
+                        pinned = pinned.cursor_default();
+                    } else if clickable || row.interactive {
+                        pinned = pinned.cursor_pointer();
+                    }
+                    if let Some(activate) = activate_row.clone() {
+                        pinned =
+                            pinned.on_click(move |event, window, cx| activate(event, window, cx));
+                    }
+                    if let Some(focus) = focus_handle.clone() {
+                        pinned = pinned.on_mouse_down(MouseButton::Left, move |_, window, _| {
+                            if !window.default_prevented() {
+                                window.focus(&focus);
+                                window.prevent_default();
+                            }
+                        });
+                    }
+                    if let Some(handler) = middle_click.cloned() {
+                        let id = row.id.clone();
+                        pinned = pinned.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                            handler(id.clone(), window, cx)
+                        });
+                    }
+                    pinned.into_any_element()
+                } else {
+                    cell.into_any_element()
+                };
+                (column.sticky, element)
             });
-            table = table.child(row_cells(row_element, cells, scroll.as_ref(), rtl));
+            table = table.child(row_cells(
+                row_element,
+                cells,
+                scroll.as_ref(),
+                rtl,
+                StickyColors {
+                    row: Some(background),
+                    pinned: background,
+                    hover,
+                },
+            ));
         }
 
         wrap(table)
