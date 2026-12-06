@@ -759,6 +759,7 @@ impl ToasterHost {
                     .top(px(16.0))
                     .when(rtl, |button| button.left(px(16.0)))
                     .when(!rtl, |button| button.right(px(16.0)))
+                    .capture_any_mouse_down(|_, window, _| window.prevent_default())
                     .child(
                         Button::icon("toast-close", IconName::Xmark)
                             .view(ButtonView::Flat)
@@ -802,7 +803,7 @@ impl ToasterHost {
                     let on_click = action.on_click.clone();
                     let remove_after_click = action.remove_after_click;
                     let host = host.clone();
-                    Button::new(format!("toast-action-{index}"))
+                    let button = Button::new(format!("toast-action-{index}"))
                         .label(action.label.clone())
                         .view(action.view)
                         .size(ButtonSize::L)
@@ -821,8 +822,16 @@ impl ToasterHost {
                             if remove_after_click {
                                 host.update(cx, |host, cx| host.dismiss(instance, cx));
                             }
-                        })
-                        .into_any_element()
+                        });
+                    if remove_after_click {
+                        div()
+                            .max_w_full()
+                            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                            .child(button)
+                            .into_any_element()
+                    } else {
+                        button.into_any_element()
+                    }
                 })
                 .collect(),
         };
