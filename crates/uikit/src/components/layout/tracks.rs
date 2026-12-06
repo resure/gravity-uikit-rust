@@ -63,6 +63,18 @@ pub enum GridAutoFlow {
     #[default]
     Row,
     Column,
+    RowDense,
+    ColumnDense,
+}
+
+impl GridAutoFlow {
+    fn is_column(self) -> bool {
+        matches!(self, Self::Column | Self::ColumnDense)
+    }
+
+    fn is_dense(self) -> bool {
+        matches!(self, Self::RowDense | Self::ColumnDense)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -221,6 +233,36 @@ pub(super) struct CellPlacement {
     pub columns: Range<usize>,
 }
 
+#[derive(Clone)]
+pub(super) enum CellRequest {
+    Fixed(CellPlacement),
+    Auto { rows: usize, columns: usize },
+}
+
+impl Default for CellRequest {
+    fn default() -> Self {
+        Self::Auto {
+            rows: 1,
+            columns: 1,
+        }
+    }
+}
+
+impl CellPlacement {
+    fn cells(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.rows
+            .clone()
+            .flat_map(|row| self.columns.clone().map(move |column| (row, column)))
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.rows.start < other.rows.end
+            && other.rows.start < self.rows.end
+            && self.columns.start < other.columns.end
+            && other.columns.start < self.columns.end
+    }
+}
+
 struct TrackCell {
     child: AnyElement,
     placement: CellPlacement,
@@ -243,7 +285,7 @@ impl TrackGrid {
         columns: Vec<GridTrack>,
         mut rows: Vec<GridTrack>,
         minimum_rows: usize,
-        children: impl IntoIterator<Item = (Option<CellPlacement>, AnyElement)>,
+        children: impl IntoIterator<Item = (CellRequest, AnyElement)>,
         gaps: Size<Pixels>,
         definite_height: bool,
         content_size: Size<Option<Pixels>>,
@@ -253,24 +295,31 @@ impl TrackGrid {
         let placements: Vec<_> = children.iter().map(|(at, _)| at.clone()).collect();
         let columns_count = placements
             .iter()
-            .flatten()
-            .map(|at| at.columns.end)
+            .map(|at| match at {
+                CellRequest::Fixed(at) => at.columns.end,
+                CellRequest::Auto { columns, .. } if !automatic.flow.is_column() => *columns,
+                _ => 0,
+            })
             .max()
             .unwrap_or_default()
             .max(columns.len())
             .max(1);
         let rows_count = placements
             .iter()
-            .flatten()
-            .map(|at| at.rows.end)
+            .map(|at| match at {
+                CellRequest::Fixed(at) => at.rows.end,
+                CellRequest::Auto { rows, .. } if automatic.flow.is_column() => *rows,
+                _ => 0,
+            })
             .max()
             .unwrap_or_default()
             .max(rows.len())
             .max(minimum_rows)
             .max(1);
-        let lanes = match automatic.flow {
-            GridAutoFlow::Row => columns_count,
-            GridAutoFlow::Column => rows_count,
+        let lanes = if automatic.flow.is_column() {
+            rows_count
+        } else {
+            columns_count
         };
         let cells: Vec<_> = placements_with_auto(placements, lanes, automatic.flow)
             .into_iter()
@@ -317,39 +366,63 @@ impl TrackGrid {
 }
 
 fn placements_with_auto(
-    placements: Vec<Option<CellPlacement>>,
+    placements: Vec<CellRequest>,
     lanes: usize,
     flow: GridAutoFlow,
 ) -> Vec<CellPlacement> {
-    let mut occupied: HashSet<_> = placements
+    let mut spans: Vec<_> = placements
         .iter()
-        .flatten()
-        .flat_map(|at| {
-            at.rows
-                .clone()
-                .flat_map(|row| at.columns.clone().map(move |col| (row, col)))
+        .filter_map(|at| match at {
+            CellRequest::Fixed(at) => Some(at.clone()),
+            CellRequest::Auto { .. } => None,
         })
         .collect();
+    let mut occupied = HashSet::new();
     let mut cursor = 0;
     placements
         .into_iter()
-        .map(|placement| {
-            placement.unwrap_or_else(|| {
-                loop {
-                    let (line, position) = (cursor / lanes, cursor % lanes);
-                    let (row, col) = match flow {
-                        GridAutoFlow::Row => (line, position),
-                        GridAutoFlow::Column => (position, line),
-                    };
-                    cursor += 1;
-                    if occupied.insert((row, col)) {
-                        return CellPlacement {
-                            rows: row..row + 1,
-                            columns: col..col + 1,
-                        };
-                    }
+        .map(|request| {
+            let (rows, columns) = match request {
+                CellRequest::Fixed(at) => return at,
+                CellRequest::Auto { rows, columns } => (rows, columns),
+            };
+            if flow.is_dense() {
+                cursor = 0;
+            }
+            let lane_span = if flow.is_column() { rows } else { columns };
+            loop {
+                let (line, position) = (cursor / lanes, cursor % lanes);
+                if position + lane_span > lanes {
+                    cursor += lanes - position;
+                    continue;
                 }
-            })
+                cursor += 1;
+                let (row, column) = if flow.is_column() {
+                    (position, line)
+                } else {
+                    (line, position)
+                };
+                let at = CellPlacement {
+                    rows: row..row + rows,
+                    columns: column..column + columns,
+                };
+                let hits_single = if rows * columns <= occupied.len() {
+                    at.cells().any(|cell| occupied.contains(&cell))
+                } else {
+                    occupied
+                        .iter()
+                        .any(|(row, column)| at.rows.contains(row) && at.columns.contains(column))
+                };
+                if hits_single || spans.iter().any(|span| at.overlaps(span)) {
+                    continue;
+                }
+                if rows == 1 && columns == 1 {
+                    occupied.insert((row, column));
+                } else {
+                    spans.push(at.clone());
+                }
+                return at;
+            }
         })
         .collect()
 }
@@ -1261,8 +1334,16 @@ mod tests {
             rows: 0..2,
             columns: 1..2,
         };
-        let placements =
-            placements_with_auto(vec![None, Some(named), None, None], 2, GridAutoFlow::Row);
+        let placements = placements_with_auto(
+            vec![
+                CellRequest::default(),
+                CellRequest::Fixed(named),
+                CellRequest::default(),
+                CellRequest::default(),
+            ],
+            2,
+            GridAutoFlow::Row,
+        );
         assert_eq!(placements[0].rows, 0..1);
         assert_eq!(placements[2].rows, 1..2);
         assert_eq!(placements[2].columns, 0..1);
@@ -1276,7 +1357,14 @@ mod tests {
             columns: 1..2,
         };
         let placements = placements_with_auto(
-            vec![None, None, Some(named), None, None, None],
+            vec![
+                CellRequest::default(),
+                CellRequest::default(),
+                CellRequest::Fixed(named),
+                CellRequest::default(),
+                CellRequest::default(),
+                CellRequest::default(),
+            ],
             2,
             GridAutoFlow::Column,
         );
@@ -1285,5 +1373,35 @@ mod tests {
             .map(|placement| (placement.rows.start, placement.columns.start))
             .collect();
         assert_eq!(positions, [(0, 0), (1, 0), (0, 1), (0, 2), (1, 2), (0, 3)]);
+    }
+
+    #[test]
+    fn dense_flow_fills_holes_left_by_earlier_spanning_cells() {
+        for (flow, dense) in [
+            (GridAutoFlow::Row, GridAutoFlow::RowDense),
+            (GridAutoFlow::Column, GridAutoFlow::ColumnDense),
+        ] {
+            let wide = if flow.is_column() {
+                CellRequest::Auto {
+                    rows: 2,
+                    columns: 1,
+                }
+            } else {
+                CellRequest::Auto {
+                    rows: 1,
+                    columns: 2,
+                }
+            };
+            let children = vec![wide.clone(), wide, CellRequest::default()];
+            let sparse = placements_with_auto(children.clone(), 3, flow);
+            let dense = placements_with_auto(children, 3, dense);
+            if flow.is_column() {
+                assert_eq!((sparse[2].rows.start, sparse[2].columns.start), (2, 1));
+                assert_eq!((dense[2].rows.start, dense[2].columns.start), (2, 0));
+            } else {
+                assert_eq!((sparse[2].rows.start, sparse[2].columns.start), (1, 2));
+                assert_eq!((dense[2].rows.start, dense[2].columns.start), (0, 2));
+            }
+        }
     }
 }

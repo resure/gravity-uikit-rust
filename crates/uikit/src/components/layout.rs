@@ -371,7 +371,48 @@ pub struct Grid {
     areas: Responsive<GridAreas>,
     gaps: LayoutGaps,
     style: StyleRefinement,
-    children: Vec<(Option<Responsive<SharedString>>, AnyElement)>,
+    children: Vec<(GridChild, AnyElement)>,
+}
+
+enum GridChild {
+    Auto,
+    Named(Responsive<SharedString>),
+    Span {
+        rows: Responsive<u16>,
+        columns: Responsive<u16>,
+    },
+}
+
+impl GridChild {
+    fn named_area<'a>(
+        &self,
+        breakpoint: Breakpoint,
+        areas: Option<&'a GridAreas>,
+    ) -> Option<&'a (std::ops::Range<i16>, std::ops::Range<i16>)> {
+        let Self::Named(names) = self else {
+            return None;
+        };
+        areas?.cells.get(names.resolve(breakpoint)?.as_ref())
+    }
+
+    fn placement(&self, breakpoint: Breakpoint, areas: Option<&GridAreas>) -> tracks::CellRequest {
+        if let Some((rows, columns)) = self.named_area(breakpoint, areas) {
+            tracks::CellRequest::Fixed(tracks::CellPlacement {
+                rows: (rows.start - 1) as usize..(rows.end - 1) as usize,
+                columns: (columns.start - 1) as usize..(columns.end - 1) as usize,
+            })
+        } else if let Self::Span { rows, columns } = self {
+            let span = |count: &Responsive<u16>| {
+                usize::from(count.resolve(breakpoint).copied().unwrap_or(1).max(1))
+            };
+            tracks::CellRequest::Auto {
+                rows: span(rows),
+                columns: span(columns),
+            }
+        } else {
+            tracks::CellRequest::default()
+        }
+    }
 }
 
 impl Grid {
@@ -458,7 +499,25 @@ impl Grid {
         names: Responsive<SharedString>,
         child: impl IntoElement,
     ) -> Self {
-        self.children.push((Some(names), child.into_any_element()));
+        self.children
+            .push((GridChild::Named(names), child.into_any_element()));
+        self
+    }
+
+    /// Auto-place a child across the given number of rows and columns at each breakpoint.
+    pub fn spanning(
+        mut self,
+        rows: impl Into<Responsive<u16>>,
+        columns: impl Into<Responsive<u16>>,
+        child: impl IntoElement,
+    ) -> Self {
+        self.children.push((
+            GridChild::Span {
+                rows: rows.into(),
+                columns: columns.into(),
+            },
+            child.into_any_element(),
+        ));
         self
     }
 
@@ -493,7 +552,8 @@ impl Grid {
     }
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
-        self.children.push((None, child.into_any_element()));
+        self.children
+            .push((GridChild::Auto, child.into_any_element()));
         self
     }
 
@@ -501,7 +561,7 @@ impl Grid {
         self.children.extend(
             children
                 .into_iter()
-                .map(|child| (None, child.into_any_element())),
+                .map(|child| (GridChild::Auto, child.into_any_element())),
         );
         self
     }
@@ -549,7 +609,16 @@ impl RenderOnce for Grid {
                 .copied()
                 .unwrap_or_default(),
         };
-        if column_tracks.is_some() || row_tracks.is_some() || custom_auto || !items.is_stretched() {
+        let has_spans = self
+            .children
+            .iter()
+            .any(|(placement, _)| matches!(placement, GridChild::Span { .. }));
+        if column_tracks.is_some()
+            || row_tracks.is_some()
+            || custom_auto
+            || has_spans
+            || !items.is_stretched()
+        {
             let align_content = self.style.align_content;
             let implicit_column = auto_columns.unwrap_or(if custom_auto {
                 GridTrack::Auto
@@ -580,17 +649,10 @@ impl RenderOnce for Grid {
                 .gaps
                 .resolved(breakpoint, cx)
                 .map(|gap| gap.unwrap_or_default());
-            let children = self.children.into_iter().map(|(names, child)| {
-                let placement = names
-                    .as_ref()
-                    .and_then(|names| names.resolve(breakpoint))
-                    .and_then(|name| areas?.cells.get(name.as_ref()))
-                    .map(|(rows, columns)| tracks::CellPlacement {
-                        rows: (rows.start - 1) as usize..(rows.end - 1) as usize,
-                        columns: (columns.start - 1) as usize..(columns.end - 1) as usize,
-                    });
-                (placement, child)
-            });
+            let children = self
+                .children
+                .into_iter()
+                .map(|(placement, child)| (placement.placement(breakpoint, areas), child));
             return div()
                 .flex()
                 .flex_col()
@@ -622,12 +684,8 @@ impl RenderOnce for Grid {
         if let Some(rows) = self.rows.resolve(breakpoint).copied() {
             grid = grid.grid_rows(rows);
         }
-        let children = self.children.into_iter().map(|(names, child)| {
-            let Some((rows, columns)) = names
-                .as_ref()
-                .and_then(|names| names.resolve(breakpoint))
-                .and_then(|name| areas?.cells.get(name.as_ref()))
-            else {
+        let children = self.children.into_iter().map(|(placement, child)| {
+            let Some((rows, columns)) = placement.named_area(breakpoint, areas) else {
                 return child;
             };
             div()

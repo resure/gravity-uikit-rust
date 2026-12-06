@@ -294,6 +294,19 @@ fn implicit_tracks(cx: &App) -> impl IntoElement {
                 .gap(spacing::X2)
                 .children(["One", "Two", "Three"].map(cell)),
         )
+        .child(Text::new("Responsive dense placement").variant(TextVariant::Subheader2))
+        .child(
+            Grid::new()
+                .column_tracks(vec![GridTrack::Fixed(px(60.0)); 3])
+                .auto_rows(GridTrack::Fixed(px(32.0)))
+                .auto_flow(
+                    Responsive::new(GridAutoFlow::Row).at(Breakpoint::M, GridAutoFlow::RowDense),
+                )
+                .gap(px(6.0))
+                .spanning(1, 2, cell("One"))
+                .spanning(1, 2, cell("Two"))
+                .child(cell("Three")),
+        )
 }
 
 fn rtl_grid(cx: &App) -> impl IntoElement {
