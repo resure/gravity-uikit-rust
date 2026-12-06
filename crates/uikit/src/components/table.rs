@@ -30,6 +30,7 @@ use gpui::{
 
 use crate::styling::{h_flex, keyed_focus_handle, v_flex};
 use crate::theme::{ActiveTheme, Theme, direction, spacing};
+use crate::typography::{Text, TextWordBreak, collapse_html_whitespace};
 
 /// The horizontal alignment of a [`TableColumn`] and its cells.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -288,6 +289,7 @@ pub struct Table {
     size: TableSize,
     striped: bool,
     fit_columns: bool,
+    word_wrap: bool,
     hoverable: bool,
     selectable: bool,
     selected: Option<SharedString>,
@@ -308,6 +310,7 @@ impl Table {
             size: TableSize::M,
             striped: false,
             fit_columns: false,
+            word_wrap: false,
             hoverable: true,
             selectable: false,
             selected: None,
@@ -357,6 +360,11 @@ impl Table {
     /// Sizes the table to its columns when all column widths are fixed.
     pub fn fit_columns(mut self, fit: bool) -> Self {
         self.fit_columns = fit;
+        self
+    }
+
+    pub fn word_wrap(mut self, wrap: bool) -> Self {
+        self.word_wrap = wrap;
         self
     }
 
@@ -425,6 +433,7 @@ impl fmt::Debug for Table {
             .field("rows", &self.rows)
             .field("size", &self.size)
             .field("striped", &self.striped)
+            .field("word_wrap", &self.word_wrap)
             .field("selectable", &self.selectable)
             .field("selected", &self.selected)
             .finish_non_exhaustive()
@@ -471,6 +480,24 @@ fn cell_container(
     }
 }
 
+fn cell_text(content: SharedString, align: TableCellAlign, word_wrap: bool) -> Div {
+    let text = div().w_full().min_w_0().text_align(align.text_align());
+    if word_wrap {
+        text.child(
+            Text::new(content)
+                .inherit_typography()
+                .inherit_color()
+                .word_break(TextWordBreak::BreakWord),
+        )
+    } else {
+        // GPUI skips width-dependent remeasurement when nowrap is active.
+        text.overflow_hidden()
+            .whitespace_normal()
+            .text_ellipsis()
+            .child(collapse_html_whitespace(content))
+    }
+}
+
 impl RenderOnce for Table {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -483,6 +510,7 @@ impl RenderOnce for Table {
             size,
             striped,
             fit_columns,
+            word_wrap,
             hoverable,
             selectable,
             selected,
@@ -521,10 +549,7 @@ impl RenderOnce for Table {
             for (column_index, column) in columns.iter().enumerate() {
                 let align = column.align.physical(rtl);
                 let content = header_cells.remove(&column_index).unwrap_or_else(|| {
-                    div()
-                        .text_align(align.text_align())
-                        .child(column.title.clone())
-                        .into_any_element()
+                    cell_text(column.title.clone(), align, word_wrap).into_any_element()
                 });
                 let cell = cell_container(
                     &theme,
@@ -666,14 +691,7 @@ impl RenderOnce for Table {
                 if let Some(content) = content {
                     match content {
                         TableCell::Text(text) => {
-                            cell = cell.child(
-                                div()
-                                    .text_align(align.text_align())
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(text),
-                            );
+                            cell = cell.child(cell_text(text, align, word_wrap))
                         }
                         TableCell::Element(element) => {
                             cell = cell.child(element);

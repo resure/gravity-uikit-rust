@@ -135,6 +135,26 @@ impl Render for TableDemo {
         let empty = Table::new("table-empty")
             .columns([TableColumn::new("Name"), TableColumn::new("Status")])
             .empty_label("No services yet");
+        let text_overflow = h_flex().items_start().gap(px(24.0)).children(
+            [("Truncated text", false), ("Wrapped text", true)].map(|(label, wrap)| {
+                v_flex()
+                    .gap(px(8.0))
+                    .child(Self::caption(label, &theme))
+                    .child(
+                        Table::new(format!("table-text-overflow-{wrap}"))
+                            .fit_columns(true)
+                            .word_wrap(wrap)
+                            .columns([
+                                TableColumn::new("Deployment identifier").width(px(128.0)),
+                                TableColumn::new("Description").width(px(160.0)),
+                            ])
+                            .row(TableRow::new("forwarder").cells([
+                                "eventforwarderproductionuseast1",
+                                "Replicates events to the analytics pipeline.",
+                            ])),
+                    )
+            }),
+        );
         let variants = h_flex()
             .items_start()
             .flex_shrink_0()
@@ -170,12 +190,13 @@ impl Render for TableDemo {
                     .child(table_frame("service-table-viewport", services)),
             )
             .child(table_frame("table-variants-viewport", variants))
+            .child(table_frame("table-text-overflow-viewport", text_overflow))
             .child(
                 div()
                     .text_variant(TextVariant::Body1, &theme)
                     .text_color(theme.color.text_secondary)
                     .child(format!(
-                        "Selected: {} — Table is a documented library extension (no @gravity-ui/uikit Table)",
+                        "Selected: {}",
                         self.selected
                             .as_ref()
                             .map(|value| value.to_string())
