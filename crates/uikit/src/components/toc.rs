@@ -3,33 +3,29 @@
 //! Ported from `@gravity-ui/uikit` v8.3.0 `src/components/Toc/`: `Toc.tsx`, `types.ts`,
 //! `TocSections/TocSections.tsx` (+ SCSS) and `TocItem/TocItem.tsx` (+ SCSS, CSS block
 //! `.g-toc-item`). Structure and metrics follow the SCSS: every link is a flex row with
-//! `6px 6px` block/inline-end padding, `12px * depth` inline-start padding, a 2px inline-start
+//! 6px block padding, `12px * depth` inline-start padding, a 2px inline-start
 //! border (`line-generic`, `line-brand` when active), `body-1` text, `text-secondary` colour
-//! (`text-primary` active, `text-complementary` on hover) and a minimum height of 18px. Nesting
+//! (`text-primary` active, `text-complementary` on hover) and a minimum row height of 30px. Nesting
 //! is rendered from `TocItem::children` up to the web depth limit of 6 levels.
 //!
 //! Deviations from web:
 //!
-//! * Items take any GPUI element as content ([`TocItem::new`] accepts `impl IntoElement`); the
-//!   web accepts a React node. `href` navigation is not implemented — the active value changes via
-//!   [`Toc::on_update`] / [`Toc::on_item_click`], matching the port-wide "links call on_click"
-//!   rule.
-//! * The web scrolls the `<ul>` (`overflow: hidden auto`); scrolling is left to the parent
-//!   container in GPUI.
-//! * The `:focus-visible` outline (`outline-offset: -2px`, `calc(focus-border-radius + 2px)`) is
-//!   approximated with the theme's 2px focus-ring shadow.
+//! * Applications handle item destinations through [`Toc::on_navigate`].
+//! * Give the contents a maximum height to scroll independently. Tab navigation reveals
+//!   the focused row and draws the inset keyboard outline.
 //! * No `aria-current`/`data-qa` attributes.
 
-use std::fmt;
-use std::rc::Rc;
+use std::{cell::Cell, fmt, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, IntoElement, RenderOnce, SharedString, Styled,
-    Window, div, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, ElementId, IntoElement, KeyboardButton,
+    KeyboardClickEvent, Pixels, RenderOnce, ScrollHandle, SharedString, Styled, Window, canvas,
+    div, prelude::*, px,
 };
 
-use crate::styling::{keyed_focus_handle, v_flex};
-use crate::theme::{ActiveTheme, Theme, spacing};
+use crate::components::scrollbar::{ScrollbarState, vertical_scrollbar_with_direction};
+use crate::styling::{keyboard_focus_ring, keyed_focus_handle, v_flex};
+use crate::theme::{ActiveTheme, Theme, direction, spacing};
 
 /// The maximum depth rendered by the web component (`TocSections` stops at `depth > 6`).
 pub const TOC_MAX_DEPTH: usize = 6;
@@ -37,6 +33,7 @@ pub const TOC_MAX_DEPTH: usize = 6;
 /// One entry of a [`Toc`] (Gravity `TocItem`).
 pub struct TocItem {
     value: Option<SharedString>,
+    href: Option<SharedString>,
     content: AnyElement,
     children: Vec<TocItem>,
 }
@@ -46,6 +43,7 @@ impl TocItem {
     pub fn new(content: impl IntoElement) -> Self {
         Self {
             value: None,
+            href: None,
             content: content.into_any_element(),
             children: Vec::new(),
         }
@@ -54,6 +52,11 @@ impl TocItem {
     /// The value reported by [`Toc::on_update`] when the item is activated.
     pub fn value(mut self, value: impl Into<SharedString>) -> Self {
         self.value = Some(value.into());
+        self
+    }
+
+    pub fn href(mut self, href: impl Into<SharedString>) -> Self {
+        self.href = Some(href.into());
         self
     }
 
@@ -74,6 +77,7 @@ impl fmt::Debug for TocItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TocItem")
             .field("value", &self.value)
+            .field("href", &self.href)
             .field("children", &self.children.len())
             .finish_non_exhaustive()
     }
@@ -99,8 +103,10 @@ pub struct Toc {
     id: SharedString,
     items: Vec<TocItem>,
     value: Option<SharedString>,
+    max_height: Option<Pixels>,
     on_update: Option<TocUpdateHandler>,
     on_item_click: Option<TocClickHandler>,
+    on_navigate: Option<TocUpdateHandler>,
 }
 
 impl Toc {
@@ -110,8 +116,10 @@ impl Toc {
             id: id.into(),
             items: Vec::new(),
             value: None,
+            max_height: None,
             on_update: None,
             on_item_click: None,
+            on_navigate: None,
         }
     }
 
@@ -133,6 +141,12 @@ impl Toc {
         self
     }
 
+    /// Give the contents a height limit so rows scroll within the navigation list.
+    pub fn max_height(mut self, height: impl Into<Pixels>) -> Self {
+        self.max_height = Some(height.into());
+        self
+    }
+
     /// Called with the item value when an item with one is activated (Gravity `onUpdate`).
     pub fn on_update(
         mut self,
@@ -148,6 +162,14 @@ impl Toc {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_item_click = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_navigate(
+        mut self,
+        handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_navigate = Some(Rc::new(handler));
         self
     }
 }
@@ -168,124 +190,235 @@ fn depth_padding(depth: usize) -> gpui::Pixels {
     spacing::X3 * (depth as f32)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_level(
-    items: Vec<TocItem>,
-    depth: usize,
-    parent_id: &SharedString,
-    path: &str,
-    theme: &Theme,
-    active: &Option<SharedString>,
-    on_update: Option<&TocUpdateHandler>,
-    on_item_click: Option<&TocClickHandler>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Div {
-    let mut level = v_flex().w_full();
-    if depth > TOC_MAX_DEPTH {
-        return level;
+struct TocRows<'a> {
+    id: &'a SharedString,
+    active: Option<&'a SharedString>,
+    on_update: Option<&'a TocUpdateHandler>,
+    on_item_click: Option<&'a TocClickHandler>,
+    on_navigate: Option<&'a TocUpdateHandler>,
+    theme: &'a Theme,
+    rtl: bool,
+    rows: Vec<AnyElement>,
+    focused_row: Option<usize>,
+}
+
+impl TocRows<'_> {
+    fn append(
+        &mut self,
+        items: Vec<TocItem>,
+        depth: usize,
+        path: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for (index, item) in items.into_iter().enumerate() {
+            let item_path = if path.is_empty() {
+                index.to_string()
+            } else {
+                format!("{path}-{index}")
+            };
+            let element_id = ElementId::Name(format!("{}-item-{item_path}", self.id).into());
+            let (focus, is_focused) = keyed_focus_handle(element_id.clone(), window, cx);
+            let focus = focus.tab_stop(true);
+            if is_focused {
+                self.focused_row = Some(self.rows.len());
+            }
+            let active = item
+                .value
+                .as_ref()
+                .is_some_and(|value| Some(value) == self.active);
+            let colors = &self.theme.color;
+            let base_color = if active {
+                colors.text_primary
+            } else {
+                colors.text_secondary
+            };
+            let border_color = if active {
+                colors.line_brand
+            } else {
+                colors.line_generic
+            };
+
+            let mut link = div()
+                .id(element_id)
+                .relative()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .min_h(px(30.0))
+                .py(px(6.0))
+                // TocItem.scss leaves its physical left padding in place in RTL.
+                .when_else(
+                    self.rtl,
+                    |link| link.pl(spacing::X3).pr(depth_padding(depth) + px(2.0)),
+                    |link| link.pr(px(6.0)).pl(depth_padding(depth) + px(2.0)),
+                )
+                .rounded(px(4.0))
+                .text_color(base_color)
+                .font_family(self.theme.body_font())
+                .text_size(self.theme.typography.body_1.font_size)
+                .line_height(self.theme.typography.body_1.line_height)
+                .cursor_pointer()
+                .track_focus(&focus)
+                .child(
+                    div()
+                        .absolute()
+                        .when_else(self.rtl, Styled::right_0, Styled::left_0)
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.0))
+                        .bg(border_color),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .when(self.rtl, |content| {
+                            content.flex().flex_row_reverse().text_right()
+                        })
+                        .child(div().min_w_0().max_w_full().child(item.content)),
+                );
+
+            if !active {
+                link = link.hover(|style| style.text_color(colors.text_complementary));
+            }
+
+            let update = self.on_update.cloned();
+            let click = self.on_item_click.cloned();
+            let navigate = self.on_navigate.cloned();
+            let value = item.value;
+            let href = item.href;
+            if update.is_some() || click.is_some() || href.is_some() && navigate.is_some() {
+                let has_href = href.is_some();
+                let activate = Rc::new(
+                    move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        if let Some(handler) = &click {
+                            handler(event, window, cx);
+                        }
+                        if let (Some(value), Some(handler)) = (value.as_ref(), &update) {
+                            handler(value.clone(), window, cx);
+                        }
+                        if let (Some(href), Some(handler)) = (href.as_ref(), &navigate) {
+                            handler(href.clone(), window, cx);
+                        }
+                    },
+                );
+                let pointer_activate = activate.clone();
+                let bounds = Rc::new(Cell::new(Bounds::default()));
+                let measure = bounds.clone();
+                let handle = focus.clone();
+                link = link
+                    .child(
+                        canvas(move |bounds, _, _| measure.set(bounds), |_, (), _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    )
+                    .on_click(move |event, window, cx| {
+                        if matches!(event, ClickEvent::Mouse(_)) {
+                            pointer_activate(event, window, cx);
+                        }
+                    })
+                    .on_key_down(move |event, window, cx| {
+                        if event.keystroke.modifiers.modified()
+                            || !handle.is_focused(window)
+                            || window.default_prevented()
+                        {
+                            return;
+                        }
+                        let button = match event.keystroke.key.as_str() {
+                            "enter" => KeyboardButton::Enter,
+                            "space" if !has_href => KeyboardButton::Space,
+                            _ => return,
+                        };
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        activate(
+                            &ClickEvent::Keyboard(KeyboardClickEvent {
+                                button,
+                                bounds: bounds.get(),
+                            }),
+                            window,
+                            cx,
+                        );
+                    });
+            }
+            self.rows.push(
+                keyboard_focus_ring(link, &focus, colors.line_focus, px(-2.0), window, cx)
+                    .into_any_element(),
+            );
+
+            if depth < TOC_MAX_DEPTH {
+                self.append(item.children, depth + 1, &item_path, window, cx);
+            }
+        }
     }
+}
 
-    for (index, item) in items.into_iter().enumerate() {
-        let item_path = if path.is_empty() {
-            format!("{index}")
-        } else {
-            format!("{path}-{index}")
-        };
-        let element_id = ElementId::Name(format!("{parent_id}-item-{item_path}").into());
-        let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
-        let focus_ring = theme.shadows.focus_ring.clone();
-        let is_active = match (&item.value, active) {
-            (Some(value), Some(active)) => value == active,
-            _ => false,
-        };
-        let base_color = if is_active {
-            theme.color.text_primary
-        } else {
-            theme.color.text_secondary
-        };
-        let hover_color = theme.color.text_complementary;
-        let border_color = if is_active {
-            theme.color.line_brand
-        } else {
-            theme.color.line_generic
-        };
-
-        let mut link = div()
-            .id(element_id)
-            .flex()
-            .items_center()
-            .min_h(px(18.0))
-            .pt(px(6.0))
-            .pb(px(6.0))
-            .pr(px(6.0))
-            .pl(depth_padding(depth))
-            .border_l_2()
-            .border_color(border_color)
-            .text_color(base_color)
-            .font_family(theme.font_sans)
-            .text_size(theme.typography.body_1.font_size)
-            .line_height(theme.typography.body_1.line_height)
-            .cursor_pointer()
-            .track_focus(&focus_handle)
-            .focus(move |link| link.shadow(focus_ring.clone()))
-            .child(item.content);
-
-        if !is_active {
-            link = link.hover(move |link| link.text_color(hover_color));
-        }
-
-        let update = on_update.cloned();
-        let click = on_item_click.cloned();
-        let value = item.value.clone();
-        if value.is_some() || click.is_some() {
-            link = link.on_click(move |event: &ClickEvent, window, cx| {
-                if let Some(handler) = &click {
-                    handler(event, window, cx);
-                }
-                if let (Some(value), Some(handler)) = (value.clone(), &update) {
-                    handler(value, window, cx);
-                }
-            });
-        }
-
-        level = level.child(link);
-
-        if !item.children.is_empty() && depth < TOC_MAX_DEPTH {
-            level = level.child(render_level(
-                item.children,
-                depth + 1,
-                parent_id,
-                &item_path,
-                theme,
-                active,
-                on_update,
-                on_item_click,
-                window,
-                cx,
-            ));
-        }
-    }
-
-    level
+struct TocScroll {
+    scroll: ScrollHandle,
+    scrollbar: Rc<ScrollbarState>,
+    focused_row: Option<usize>,
 }
 
 impl RenderOnce for Toc {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let level = render_level(
-            self.items,
-            1,
-            &self.id,
-            "",
-            &theme,
-            &self.value,
-            self.on_update.as_ref(),
-            self.on_item_click.as_ref(),
-            window,
-            cx,
-        );
-        div().id(ElementId::Name(self.id)).child(level)
+        let direction = direction(cx);
+        let rtl = direction.is_rtl();
+        let mut contents = TocRows {
+            id: &self.id,
+            active: self.value.as_ref(),
+            on_update: self.on_update.as_ref(),
+            on_item_click: self.on_item_click.as_ref(),
+            on_navigate: self.on_navigate.as_ref(),
+            theme: &theme,
+            rtl,
+            rows: Vec::new(),
+            focused_row: None,
+        };
+        contents.append(self.items, 1, "", window, cx);
+
+        let mut list = v_flex()
+            .id(ElementId::Name(self.id.clone()))
+            .children(contents.rows);
+        if let Some(height) = self.max_height {
+            let state = window.use_keyed_state(
+                ElementId::Name(format!("{}-toc-scroll", self.id).into()),
+                cx,
+                |_, _| TocScroll {
+                    scroll: ScrollHandle::new(),
+                    scrollbar: Rc::new(ScrollbarState::default()),
+                    focused_row: None,
+                },
+            );
+            let (scroll, scrollbar) = state.update(cx, |state, _| {
+                if state.focused_row != contents.focused_row {
+                    state.focused_row = contents.focused_row;
+                    if let Some(index) = state.focused_row {
+                        state.scroll.scroll_to_item(index);
+                    }
+                }
+                (state.scroll.clone(), state.scrollbar.clone())
+            });
+            list = list
+                .max_h(height)
+                .when_else(
+                    rtl,
+                    |list| list.pl(scrollbar.gutter()),
+                    |list| list.pr(scrollbar.gutter()),
+                )
+                .overflow_y_scroll()
+                .track_scroll(&scroll);
+            v_flex()
+                .relative()
+                .child(list)
+                .child(vertical_scrollbar_with_direction(
+                    scroll, scrollbar, &theme, direction,
+                ))
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        }
     }
 }
 

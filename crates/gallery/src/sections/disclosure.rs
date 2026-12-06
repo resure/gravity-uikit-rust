@@ -6,7 +6,99 @@
 use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::{Disclosure, DisclosureArrowPosition, DisclosureSize, Icon, IconName};
+use gravity_uikit::theme::direction;
+use gravity_uikit::{
+    Button, Disclosure, DisclosureArrowPosition, DisclosureSize, Icon, IconName, Label,
+};
+
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+    ExampleInfo {
+        id: "arrow-position",
+        title: "Arrow Position",
+    },
+    ExampleInfo {
+        id: "custom",
+        title: "Custom",
+    },
+];
+
+fn default_summary(id: &'static str, content: &'static str) -> Disclosure {
+    Disclosure::new(id)
+        .summary("Default summary")
+        .child(content)
+}
+
+fn custom_button() -> Disclosure {
+    Disclosure::new("gallery-disclosure-custom-button")
+        .summary_button(
+            Button::new("gallery-disclosure-summary-button")
+                .start_icon(Icon::new(IconName::Check).size(px(14.0)))
+                .label("Custom summary")
+                .end_icon(Icon::new(IconName::Check).size(px(14.0))),
+        )
+        .child("Custom details")
+        .child("More custom details")
+}
+
+fn empty_custom_button() -> Disclosure {
+    Disclosure::new("gallery-disclosure-custom-empty")
+        .summary_button(Button::new("gallery-disclosure-summary-empty").label("Without content"))
+}
+
+fn label_summary() -> Disclosure {
+    Disclosure::new("gallery-disclosure-summary-label")
+        .summary_element(Label::new("gallery-disclosure-label").content("Default node summary"))
+        .child("Default content")
+}
+
+pub fn example(id: &'static str, _: &mut Window, _: &mut App) -> gpui::Div {
+    let story = v_flex().w_full().gap(px(10.0));
+    match id {
+        "default" => story.child(default_summary(
+            "gallery-disclosure-collapsed",
+            "Default content",
+        )),
+        "size" => story.children(
+            [
+                ("gallery-disclosure-size-m", "m", DisclosureSize::M),
+                ("gallery-disclosure-size-l", "l", DisclosureSize::L),
+                ("gallery-disclosure-size-xl", "xl", DisclosureSize::Xl),
+            ]
+            .map(|(key, label, size)| default_summary(key, label).size(size)),
+        ),
+        "arrow-position" => story.children(
+            [
+                (
+                    "gallery-disclosure-arrow-start",
+                    DisclosureArrowPosition::Start,
+                ),
+                ("gallery-disclosure-arrow-end", DisclosureArrowPosition::End),
+            ]
+            .map(|(key, position)| {
+                default_summary(key, "Default content").arrow_position(position)
+            }),
+        ),
+        "custom" => story
+            .child(custom_button())
+            .child(empty_custom_button())
+            .child(
+                default_summary("gallery-disclosure-summary-composed", "Details")
+                    .summary_accessory(Icon::new(IconName::Check).size(px(14.0))),
+            )
+            .child(label_summary()),
+        _ => unreachable!(),
+    }
+}
 
 struct DisclosureDemo {
     expanded: bool,
@@ -26,6 +118,7 @@ impl Render for DisclosureDemo {
                 Disclosure::new("gallery-disclosure-controlled")
                     .summary("Click to toggle the details")
                     .expanded(self.expanded)
+                    .keep_mounted(true)
                     .on_update(cx.listener(|this, expanded, _, cx| {
                         this.expanded = *expanded;
                         cx.notify();
@@ -49,11 +142,16 @@ fn label(text: &'static str) -> impl IntoElement {
         .color(TextColor::Secondary)
 }
 
-fn row() -> gpui::Div {
-    h_flex().flex_wrap().items_start().gap(px(32.0))
+fn row(rtl: bool) -> gpui::Div {
+    h_flex()
+        .when(rtl, |row| row.flex_row_reverse())
+        .flex_wrap()
+        .items_start()
+        .gap(px(32.0))
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let rtl = direction(cx).is_rtl();
     let demo = window.use_keyed_state("section-disclosure", cx, |_window, _cx| DisclosureDemo {
         expanded: true,
     });
@@ -80,48 +178,58 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(
                     Disclosure::new("gallery-disclosure-expanded")
                         .summary("Expanded summary")
-                        .expanded(true)
+                        .default_expanded(true)
                         .child(nested),
                 ),
         )
         .child(
             v_flex().gap(px(8.0)).child(label("Size")).child(
-                row()
+                row(rtl)
                     .child(
                         Disclosure::new("gallery-disclosure-size-m")
-                            .summary("Size m")
+                            .summary("Default summary")
+                            .default_expanded(false)
+                            .child("m")
                             .size(DisclosureSize::M),
                     )
                     .child(
                         Disclosure::new("gallery-disclosure-size-l")
-                            .summary("Size l")
+                            .summary("Default summary")
+                            .default_expanded(false)
+                            .child("l")
                             .size(DisclosureSize::L),
                     )
                     .child(
                         Disclosure::new("gallery-disclosure-size-xl")
-                            .summary("Size xl")
+                            .summary("Default summary")
+                            .default_expanded(false)
+                            .child("xl")
                             .size(DisclosureSize::Xl),
                     ),
             ),
         )
         .child(
             v_flex().gap(px(8.0)).child(label("Arrow position")).child(
-                row()
+                row(rtl)
                     .child(
                         Disclosure::new("gallery-disclosure-arrow-start")
-                            .summary("Arrow start")
+                            .summary("Default summary")
+                            .default_expanded(false)
+                            .child("Default content")
                             .arrow_position(DisclosureArrowPosition::Start),
                     )
                     .child(
                         Disclosure::new("gallery-disclosure-arrow-end")
-                            .summary("Arrow end")
+                            .summary("Default summary")
+                            .default_expanded(false)
+                            .child("Default content")
                             .arrow_position(DisclosureArrowPosition::End),
                     ),
             ),
         )
         .child(
             v_flex().gap(px(8.0)).child(label("Disabled")).child(
-                row()
+                row(rtl)
                     .child(
                         Disclosure::new("gallery-disclosure-disabled")
                             .summary("Disabled summary")
@@ -137,18 +245,44 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
             ),
         )
         .child(
-            v_flex().gap(px(8.0)).child(label("Custom summary")).child(
-                Disclosure::new("gallery-disclosure-custom")
-                    .expanded(true)
-                    .summary_element(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(Icon::new(IconName::Gear).size_16())
-                            .child(Text::new("Custom summary with an icon"))
-                            .child(Text::new("Body-1").color(TextColor::Hint)),
-                    )
-                    .child("Custom summary content can be any element."),
-            ),
+            v_flex()
+                .gap(px(8.0))
+                .child(label("Custom summary"))
+                .child(
+                    Disclosure::new("gallery-disclosure-custom-button")
+                        .summary_button(
+                            Button::new("gallery-disclosure-summary-button")
+                                .start_icon(IconName::Check)
+                                .label("Custom summary")
+                                .end_icon(IconName::Check),
+                        )
+                        .default_expanded(true)
+                        .child(Text::new("Custom details"))
+                        .child(Text::new("More custom details")),
+                )
+                .child(
+                    Disclosure::new("gallery-disclosure-custom-empty").summary_button(
+                        Button::new("gallery-disclosure-summary-empty").label("Without content"),
+                    ),
+                )
+                .child(
+                    Disclosure::new("gallery-disclosure-custom")
+                        .default_expanded(true)
+                        .summary_element(
+                            h_flex()
+                                .when(rtl, |summary| summary.flex_row_reverse())
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(Icon::new(IconName::Gear).size_16())
+                                .child(Text::new("Custom summary with an icon"))
+                                .child(Text::new("Body-1").color(TextColor::Hint)),
+                        )
+                        .child("Custom summary content can be any element."),
+                )
+                .child(
+                    Disclosure::new("gallery-disclosure-summary-label").summary_element(
+                        Label::new("gallery-disclosure-label").content("Default node summary"),
+                    ),
+                ),
         )
 }

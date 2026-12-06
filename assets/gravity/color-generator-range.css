@@ -1,0 +1,21 @@
+/* Chromium's built-in range colors in Gravity UI 8.3.0's Color Generator story. */
+.g-root {
+    --g-color-base-brand: #0075ff;
+    --g-color-base-generic: #efefef;
+    --g-color-line-generic: #b2b2b2;
+    --g-color-line-brand: #3b75ba;
+}
+
+.g-root_theme_dark {
+    --g-color-base-brand: #99c8ff;
+    --g-color-base-generic: #3b3b3b;
+    --g-color-line-generic: #858585;
+    --g-color-line-brand: #858585;
+}
+
+.g-root_theme_dark-hc {
+    --g-color-base-brand: #99c8ff;
+    --g-color-base-generic: #3b3b3b;
+    --g-color-line-generic: #858585;
+    --g-color-line-brand: #858585;
+}

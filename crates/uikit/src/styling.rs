@@ -7,6 +7,15 @@ use gpui::{
 
 use crate::theme::Theme;
 
+#[path = "styling_focus.rs"]
+mod focus;
+#[path = "styling_motion.rs"]
+mod motion;
+
+pub use focus::{keyboard_focus_ring, keyboard_focus_visible};
+pub(crate) use focus::{keyboard_focus_ring_scaled, pointer_focus};
+pub(crate) use motion::{ColorMotion, mix_color, scale_from_center};
+
 /// A vertical flex container.
 pub fn v_flex() -> Div {
     div().flex().flex_col()

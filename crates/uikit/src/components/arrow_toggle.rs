@@ -3,20 +3,74 @@
 //! Ported from `@gravity-ui/uikit` v8.3.0 `ArrowToggle/` (`ArrowToggle.tsx` +
 //! `ArrowToggle.scss`): a `size`×`size` chevron that points in one of four directions.
 //!
-//! # Deviations from the web component
-//!
-//! * The web component keeps a single `ChevronDown` icon and rotates the whole `<span>` with
-//!   `transform: matrix(...)` plus a `0.1s ease-out` transition. GPUI 0.2 has no element
-//!   transforms or transitions, so the four pre-rotated `Chevron*` icons from the same
-//!   `@gravity-ui/icons` set are rendered instead (they are pixel-identical to the rotated
-//!   glyph) and the direction changes instantly.
-//! * Gravity renders an inline `<span>`; GPUI has no inline layout, so the same square flex
-//!   box is rendered as a `div` — wrap it in [`crate::styling::h_flex`] together with a text
-//!   label to get the web component's inline appearance.
+//! Use [`ArrowToggle::id`] to animate a chevron across direction changes. Use
+//! [`crate::styling::h_flex`] to place the chevron inline with a label.
 
-use gpui::{App, IntoElement, Pixels, RenderOnce, Styled, Window, div, prelude::*, px};
+use std::{
+    f32::consts::{FRAC_PI_2, PI, TAU},
+    time::{Duration, Instant},
+};
 
-use crate::icons::{Icon, IconName};
+use gpui::{
+    App, Bounds, Canvas, ElementId, IntoElement, Negate, Pixels, RenderOnce, SharedString, Styled,
+    TransformationMatrix, Window, canvas, px, radians,
+};
+
+use crate::{
+    components::overlay::{OverlayEasing, overlay_progress},
+    icons::IconName,
+    theme::ActiveTheme as _,
+};
+
+const DURATION: Duration = Duration::from_millis(100);
+
+pub(crate) fn animated_expand_chevron(
+    id: gpui::ElementId,
+    expanded: bool,
+    size: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let angle = PI
+        * overlay_progress(
+            id,
+            expanded,
+            true,
+            DURATION,
+            OverlayEasing::EaseOut,
+            window,
+            cx,
+        );
+    chevron(size, angle)
+}
+
+fn chevron(size: Pixels, angle: f32) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, (), window, cx| {
+            let center = bounds.center().scale(window.scale_factor());
+            let transform = TransformationMatrix::unit()
+                .translate(center)
+                .rotate(radians(angle))
+                .translate(center.negate());
+            let inherited = window.text_style().color;
+            let color = if inherited == gpui::black() {
+                cx.theme().color.text_primary.into()
+            } else {
+                inherited
+            };
+            let _ = window.paint_svg(
+                bounds,
+                IconName::ChevronDown.path().into(),
+                transform,
+                color,
+                cx,
+            );
+        },
+    )
+    .size(size)
+    .flex_shrink_0()
+}
 
 /// The direction the chevron points at, mirroring Gravity's `direction` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -46,14 +100,84 @@ impl ArrowToggleDirection {
         }
     }
 
-    /// The pre-rotated icon equivalent to Gravity's `transform` matrix.
-    fn icon(self) -> IconName {
+    fn angle(self) -> f32 {
         match self {
-            Self::Bottom => IconName::ChevronDown,
-            Self::Top => IconName::ChevronUp,
-            Self::Left => IconName::ChevronLeft,
-            Self::Right => IconName::ChevronRight,
+            Self::Bottom => 0.0,
+            Self::Top => PI,
+            Self::Left => FRAC_PI_2,
+            Self::Right => -FRAC_PI_2,
         }
+    }
+}
+
+struct ChevronMotion {
+    direction: ArrowToggleDirection,
+    reversing_start: ArrowToggleDirection,
+    start: Instant,
+    from: f32,
+    to: f32,
+    duration: Duration,
+    shortening: f32,
+}
+
+impl ChevronMotion {
+    fn settled(direction: ArrowToggleDirection, now: Instant) -> Self {
+        Self {
+            direction,
+            reversing_start: direction,
+            start: now,
+            from: direction.angle(),
+            to: direction.angle(),
+            duration: Duration::ZERO,
+            shortening: 1.0,
+        }
+    }
+
+    fn progress(&self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= self.duration {
+            return 1.0;
+        }
+        OverlayEasing::EaseOut.at(elapsed.as_secs_f32() / self.duration.as_secs_f32())
+    }
+
+    fn sample(&self, now: Instant) -> (f32, bool) {
+        let progress = self.progress(now);
+        (self.from + (self.to - self.from) * progress, progress < 1.0)
+    }
+
+    fn retarget(&mut self, direction: ArrowToggleDirection, now: Instant, duration: Duration) {
+        if self.direction == direction {
+            return;
+        }
+        let progress = self.progress(now);
+        let from = self.from + (self.to - self.from) * progress;
+        let canonical_start = if progress < 1.0 {
+            from % TAU
+        } else {
+            self.direction.angle()
+        };
+        let mut delta = direction.angle() - canonical_start;
+        if delta > PI {
+            delta -= TAU;
+        } else if delta < -PI {
+            delta += TAU;
+        }
+        // CSS shortens a transition when its direction reverses before it has completed.
+        let shortening = if progress < 1.0 && direction == self.reversing_start {
+            (progress * self.shortening + (1.0 - self.shortening)).min(1.0)
+        } else {
+            1.0
+        };
+        *self = Self {
+            direction,
+            reversing_start: self.direction,
+            start: now,
+            from,
+            to: from + delta,
+            duration: duration.mul_f32(shortening),
+            shortening,
+        };
     }
 }
 
@@ -71,17 +195,27 @@ impl ArrowToggleDirection {
 /// ```
 #[derive(IntoElement)]
 pub struct ArrowToggle {
+    id: Option<SharedString>,
     direction: ArrowToggleDirection,
     size: Pixels,
+    duration: Duration,
 }
 
 impl ArrowToggle {
     /// A downward-pointing chevron at Gravity's default size (16px).
     pub fn new() -> Self {
         Self {
+            id: None,
             direction: ArrowToggleDirection::Bottom,
             size: px(16.0),
+            duration: DURATION,
         }
+    }
+
+    /// Keeps the animation state for this chevron across renders.
+    pub fn id(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     /// The direction to point at (Gravity `direction`, default `bottom`).
@@ -95,6 +229,12 @@ impl ArrowToggle {
         self.size = size.into();
         self
     }
+
+    /// Sets the rotation duration, corresponding to `--g-arrow-toggle-transition-duration`.
+    pub fn transition_duration(mut self, duration: Duration) -> Self {
+        self.duration = duration;
+        self
+    }
 }
 
 impl Default for ArrowToggle {
@@ -104,34 +244,60 @@ impl Default for ArrowToggle {
 }
 
 impl RenderOnce for ArrowToggle {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        // `g-arrow-toggle`: inline-block, `width`/`height` = size, containing the chevron.
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .w(self.size)
-            .h(self.size)
-            .child(Icon::new(self.direction.icon()).size(self.size))
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let angle = if let Some(id) = self.id {
+            let now = Instant::now();
+            let motion = window.use_keyed_state(
+                ElementId::Name(format!("{id}-arrow-toggle").into()),
+                cx,
+                |_, _| ChevronMotion::settled(self.direction, now),
+            );
+            let (angle, moving) = motion.update(cx, |motion, _| {
+                motion.retarget(self.direction, now, self.duration);
+                motion.sample(now)
+            });
+            if moving {
+                window.request_animation_frame();
+            }
+            angle
+        } else {
+            self.direction.angle()
+        };
+        chevron(self.size, angle)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::icons::IconName;
-
     #[test]
-    fn every_direction_has_a_css_name_and_icon() {
+    fn every_direction_has_a_css_name_and_angle() {
         assert_eq!(ArrowToggleDirection::ALL.len(), 4);
         assert_eq!(ArrowToggleDirection::Bottom.name(), "bottom");
         assert_eq!(ArrowToggleDirection::Top.name(), "top");
         assert_eq!(ArrowToggleDirection::Left.name(), "left");
         assert_eq!(ArrowToggleDirection::Right.name(), "right");
-        assert_eq!(ArrowToggleDirection::Bottom.icon(), IconName::ChevronDown);
-        assert_eq!(ArrowToggleDirection::Top.icon(), IconName::ChevronUp);
-        assert_eq!(ArrowToggleDirection::Left.icon(), IconName::ChevronLeft);
-        assert_eq!(ArrowToggleDirection::Right.icon(), IconName::ChevronRight);
+        assert_eq!(ArrowToggleDirection::Bottom.angle(), 0.0);
+        assert_eq!(ArrowToggleDirection::Top.angle(), PI);
+        assert_eq!(ArrowToggleDirection::Left.angle(), FRAC_PI_2);
+        assert_eq!(ArrowToggleDirection::Right.angle(), -FRAC_PI_2);
+    }
+
+    #[test]
+    fn direction_changes_take_the_short_path_and_reverse_without_a_jump() {
+        use ArrowToggleDirection::*;
+        let start = Instant::now();
+        let mut motion = ChevronMotion::settled(Top, start);
+        motion.retarget(Right, start, DURATION);
+        assert_eq!(motion.from, PI);
+        assert!((motion.to - PI - FRAC_PI_2).abs() < 0.00001);
+
+        let halfway = start + DURATION / 2;
+        let (before, moving) = motion.sample(halfway);
+        assert!(moving);
+        motion.retarget(Top, halfway, DURATION);
+        assert_eq!(motion.sample(halfway), (before, true));
+        assert!(motion.duration < DURATION);
+        assert!((motion.sample(halfway + DURATION).0 - PI).abs() < 0.00001);
     }
 }

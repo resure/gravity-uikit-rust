@@ -4,10 +4,46 @@
 //! raised), container themes (normal/info/success/warning/danger/utility), sizes, action cards and
 //! selection cards (with a small stateful selection demo).
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{
+    App, BoxShadow, Context, IntoElement, Render, Window, black, point, prelude::*, px, rgb,
+};
 
 use gravity_uikit::prelude::*;
+use gravity_uikit::theme::direction;
 use gravity_uikit::{Card, CardSize, CardTheme, CardType, CardView};
+
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+    ExampleInfo {
+        id: "theme",
+        title: "Theme",
+    },
+    ExampleInfo {
+        id: "view",
+        title: "View",
+    },
+    ExampleInfo {
+        id: "action-type",
+        title: "Action Type",
+    },
+    ExampleInfo {
+        id: "selection-type",
+        title: "Selection Type",
+    },
+    ExampleInfo {
+        id: "custom",
+        title: "Custom",
+    },
+];
 
 fn block(title: &'static str, children: impl IntoElement) -> gpui::Div {
     v_flex()
@@ -21,18 +57,45 @@ fn block(title: &'static str, children: impl IntoElement) -> gpui::Div {
 }
 
 fn row() -> gpui::Div {
-    h_flex().flex_wrap().items_start().gap(px(12.0))
+    h_flex().flex_wrap().items_start().gap(px(24.0))
 }
 
-/// A 120×120 content box, like the `style` the Storybook stories put on their cards.
-fn content(text: &str) -> gpui::Div {
-    div()
+fn demo_card(id: impl Into<gpui::SharedString>, text: &str) -> Card {
+    Card::new(id)
         .w(px(120.0))
         .h(px(120.0))
-        .flex()
         .items_center()
         .justify_center()
         .child(Text::new(text.to_owned()).variant(TextVariant::Body1))
+}
+
+#[derive(Default)]
+struct ActionDemo {
+    activations: usize,
+}
+
+impl Render for ActionDemo {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = if self.activations == 0 {
+            "Default".to_owned()
+        } else {
+            format!("Activated {}", self.activations)
+        };
+        row()
+            .child(
+                demo_card("card-action", &label)
+                    .card_type(CardType::Action)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activations += 1;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                demo_card("card-action-disabled", "Disabled")
+                    .card_type(CardType::Action)
+                    .disabled(true),
+            )
+    }
 }
 
 struct SelectionDemo {
@@ -41,10 +104,9 @@ struct SelectionDemo {
 
 impl SelectionDemo {
     fn card(&self, index: usize, label: &str, cx: &mut Context<Self>) -> Card {
-        Card::new(format!("card-selection-{index}"))
+        demo_card(format!("card-selection-{index}"), label)
             .card_type(CardType::Selection)
             .selected(self.selected == index)
-            .child(content(label))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = index;
                 cx.notify();
@@ -56,93 +118,127 @@ impl Render for SelectionDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let default = self.card(0, "Default", cx);
         let selected = self.card(1, "Selected", cx);
-        let disabled = Card::new("card-selection-2")
+        let disabled = demo_card("card-selection-2", "Disabled")
             .card_type(CardType::Selection)
-            .disabled(true)
-            .child(content("Disabled"));
+            .disabled(true);
         row().child(default).child(selected).child(disabled)
     }
 }
 
-pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let selection_demo = window.use_keyed_state("section-card-selection", cx, |_, _cx| {
-        SelectionDemo { selected: 1 }
-    });
-
-    let views = [
+fn view_cards() -> [Card; 4] {
+    [
         (CardView::Clear, "Clear"),
         (CardView::Outlined, "Outlined"),
         (CardView::Filled, "Filled"),
         (CardView::Raised, "Raised"),
-    ];
-    let mut views_row = row();
-    for (view, name) in views {
-        views_row = views_row.child(
-            Card::new(format!("card-view-{}", view.name()))
-                .view(view)
-                .child(content(name)),
-        );
+    ]
+    .map(|(view, name)| demo_card(format!("card-view-{}", view.name()), name).view(view))
+}
+
+fn theme_cards(view: CardView) -> [Card; 6] {
+    [
+        (CardTheme::Normal, "Normal"),
+        (CardTheme::Info, "Info"),
+        (CardTheme::Success, "Success"),
+        (CardTheme::Warning, "Warning"),
+        (CardTheme::Danger, "Danger"),
+        (CardTheme::Utility, "Utility"),
+    ]
+    .map(|(theme, label)| {
+        demo_card(format!("card-{}-{}", view.name(), theme.name()), label)
+            .view(view)
+            .theme(theme)
+    })
+}
+
+fn size_cards() -> [Card; 2] {
+    [
+        demo_card("card-size-m", "Size m").size(CardSize::M),
+        demo_card("card-size-l", "Size l").size(CardSize::L),
+    ]
+}
+
+fn custom_card(cx: &App) -> Card {
+    demo_card("card-custom", "Custom styles")
+        .bg(rgb(0xf08080))
+        .border(px(5.0))
+        .border_color(cx.theme().color.private_white_1000_solid)
+        .rounded_tl(px(40.0))
+        .rounded_tr(px(20.0))
+        .rounded_br(px(40.0))
+        .rounded_bl(px(20.0))
+        .shadow(vec![BoxShadow {
+            color: black().opacity(0.15),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(5.0),
+            spread_radius: px(0.0),
+        }])
+}
+
+pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let row = row()
+        .w_full()
+        .when(direction(cx).is_rtl(), |row| row.flex_row_reverse());
+    match id {
+        "default" => row.child(demo_card("card-default", "Content")),
+        "size" => row.children(size_cards()),
+        "theme" => row
+            .children(theme_cards(CardView::Outlined))
+            .children(theme_cards(CardView::Filled)),
+        "view" => row.children(view_cards()),
+        "action-type" => row
+            .child(
+                demo_card("card-action", "Default")
+                    .card_type(CardType::Action)
+                    .on_click(|_, _, _| {}),
+            )
+            .child(
+                demo_card("card-action-disabled", "Disabled")
+                    .card_type(CardType::Action)
+                    .disabled(true),
+            ),
+        "selection-type" => row
+            .child(
+                demo_card("card-selection-default", "Default")
+                    .card_type(CardType::Selection)
+                    .on_click(|_, _, _| {}),
+            )
+            .child(
+                demo_card("card-selection-selected", "Selected")
+                    .card_type(CardType::Selection)
+                    .selected(true)
+                    .on_click(|_, _, _| {}),
+            )
+            .child(
+                demo_card("card-selection-disabled", "Disabled")
+                    .card_type(CardType::Selection)
+                    .disabled(true),
+            ),
+        "custom" => row.child(custom_card(cx)),
+        _ => unreachable!(),
     }
+}
 
-    let themes = [
-        CardTheme::Normal,
-        CardTheme::Info,
-        CardTheme::Success,
-        CardTheme::Warning,
-        CardTheme::Danger,
-        CardTheme::Utility,
-    ];
-    let mut outlined = row();
-    let mut filled = row();
-    for card_theme in themes {
-        outlined = outlined.child(
-            Card::new(format!("card-outlined-{}", card_theme.name()))
-                .view(CardView::Outlined)
-                .theme(card_theme)
-                .child(content(card_theme.name())),
-        );
-        filled = filled.child(
-            Card::new(format!("card-filled-{}", card_theme.name()))
-                .view(CardView::Filled)
-                .theme(card_theme)
-                .child(content(card_theme.name())),
-        );
-    }
-
-    let sizes = row()
-        .child(
-            Card::new("card-size-m")
-                .view(CardView::Raised)
-                .size(CardSize::M)
-                .child(content("Size m")),
-        )
-        .child(
-            Card::new("card-size-l")
-                .view(CardView::Raised)
-                .size(CardSize::L)
-                .child(content("Size l")),
-        );
-
-    let actions = row()
-        .child(
-            Card::new("card-action")
-                .card_type(CardType::Action)
-                .child(content("Action"))
-                .on_click(|_, _, _| {}),
-        )
-        .child(
-            Card::new("card-action-disabled")
-                .card_type(CardType::Action)
-                .disabled(true)
-                .child(content("Disabled")),
-        );
+pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let action_demo =
+        window.use_keyed_state("section-card-action", cx, |_, _| ActionDemo::default());
+    let selection_demo = window.use_keyed_state("section-card-selection", cx, |_, _cx| {
+        SelectionDemo { selected: 1 }
+    });
 
     v_flex()
         .gap(px(24.0))
-        .child(block("Views", views_row))
-        .child(block("Theme — outlined", outlined))
-        .child(block("Theme — filled", filled))
-        .child(block("Sizes (raised)", sizes))
-        .child(block("Action type", actions))
-        .child(block("Selection type — click to select", selection_demo))
+        .child(block("Views", row().children(view_cards())))
+        .child(block(
+            "Theme — outlined",
+            row().children(theme_cards(CardView::Outlined)),
+        ))
+        .child(block(
+            "Theme — filled",
+            row().children(theme_cards(CardView::Filled)),
+        ))
+        .child(block("Sizes", row().children(size_cards())))
+        .child(block("Action type", action_demo))
+        .child(block("Selection type", selection_demo))
+        .child(block("Custom styles", row().child(custom_card(cx))))
 }

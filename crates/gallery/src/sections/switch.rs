@@ -3,10 +3,150 @@
 //! Mirrors the Gravity UI Storybook "Switch" stories: sizes, checked/disabled states, labels,
 //! loading and a live controlled example.
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, IntoElement, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
+use gravity_uikit::theme::{direction, spacing};
 use gravity_uikit::{Switch, SwitchSize, Text, TextColor, TextVariant};
+
+use super::{ExampleInfo, indicator_story_row};
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "checked",
+        title: "Checked",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+    ExampleInfo {
+        id: "loading",
+        title: "Loading",
+    },
+    ExampleInfo {
+        id: "disabled",
+        title: "Disabled",
+    },
+    ExampleInfo {
+        id: "showcase-story",
+        title: "Showcase",
+    },
+];
+
+pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    let rtl = direction(cx).is_rtl();
+    let row = indicator_story_row(rtl);
+    match id {
+        "default" => row.child(Switch::new("default").label("Label")),
+        "checked" => row.child(Switch::new("checked").checked(true).label("Label")),
+        "size" => row.children(SwitchSize::ALL.map(|size| {
+            Switch::new(format!("size-{}", size.name()))
+                .label(format!("Size {}", size.name()))
+                .size(size)
+        })),
+        "loading" => row.children([("loading-off", false), ("loading-on", true)].map(
+            |(id, checked)| {
+                Switch::new(id)
+                    .label("Loading...")
+                    .size(SwitchSize::L)
+                    .loading(true)
+                    .checked(checked)
+            },
+        )),
+        "disabled" => row.children([("Unchecked", false), ("Checked", true)].map(
+            |(label, checked)| {
+                Switch::new(label)
+                    .label(label)
+                    .disabled(true)
+                    .checked(checked)
+            },
+        )),
+        "showcase-story" => showcase(row, rtl),
+        _ => unreachable!(),
+    }
+}
+
+fn story_row(rtl: bool) -> Div {
+    h_flex()
+        .items_start()
+        .when(rtl, |row| row.flex_row_reverse())
+}
+
+fn showcase_item(title: &'static str, content: Div, rtl: bool) -> Div {
+    v_flex()
+        .flex_shrink_0()
+        .when(rtl, |item| item.items_end())
+        .child(Text::new(title).variant(TextVariant::Subheader3))
+        .child(content.min_h(px(24.0)).my(px(13.0)))
+}
+
+fn showcase(row: Div, rtl: bool) -> Div {
+    let item_row = || story_row(rtl).gap(spacing::X4);
+    row.child(showcase_item(
+        "default",
+        item_row().child(Switch::new("showcase-default")),
+        rtl,
+    ))
+    .child(showcase_item(
+        "sizes",
+        item_row()
+            .items_center()
+            .children(SwitchSize::ALL.map(|size| {
+                story_row(rtl)
+                    .items_center()
+                    .gap(px(3.25))
+                    .child(Text::new(format!("{}:", size.name())))
+                    .child(Switch::new(format!("showcase-size-{}", size.name())).size(size))
+            })),
+        rtl,
+    ))
+    .child(showcase_item(
+        "disabled",
+        item_row().children([("Disabled checked", true), ("Disabled", false)].map(
+            |(label, checked)| {
+                Switch::new(label)
+                    .label(label)
+                    .checked(checked)
+                    .disabled(true)
+            },
+        )),
+        rtl,
+    ))
+    .child(showcase_item(
+        "with label",
+        item_row().items_center().children(
+            [
+                ("label-s", "Label s", SwitchSize::S),
+                ("label-m", "Label m", SwitchSize::M),
+                ("label-l", "Label l", SwitchSize::L),
+            ]
+            .map(|(id, label, size)| Switch::new(id).label(label).size(size)),
+        ),
+        rtl,
+    ))
+    .child(showcase_item(
+        "controlled",
+        item_row()
+            .items_center()
+            .child(
+                Switch::new("controlled-on")
+                    .label("Controlled checked")
+                    .checked(true),
+            )
+            .child(
+                Switch::new("controlled-off")
+                    .label("Controlled unchecked")
+                    .checked(false)
+                    .size(SwitchSize::L),
+            ),
+        rtl,
+    ))
+}
 
 /// A controlled switch demonstrating the `checked` + `on_change` loop.
 struct SwitchDemo {

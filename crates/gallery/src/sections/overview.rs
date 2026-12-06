@@ -3,48 +3,31 @@
 use gpui::{App, IntoElement, Window, prelude::*, px};
 
 use gravity_uikit::prelude::*;
+use gravity_uikit::theme::spacing;
 
 pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
-    let facts = [
+    let topics = [
         (
-            "Reproduced 1:1",
-            "Colours, typography, radii and spacing are generated from @gravity-ui/uikit 8.3.0's design tokens; component sizes, paddings and states are ported from its SCSS.",
+            "Themes and colors",
+            "Choose Light, Dark, or either high-contrast theme to see how the same components respond. System follows the desktop appearance. Colors shows the palette and semantic roles in the active theme.",
         ),
         (
-            "Fonts",
-            "The UI font is Inter (the Gravity font stack), embedded in the binary and registered with GPUI. Code uses the theme's monospace stack.",
+            "Typography and icons",
+            "Typography shows the Inter and monospace text scales. Icons demonstrates icon sizes and how icons inherit their text color.",
         ),
         (
-            "Icons",
-            "The complete @gravity-ui/icons set (809 icons, MIT) is embedded and available through the typed IconName enum.",
-        ),
-        (
-            "Themes",
-            "Exactly the Gravity light and dark themes; the OS appearance is followed by default and can be overridden.",
-        ),
-        (
-            "Desktop interactions",
-            "Hover, press, keyboard focus, tab order, Escape-dismiss, and window-level overlays behave like desktop users expect; web-only behaviour (URLs, <a> semantics) is adapted.",
+            "Components",
+            "Expand a category or use Find components to open a demo. Try each component with the pointer and keyboard to see its available states and interactions.",
         ),
     ];
 
-    let mut list = gravity_uikit::v_flex().gap(px(14.0));
-    for (title, text) in facts {
-        list = list.child(
-            gravity_uikit::v_flex()
-                .gap(px(2.0))
-                .child(Text::new(title).variant(TextVariant::Subheader2))
-                .child(Text::new(text).color(TextColor::Secondary)),
-        );
-    }
-
-    gravity_uikit::v_flex()
-        .gap(px(16.0))
-        .child(
-            Text::new(
-                "A native Rust reimplementation of the Gravity UI design system for GPUI desktop apps.",
-            )
-            .variant(TextVariant::Body2),
-        )
-        .child(list)
+    v_flex()
+        .max_w(px(800.0))
+        .gap(spacing::X5)
+        .children(topics.map(|(title, text)| {
+            v_flex()
+                .gap(spacing::X1)
+                .child(Text::new(title).variant(TextVariant::Header1))
+                .child(Text::new(text).variant(TextVariant::Body2))
+        }))
 }

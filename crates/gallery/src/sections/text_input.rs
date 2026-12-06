@@ -1,18 +1,11 @@
-//! Gallery section: TextInput, TextArea and PasswordInput.
-//!
-//! Mirrors the Gravity UI Storybook "TextInput" / "TextArea" / "PasswordInput" showcases: sizes,
-//! views, pins, states, labels, additional content and a group of fields that can actually be
-//! typed into. The read-out under the live field proves the editing state round-trips through
-//! `on_change`.
-
 use gpui::{
     App, Context, Div, Entity, IntoElement, Render, SharedString, Window, div, prelude::*, px,
 };
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    Icon, IconName, PasswordInput, Text, TextArea, TextColor, TextInput, TextInputSize,
-    TextInputState, TextInputView, TextVariant,
+    Direction, Icon, IconName, PasswordInput, Text, TextArea, TextColor, TextInput, TextInputPin,
+    TextInputSize, TextInputState, TextInputView, TextVariant,
 };
 
 /// A labelled demo row: small caption above the control.
@@ -42,7 +35,13 @@ struct TextInputDemo {
     live_value: SharedString,
     submitted: SharedString,
     password: Entity<TextInputState>,
+    disabled_password: Entity<TextInputState>,
+    accessories: Entity<TextInputState>,
+    validation: Entity<TextInputState>,
+    pins: Vec<Entity<TextInputState>>,
     areas: Vec<Entity<TextInputState>>,
+    rtl_name: Entity<TextInputState>,
+    rtl_note: Entity<TextInputState>,
 }
 
 impl TextInputDemo {
@@ -55,15 +54,28 @@ impl TextInputDemo {
             field(""),
             field(""),
             field("readonlyValue"),
-            field(""),
+            field("defaultValue"),
             field(""),
             field(""),
             field(""),
         ];
         let live = field("");
-        let password = field("hunter2");
-        let areas = (0..6).map(|_| field("")).collect::<Vec<_>>();
-        let _ = &mut field;
+        let password = field("example-passphrase");
+        let disabled_password = field("example-passphrase");
+        let accessories = field("");
+        let validation = field("");
+        let pins = TextInputPin::ALL
+            .iter()
+            .map(|_| field(""))
+            .collect::<Vec<_>>();
+        let areas = vec![
+            field(""),
+            field(""),
+            field("One\nTwo\nThree\nFour\nFive\nSix\nSeven"),
+            field("defaultValue"),
+            field(""),
+            field(""),
+        ];
         Self {
             sizes,
             states,
@@ -71,7 +83,15 @@ impl TextInputDemo {
             live_value: SharedString::default(),
             submitted: SharedString::default(),
             password,
+            disabled_password,
+            accessories,
+            validation,
+            pins,
             areas,
+            rtl_name: field("Latin: 42 مرحبا !"),
+            rtl_note: field(
+                "Latin: 42 مرحبا !\nمرحبا بالعالم هذا نص عربي يلتف على سطور متعددة ونختبر حركة المؤشر من سطر إلى آخر ونرى موضعه",
+            ),
         }
     }
 
@@ -113,21 +133,16 @@ impl Render for TextInputDemo {
         let on_change = Self::on_change_listener(cx);
         let on_submit = Self::on_submit_listener(cx);
 
-        let mut sizes = v_flex().gap(px(10.0));
-        for (size, state) in TextInputSize::ALL.into_iter().zip(self.sizes.iter()) {
-            sizes = sizes.child(field(
-                match size {
-                    TextInputSize::Xs => "sizes: xs (extension)",
-                    TextInputSize::S => "sizes: s",
-                    TextInputSize::M => "sizes: m",
-                    TextInputSize::L => "sizes: l",
-                    TextInputSize::Xl => "sizes: xl",
-                },
-                TextInput::new(format!("size-{}", size.name()), state.clone())
-                    .size(size)
-                    .placeholder(size.name()),
-            ));
-        }
+        let sizes = v_flex().gap(px(10.0)).children(
+            TextInputSize::ALL
+                .into_iter()
+                .zip(self.sizes.iter())
+                .map(|(size, state)| {
+                    TextInput::new(format!("size-{}", size.name()), state.clone())
+                        .size(size)
+                        .placeholder(size.name())
+                }),
+        );
 
         let mut states = v_flex().gap(px(10.0));
         if let [
@@ -172,13 +187,24 @@ impl Render for TextInputDemo {
                 ))
                 .child(field(
                     "pin: round-brick",
-                    TextInput::new("state-pin", pinned.clone()).placeholder("round-brick"),
+                    TextInput::new("state-pin", pinned.clone())
+                        .pin(TextInputPin::RoundBrick)
+                        .placeholder("round-brick"),
                 ));
         }
-        let _ = &mut states;
+        let pins = v_flex().gap(px(8.0)).children(
+            TextInputPin::ALL
+                .into_iter()
+                .zip(self.pins.iter())
+                .map(|(pin, state)| {
+                    TextInput::new(format!("pin-{}", pin.name()), state.clone())
+                        .pin(pin)
+                        .placeholder(pin.name())
+                }),
+        );
 
         let live = field(
-            "editable (type here)",
+            "Edit, undo, or redo",
             TextInput::new("live", self.live.clone())
                 .placeholder("type something…")
                 .label("Live:")
@@ -210,8 +236,9 @@ impl Render for TextInputDemo {
 
         let additional = field(
             "start + end content",
-            TextInput::new("additional", self.states[5].clone())
+            TextInput::new("additional", self.accessories.clone())
                 .placeholder("with icons")
+                .label("Label:")
                 .start_content(
                     Icon::new(IconName::Key)
                         .size_14()
@@ -225,8 +252,21 @@ impl Render for TextInputDemo {
         );
 
         let password = field(
-            "password (reveal)",
-            PasswordInput::new("password", self.password.clone()).placeholder("Password"),
+            "Copy and reveal",
+            PasswordInput::new("password", self.password.clone())
+                .placeholder("Password")
+                .show_action_tooltips(true, true),
+        );
+        let password_disabled = field(
+            "Disabled",
+            PasswordInput::new("password-disabled", self.disabled_password.clone()).disabled(true),
+        );
+        let validation = field(
+            "Inside error placement",
+            TextInput::new("validation-inside", self.validation.clone())
+                .placeholder("inside error placement")
+                .error("A validation error has occurred")
+                .error_inside(true),
         );
 
         let in_view_clear = field(
@@ -252,10 +292,10 @@ impl Render for TextInputDemo {
                         .clearable(true),
                 ))
                 .child(field(
-                    "TextArea: fixed rows",
+                    "Fixed rows, PageUp and PageDown scroll",
                     TextArea::new("area-rows", rows.clone())
-                        .placeholder("rows = 4")
-                        .rows(4),
+                        .rows(3)
+                        .clearable(true),
                 ))
                 .child(field(
                     "TextArea: clearable",
@@ -273,8 +313,17 @@ impl Render for TextInputDemo {
                 .child(field(
                     "TextArea: error",
                     TextArea::new("area-error", empty.clone())
-                        .placeholder("error")
-                        .invalid(true),
+                        .placeholder("Summary")
+                        .error("Enter a summary")
+                        .note(
+                            h_flex()
+                                .gap(px(4.0))
+                                .when(gravity_uikit::theme::direction(cx).is_rtl(), |note| {
+                                    note.flex_row_reverse()
+                                })
+                                .child(Icon::new(IconName::CircleInfo).size(px(14.0)))
+                                .child("Visible to collaborators"),
+                        ),
                 ));
         }
 
@@ -290,7 +339,8 @@ impl Render for TextInputDemo {
                     .child(sizes)
                     .child(heading("States"))
                     .child(states)
-                    .child(in_view_clear),
+                    .child(in_view_clear)
+                    .child(validation),
             )
             .child(
                 v_flex()
@@ -301,9 +351,41 @@ impl Render for TextInputDemo {
                     .child(live_readout)
                     .child(heading("Additional content"))
                     .child(additional)
+                    .child(heading("PasswordInput"))
                     .child(password)
+                    .child(password_disabled)
+                    .child(heading("Pins"))
+                    .child(pins),
+            )
+            .child(
+                v_flex()
+                    .gap(px(18.0))
+                    .w(px(340.0))
                     .child(heading("TextArea"))
-                    .child(areas),
+                    .child(areas)
+                    .child(heading("Right to left"))
+                    .child(
+                        ThemeProvider::new(cx.theme().clone())
+                            .id("rtl-text-input-demo")
+                            .direction(Direction::Rtl)
+                            .child(
+                                v_flex()
+                                    .gap(px(10.0))
+                                    .child(
+                                        TextInput::new("rtl-name", self.rtl_name.clone())
+                                            .label("الاسم")
+                                            .placeholder("ابحث")
+                                            .clearable(true),
+                                    )
+                                    .child(
+                                        div().w(px(220.0)).child(
+                                            TextArea::new("rtl-note", self.rtl_note.clone())
+                                                .placeholder("اكتب")
+                                                .rows(3),
+                                        ),
+                                    ),
+                            ),
+                    ),
             )
     }
 }

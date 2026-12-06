@@ -10,45 +10,54 @@
 //! `light-primary` label with a 40px end margin, and the optional close button is pinned to the
 //! end (`margin-inline-start: auto`).
 //!
-//! ## Desktop simplifications (deviations)
-//!
-//! * The web bar measures its own width (`useCollapseActions`) and moves the buttons that do not
-//!   fit into a dropdown `Menu`. GPUI cannot measure the raw children before layout, so this port
-//!   collapses deterministically: `max_row_actions` caps the inline buttons, every action marked
-//!   `collapsed` always goes to the overflow menu, and the rest overflow when the cap is reached.
-//! * The overflow menu is an inline absolutely positioned panel inside the bar (same surface
-//!   tokens as a Gravity popup: `base-float`, `shadows.popup`, 1px `line-generic`). `components/
-//!   popup.rs`/`menu.rs` are owned by another agent; switching to the real `Menu` later only means
-//!   rendering the overflow items with it. There is no submenu support and no group dividers yet.
-//! * The action buttons are composed here instead of using [`crate::Button`], because Gravity's
-//!   white-on-brand overrides rely on CSS custom properties that GPUI's builder API cannot
-//!   override per instance; the metrics are the `m` button metrics from `ButtonSize`.
-//! * No `aria-*`/`data-qa` attributes; `i18n` defaults are the English strings from `en.json`.
+//! Enable responsive overflow with [`ActionsPanel::responsive`]. Inline candidates follow
+//! Gravity's `useCollapseActions`: take the first four eligible actions (or the explicit cap),
+//! fit complete buttons, and reserve space for More when needed. An action can override its
+//! button contents or overflow row and share the same submenu in both presentations.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, ElementId, Hsla, IntoElement, RenderOnce, SharedString,
-    Styled, Window, div, point, prelude::*, px,
+    AnyElement, App, AvailableSpace, Bounds, BoxShadow, ClickEvent, Div, Element, ElementId,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, RenderOnce,
+    SharedString, Style, Styled, TextAlign, Window, div, point, prelude::*, px, relative, size,
 };
 
+use crate::components::menu::{DropdownMenu, Menu, MenuItem, MenuSize};
 use crate::icons::{Icon, IconName};
-use crate::styling::{h_flex, keyed_focus_handle, v_flex};
-use crate::theme::{ActiveTheme, Theme, control_heights, spacing};
+use crate::styling::{h_flex, keyed_focus_handle};
+use crate::theme::{ActiveTheme, Theme, control_heights, direction, spacing};
+use crate::typography::ellipsized_text;
+
+const MORE_WIDTH: Pixels = px(32.0);
+const BAR_HEIGHT: Pixels = px(52.0);
 
 /// One action of an [`ActionsPanel`] (Gravity `ActionsPanelItem`).
 ///
-/// The web item carries both a `button` config and a `menu` config; the desktop port keeps one
-/// label/icon per action and uses the same rendering in the bar and in the overflow menu.
+/// The label, icon, and callback apply to both presentations by default. Use
+/// [`Self::button_content`] and [`Self::menu_item`] for separate presentations.
 #[derive(Clone)]
 pub struct ActionsPanelAction {
     id: SharedString,
     label: Option<SharedString>,
     icon: Option<IconName>,
+    button_content: Option<ButtonContent>,
+    view: ActionView,
+    menu_item: Option<MenuItemBuilder>,
+    submenu: Option<SubmenuBuilder>,
     disabled: bool,
     collapsed: bool,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+    menu_group: Option<SharedString>,
+    on_click: Option<ClickHandler>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionView {
+    Flat,
+    Outlined,
+    ContrastLight,
 }
 
 impl ActionsPanelAction {
@@ -58,8 +67,13 @@ impl ActionsPanelAction {
             id: id.into(),
             label: None,
             icon: None,
+            button_content: None,
+            view: ActionView::Flat,
+            menu_item: None,
+            submenu: None,
             disabled: false,
             collapsed: false,
+            menu_group: None,
             on_click: None,
         }
     }
@@ -76,6 +90,48 @@ impl ActionsPanelAction {
         self
     }
 
+    /// Replaces the inline label and icon (Gravity `button.props.children`).
+    ///
+    /// A responsive panel can call the builder during both measurement and rendering.
+    pub fn button_content(
+        mut self,
+        build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.button_content = Some(Rc::new(build));
+        self
+    }
+
+    /// Uses the outlined inline button with Gravity's brand-surface overrides.
+    pub fn outlined(mut self, outlined: bool) -> Self {
+        self.view = if outlined {
+            ActionView::Outlined
+        } else {
+            ActionView::Flat
+        };
+        self
+    }
+
+    /// Uses Gravity’s filled white button for an inline action.
+    pub fn contrast_light(mut self) -> Self {
+        self.view = ActionView::ContrastLight;
+        self
+    }
+
+    /// Builds the overflow row (Gravity `menu.item`), including its content and callback.
+    ///
+    /// The row should have a stable id unique within the overflow menu. A submenu shared with
+    /// the inline presentation should be supplied through [`Self::submenu`].
+    pub fn menu_item(mut self, build: impl Fn() -> MenuItem + 'static) -> Self {
+        self.menu_item = Some(Rc::new(build));
+        self
+    }
+
+    /// Builds the submenu used by the inline button and the overflow row.
+    pub fn submenu(mut self, build: impl Fn() -> Menu + 'static) -> Self {
+        self.submenu = Some(Rc::new(build));
+        self
+    }
+
     /// Disabled state (Gravity `button.props.disabled`).
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -85,6 +141,12 @@ impl ActionsPanelAction {
     /// Always render this action in the overflow menu (Gravity `collapsed`).
     pub fn collapsed(mut self, collapsed: bool) -> Self {
         self.collapsed = collapsed;
+        self
+    }
+
+    /// Groups related rows in the overflow menu (Gravity `menu.group`).
+    pub fn menu_group(mut self, group: impl Into<SharedString>) -> Self {
+        self.menu_group = Some(group.into());
         self
     }
 
@@ -98,7 +160,7 @@ impl ActionsPanelAction {
     }
 
     fn is_icon_only(&self) -> bool {
-        self.label.is_none() && self.icon.is_some()
+        self.button_content.is_none() && self.label.is_none() && self.icon.is_some()
     }
 }
 
@@ -108,18 +170,16 @@ impl fmt::Debug for ActionsPanelAction {
             .field("id", &self.id)
             .field("label", &self.label)
             .field("icon", &self.icon)
+            .field("view", &self.view)
             .field("disabled", &self.disabled)
             .field("collapsed", &self.collapsed)
             .finish_non_exhaustive()
     }
 }
 
-/// The open state of the overflow menu (window-keyed, so the panel stays a `RenderOnce`).
-#[derive(Debug, Default)]
-struct OverflowState {
-    open: bool,
-}
-
+type ButtonContent = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type MenuItemBuilder = Rc<dyn Fn() -> MenuItem>;
+type SubmenuBuilder = Rc<dyn Fn() -> Menu>;
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// A brand-coloured action bar with optional note, overflow menu and close button.
@@ -140,6 +200,7 @@ pub struct ActionsPanel {
     actions: Vec<ActionsPanelAction>,
     note: Option<SharedString>,
     max_row_actions: Option<usize>,
+    responsive: bool,
     on_close: Option<ClickHandler>,
 }
 
@@ -151,6 +212,7 @@ impl ActionsPanel {
             actions: Vec::new(),
             note: None,
             max_row_actions: None,
+            responsive: false,
             on_close: None,
         }
     }
@@ -173,10 +235,16 @@ impl ActionsPanel {
         self
     }
 
-    /// Caps the number of inline actions; the rest go to the overflow menu (Gravity
-    /// `maxRowActions`, which the web component otherwise measures automatically).
+    /// Caps the number of inline candidates (Gravity `maxRowActions`).
     pub fn max_row_actions(mut self, max: usize) -> Self {
         self.max_row_actions = Some(max);
+        self
+    }
+
+    /// Fits complete buttons to the bar width and puts the rest in More. Uses Gravity's
+    /// default cap of four unless [`Self::max_row_actions`] supplies a different cap.
+    pub fn responsive(mut self, responsive: bool) -> Self {
+        self.responsive = responsive;
         self
     }
 
@@ -199,64 +267,61 @@ impl ActionsPanel {
         }]
     }
 
-    /// One white-on-brand action button (the SCSS `#{$button}:is(flat, outlined)` overrides).
-    fn render_action(
-        id: ElementId,
+    fn action_button(
         action: &ActionsPanelAction,
         theme: &Theme,
+        gap: Pixels,
         window: &mut Window,
         cx: &mut App,
-    ) -> AnyElement {
-        let (focus_handle, _) = keyed_focus_handle(id.clone(), window, cx);
-        let text_color: Hsla = if action.disabled {
-            theme.color.text_light_hint.into()
-        } else {
-            theme.color.text_light_primary.into()
+    ) -> Div {
+        let outlined = action.view == ActionView::Outlined;
+        let contrast = action.view == ActionView::ContrastLight;
+        let text_color: Hsla = match (action.view, action.disabled) {
+            (ActionView::Outlined, true) => theme.color.text_light_secondary.into(),
+            (_, true) => theme.color.text_light_hint.into(),
+            (ActionView::ContrastLight, false) => theme.color.text_dark_primary.into(),
+            (_, false) => theme.color.text_light_primary.into(),
         };
-        let hover_background = theme.color.base_contrast_light_simple_hover;
-        let focus_shadow = Self::contrast_focus_shadow(theme);
-        let icon_size = px(16.0);
-
-        let mut button = div()
-            .id(id)
-            .flex()
-            .flex_row()
+        let mut button = h_flex()
+            .when(direction(cx).is_rtl(), |button| button.flex_row_reverse())
             .items_center()
             .justify_center()
             .flex_shrink_0()
             .h(control_heights::M)
-            .gap(spacing::X2)
+            .gap(gap)
             .rounded(theme.radius.m)
             .text_color(text_color)
-            .font_family(theme.font_sans)
+            .font_family(theme.body_font())
             .text_size(theme.typography.body_1.font_size)
             .line_height(control_heights::M)
             .font_weight(theme.typography.body_1.font_weight)
-            .track_focus(&focus_handle)
-            .focus(move |button| button.shadow(focus_shadow.clone()));
+            .when(outlined, |button| {
+                button
+                    .border_1()
+                    .border_color(theme.color.line_contrast_light)
+            })
+            .when(action.disabled && outlined, |button| {
+                button.bg(theme.color.base_contrast_light_simple_hover)
+            })
+            .when(contrast, |button| {
+                button.bg(if action.disabled {
+                    theme.color.base_contrast_light_accent_disabled
+                } else {
+                    theme.color.base_contrast_light
+                })
+            });
 
         if action.is_icon_only() {
             button = button.w(control_heights::M);
         } else {
-            button = button.px(spacing::X3 - px(1.0));
+            let border = if outlined { px(1.0) } else { Pixels::ZERO };
+            button = button.px(spacing::X3 - px(1.0) - border);
         }
-
-        if action.disabled {
-            button = button.cursor_default();
-        } else {
-            let handler = action.on_click.clone();
-            button = button
-                .cursor_pointer()
-                .hover(move |button| button.bg(hover_background))
-                .on_click(move |event: &ClickEvent, window, cx| {
-                    if let Some(handler) = &handler {
-                        handler(event, window, cx);
-                    }
-                });
+        if let Some(build) = action.button_content.as_ref() {
+            return button.child(build(window, cx));
         }
-
         if let Some(icon) = action.icon {
-            button = button.child(Icon::new(icon).size(icon_size).color(text_color));
+            button = button.child(Icon::new(icon).size(px(16.0)).color(text_color));
         }
         if let Some(label) = action.label.as_ref() {
             button = button.child(
@@ -267,72 +332,333 @@ impl ActionsPanel {
                     .child(label.clone()),
             );
         }
-        button.into_any_element()
+        button
     }
 
-    /// One row of the overflow menu.
-    fn render_overflow_item(
-        panel_id: &SharedString,
+    fn note_label(note: SharedString, theme: &Theme) -> Div {
+        div()
+            .flex_shrink_0()
+            .min_w(px(100.0))
+            .overflow_hidden()
+            .font_family(theme.body_font())
+            .text_size(theme.typography.subheader_2.font_size)
+            .line_height(theme.typography.subheader_2.line_height)
+            .font_weight(theme.typography.subheader_2.font_weight)
+            .text_color(theme.color.text_light_primary)
+            .child(ellipsized_text(note))
+    }
+
+    fn render_action(
+        &self,
+        id: ElementId,
         action: &ActionsPanelAction,
         theme: &Theme,
         window: &mut Window,
         cx: &mut App,
-        state: &gpui::Entity<OverflowState>,
+        gap: Pixels,
     ) -> AnyElement {
-        let element_id = ElementId::Name(format!("{panel_id}-overflow-{}", action.id).into());
-        let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
-        let focus_ring = theme.shadows.focus_ring.clone();
-        let hover_background = theme.color.base_simple_hover;
-        let text_color: Hsla = if action.disabled {
-            theme.color.text_hint.into()
-        } else {
-            theme.color.text_primary.into()
-        };
-
-        let mut item = h_flex()
-            .id(element_id)
-            .items_center()
-            .gap(spacing::X2)
-            .h(control_heights::M)
-            .px(spacing::X2)
-            .mx(spacing::X1)
-            .rounded(theme.radius.s)
-            .text_color(text_color)
-            .font_family(theme.font_sans)
-            .text_size(theme.typography.body_1.font_size)
-            .line_height(theme.typography.body_1.line_height)
-            .track_focus(&focus_handle)
-            .focus(move |item| item.shadow(focus_ring.clone()));
-
+        let button = Self::action_button(action, theme, gap, window, cx).id(id.clone());
         if action.disabled {
-            item = item.cursor_default();
-        } else {
-            let handler = action.on_click.clone();
-            let state_click = state.clone();
-            item = item
-                .cursor_pointer()
-                .hover(move |item| item.bg(hover_background))
-                .on_click(move |event: &ClickEvent, window, cx| {
-                    if let Some(handler) = &handler {
-                        handler(event, window, cx);
-                    }
-                    state_click.update(cx, |state, cx| {
-                        state.open = false;
-                        cx.notify();
-                    });
-                });
+            return button.cursor_default().into_any_element();
         }
 
-        if let Some(icon) = action.icon {
-            item = item.child(Icon::new(icon).size(px(16.0)));
-        }
-        if let Some(label) = action.label.as_ref() {
-            item = item.child(div().flex_1().text_ellipsis().child(label.clone()));
+        let (focus_handle, focused) = keyed_focus_handle(id, window, cx);
+        let focus_shadow = Self::contrast_focus_shadow(theme);
+        let hover_background = if action.view == ActionView::ContrastLight {
+            theme.color.base_contrast_light_hover
         } else {
-            item = item.child(div().flex_1().child(action.id.clone()));
+            theme.color.base_contrast_light_simple_hover
+        };
+        let mut button = button
+            .hover(move |button| button.bg(hover_background))
+            .cursor_pointer();
+        if let Some(handler) = action.on_click.clone() {
+            button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
-        item.into_any_element()
+
+        if let Some(build) = action.submenu.as_ref() {
+            DropdownMenu::new(format!("{}-inline-{}", self.id, action.id))
+                .menu(build().size(MenuSize::S))
+                .trigger(button.when(focused, |button| button.shadow(focus_shadow)))
+                .trigger_focus(focus_handle)
+                .into_any_element()
+        } else {
+            button
+                .track_focus(&focus_handle.tab_stop(true))
+                .focus(move |button| button.shadow(focus_shadow.clone()))
+                .into_any_element()
+        }
     }
+
+    fn split_actions(&self) -> (Vec<&ActionsPanelAction>, Vec<&ActionsPanelAction>) {
+        let limit = self
+            .max_row_actions
+            .unwrap_or(if self.responsive { 4 } else { usize::MAX });
+        let (mut inline, mut overflow) = (Vec::new(), Vec::new());
+        for action in &self.actions {
+            if action.collapsed || inline.len() >= limit {
+                overflow.push(action);
+            } else {
+                inline.push(action);
+            }
+        }
+        (inline, overflow)
+    }
+
+    fn action_id(&self, action: &ActionsPanelAction) -> ElementId {
+        ElementId::Name(format!("{}-action-{}", self.id, action.id).into())
+    }
+
+    fn more_id(&self) -> ElementId {
+        ElementId::Name(format!("{}-more", self.id).into())
+    }
+
+    fn overflow_menu(&self, overflow: &[&ActionsPanelAction]) -> Menu {
+        let mut used_groups = HashSet::new();
+        let mut menu = Menu::new(format!("{}-overflow-items", self.id)).size(MenuSize::S);
+        let mut previous_grouped = false;
+        for (index, action) in overflow.iter().enumerate() {
+            let group = action.menu_group.as_ref();
+            if group.is_some_and(|group| !used_groups.insert(group)) {
+                continue;
+            }
+            if index > 0 && (previous_grouped || group.is_some()) {
+                menu = menu.divider();
+            }
+            if let Some(group) = group {
+                menu = menu.items(
+                    overflow[index..]
+                        .iter()
+                        .filter(|action| action.menu_group.as_ref() == Some(group))
+                        .map(|action| overflow_item(action)),
+                );
+            } else {
+                menu = menu.item(overflow_item(action));
+            }
+            previous_grouped = group.is_some();
+        }
+        menu
+    }
+
+    fn render_bar(self, width: Option<Pixels>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rtl = direction(cx).is_rtl();
+        let (mut inline, mut overflow) = self.split_actions();
+        let note_width = width.and_then(|width| {
+            self.note.as_ref().map(|note| {
+                let trailing = if self.on_close.is_some() {
+                    control_heights::M
+                } else {
+                    Pixels::ZERO
+                };
+                let room =
+                    width - spacing::X5 * 2.0 - trailing - spacing::X10 - MORE_WIDTH - spacing::X2;
+                measure(Self::note_label(note.clone(), &theme), window, cx).min(room.max(px(100.0)))
+            })
+        });
+        // CollapseActions.scss uses two 4px margins per action and 8px end padding.
+        let gap = if width.is_some() {
+            spacing::X1
+        } else {
+            spacing::X2
+        };
+        let mut row_start = Pixels::ZERO;
+        if let Some(width) = width {
+            let close_width = if self.on_close.is_some() {
+                control_heights::M
+            } else {
+                Pixels::ZERO
+            };
+            let note_space = note_width.map_or(Pixels::ZERO, |width| width + spacing::X10);
+            let available = (width - spacing::X5 * 2.0 - close_width - note_space - spacing::X2)
+                .max(MORE_WIDTH);
+            let widths: Vec<_> = inline
+                .iter()
+                .map(|action| {
+                    let button = Self::action_button(action, &theme, gap, window, cx);
+                    measure(button, window, cx) + spacing::X2
+                })
+                .collect();
+            let visible = visible_actions(&widths, available, !overflow.is_empty());
+            let hidden = inline.split_off(visible);
+            overflow.splice(0..0, hidden);
+            if !overflow.is_empty() {
+                row_start = row_start_with_more(&widths, visible, available);
+            }
+            self.keep_focus(&inline, &overflow, window, cx);
+        }
+
+        let mut bar = h_flex()
+            .id(ElementId::Name(self.id.clone()))
+            .when(rtl, |bar| bar.flex_row_reverse())
+            .items_center()
+            .w_full()
+            .h(BAR_HEIGHT)
+            .px(spacing::X5)
+            .py(spacing::X1)
+            .rounded(theme.radius.xl)
+            .bg(theme.color.base_brand)
+            .font_family(theme.body_font());
+
+        if let Some(note) = self.note.as_ref() {
+            let mut note = Self::note_label(note.clone(), &theme).when_else(
+                rtl,
+                |note| note.ml(spacing::X10).text_align(TextAlign::Right),
+                |note| note.mr(spacing::X10),
+            );
+            if let Some(width) = note_width {
+                note = note.w(width);
+            }
+            bar = bar.child(note);
+        }
+
+        let mut row = h_flex()
+            .when(rtl, |row| row.flex_row_reverse())
+            .flex_1()
+            .min_w(px(0.0))
+            .items_center();
+        if width.is_some() {
+            let (left, right) = if rtl {
+                (spacing::X2, row_start)
+            } else {
+                (row_start, spacing::X2)
+            };
+            row = row.min_w(MORE_WIDTH + spacing::X2).pl(left).pr(right);
+        } else {
+            row = row.gap(spacing::X2);
+        }
+        for action in inline {
+            let button =
+                self.render_action(self.action_id(action), action, &theme, window, cx, gap);
+            row = if width.is_some() {
+                row.child(h_flex().flex_shrink_0().px(spacing::X1).child(button))
+            } else {
+                row.child(button)
+            };
+        }
+
+        if !overflow.is_empty() {
+            let action = ActionsPanelAction::new("more").icon(IconName::Ellipsis);
+            let (focus, focused) = keyed_focus_handle(self.more_id(), window, cx);
+            let hover = theme.color.base_contrast_light_simple_hover;
+            let trigger = Self::action_button(&action, &theme, gap, window, cx)
+                .when(focused, |button| {
+                    button.shadow(Self::contrast_focus_shadow(&theme))
+                })
+                .hover(move |button| button.bg(hover))
+                .cursor_pointer();
+            let trigger = h_flex()
+                .items_center()
+                .justify_center()
+                .w(MORE_WIDTH)
+                .child(trigger);
+            row = row.child(
+                DropdownMenu::new(format!("{}-overflow", self.id))
+                    .menu(self.overflow_menu(&overflow))
+                    .trigger(trigger)
+                    .trigger_focus(focus),
+            );
+        }
+        bar = bar.child(row);
+
+        if let Some(handler) = self.on_close.as_ref() {
+            let handler = handler.clone();
+            let close = ActionsPanelAction::new("close")
+                .icon(IconName::Xmark)
+                .on_click(move |event, window, cx| handler(event, window, cx));
+            bar = bar.child(self.render_action(
+                ElementId::Name(format!("{}-close", self.id).into()),
+                &close,
+                &theme,
+                window,
+                cx,
+                gap,
+            ));
+        }
+
+        bar.into_any_element()
+    }
+
+    fn keep_focus(
+        &self,
+        inline: &[&ActionsPanelAction],
+        overflow: &[&ActionsPanelAction],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (more, more_focused) = keyed_focus_handle(self.more_id(), window, cx);
+        if overflow.is_empty() {
+            if more_focused {
+                if let Some(action) = inline.iter().rev().find(|action| !action.disabled) {
+                    keyed_focus_handle(self.action_id(action), window, cx)
+                        .0
+                        .focus(window);
+                }
+            }
+        } else if overflow.iter().any(|action| {
+            !action.disabled && keyed_focus_handle(self.action_id(action), window, cx).1
+        }) {
+            more.focus(window);
+        }
+    }
+}
+
+fn overflow_item(action: &ActionsPanelAction) -> MenuItem {
+    let mut item = action.menu_item.as_ref().map_or_else(
+        || {
+            let label = action.label.clone().unwrap_or_else(|| action.id.clone());
+            let mut item = MenuItem::new(action.id.clone(), label).disabled(action.disabled);
+            if let Some(icon) = action.icon {
+                item = item.icon(icon);
+            }
+            if let Some(handler) = action.on_click.clone() {
+                item = item.on_click(move |event, window, cx| handler(event, window, cx));
+            }
+            item
+        },
+        |build| build(),
+    );
+    if let Some(build) = action.submenu.as_ref() {
+        item = item.submenu(build());
+    }
+    item
+}
+
+fn measure(element: Div, window: &mut Window, cx: &mut App) -> Pixels {
+    element
+        .into_any_element()
+        .layout_as_root(
+            size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+            window,
+            cx,
+        )
+        .width
+}
+
+fn visible_actions(widths: &[Pixels], available: Pixels, already_overflowing: bool) -> usize {
+    if !already_overflowing && row_width(widths) <= available {
+        return widths.len();
+    }
+    let mut remaining = available - MORE_WIDTH;
+    widths
+        .iter()
+        .take_while(|width| {
+            remaining -= **width;
+            remaining >= Pixels::ZERO
+        })
+        .count()
+}
+
+fn row_width(widths: &[Pixels]) -> Pixels {
+    widths
+        .iter()
+        .copied()
+        .fold(Pixels::ZERO, |left, right| left + right)
+}
+
+fn row_start_with_more(widths: &[Pixels], visible: usize, available: Pixels) -> Pixels {
+    let container_width = row_width(widths).min(available - MORE_WIDTH);
+    (container_width - row_width(&widths[..visible])).max(Pixels::ZERO)
 }
 
 impl fmt::Debug for ActionsPanel {
@@ -348,144 +674,84 @@ impl fmt::Debug for ActionsPanel {
 
 impl RenderOnce for ActionsPanel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let state_id = ElementId::Name(format!("{}-overflow", self.id).into());
-        let state = window.use_keyed_state(state_id, cx, |_, _| OverflowState::default());
-        let overflow_open = state.read(cx).open;
-
-        // Split the actions into the inline row and the overflow menu. `collapsed` actions are
-        // always in the menu; `max_row_actions` moves the remaining tail there as well.
-        let mut inline: Vec<&ActionsPanelAction> = Vec::new();
-        let mut overflow: Vec<&ActionsPanelAction> = Vec::new();
-        let limit = self.max_row_actions.unwrap_or(usize::MAX);
-        for action in &self.actions {
-            if action.collapsed {
-                overflow.push(action);
-            } else if inline.len() < limit {
-                inline.push(action);
-            } else {
-                overflow.push(action);
+        if self.responsive {
+            ResponsiveActionsPanel {
+                id: self.id.clone(),
+                panel: Some(self),
             }
+            .into_any_element()
+        } else {
+            self.render_bar(None, window, cx)
         }
+    }
+}
 
-        let mut bar = h_flex()
-            .id(ElementId::Name(self.id.clone()))
-            .items_center()
-            .w_full()
-            .h(px(52.0))
-            .px(spacing::X5)
-            .py(spacing::X1)
-            .rounded(theme.radius.xl)
-            .bg(theme.color.base_brand)
-            .font_family(theme.font_sans);
+struct ResponsiveActionsPanel {
+    id: SharedString,
+    panel: Option<ActionsPanel>,
+}
 
-        if let Some(note) = self.note.as_ref() {
-            bar = bar.child(
-                div()
-                    .flex_shrink_0()
-                    .min_w(px(100.0))
-                    .mr(spacing::X10)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(theme.typography.subheader_2.font_size)
-                    .line_height(theme.typography.subheader_2.line_height)
-                    .font_weight(theme.typography.subheader_2.font_weight)
-                    .text_color(theme.color.text_light_primary)
-                    .child(note.clone()),
-            );
-        }
+impl IntoElement for ResponsiveActionsPanel {
+    type Element = Self;
 
-        // The action row: a relative container so the overflow menu can be positioned under the
-        // "…" button.
-        let mut actions_row = h_flex().flex_1().items_center().gap(spacing::X2).relative();
-        for action in inline {
-            let element_id = ElementId::Name(format!("{}-action-{}", self.id, action.id).into());
-            actions_row =
-                actions_row.child(Self::render_action(element_id, action, &theme, window, cx));
-        }
-        if !overflow.is_empty() {
-            let more_id = ElementId::Name(format!("{}-more", self.id).into());
-            let (more_focus_handle, _) = keyed_focus_handle(more_id.clone(), window, cx);
-            let focus_shadow = Self::contrast_focus_shadow(&theme);
-            let hover_background = theme.color.base_contrast_light_simple_hover;
-            let state_toggle = state.clone();
-            let toggled_open = !overflow_open;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
 
-            let more_button = div()
-                .id(more_id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .w(control_heights::M)
-                .h(control_heights::M)
-                .rounded(theme.radius.m)
-                .cursor_pointer()
-                .text_color(theme.color.text_light_primary)
-                .track_focus(&more_focus_handle)
-                .focus(move |button| button.shadow(focus_shadow.clone()))
-                .hover(move |button| button.bg(hover_background))
-                .on_click(move |_event: &ClickEvent, _window, cx| {
-                    state_toggle.update(cx, |state, cx| {
-                        state.open = toggled_open;
-                        cx.notify();
-                    });
-                })
-                .child(Icon::new(IconName::Ellipsis).size(px(16.0)));
+impl Element for ResponsiveActionsPanel {
+    type RequestLayoutState = ();
+    type PrepaintState = AnyElement;
 
-            actions_row = actions_row.child(more_button);
+    fn id(&self) -> Option<ElementId> {
+        Some(ElementId::Name(self.id.clone()))
+    }
 
-            if overflow_open {
-                let mut menu = v_flex()
-                    .absolute()
-                    .top(control_heights::M + px(4.0))
-                    .left(px(0.0))
-                    .w(px(220.0))
-                    .p(spacing::X1)
-                    .rounded(theme.radius.m)
-                    .border_1()
-                    .border_color(theme.color.line_generic)
-                    .bg(theme.color.base_float)
-                    .shadow(theme.shadows.popup.clone());
-                for action in overflow {
-                    menu = menu.child(Self::render_overflow_item(
-                        &self.id, action, &theme, window, cx, &state,
-                    ));
-                }
-                actions_row = actions_row.child(menu);
-            }
-        }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
 
-        bar = bar.child(actions_row);
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style {
+            size: size(relative(1.0).into(), BAR_HEIGHT.into()),
+            ..Default::default()
+        };
+        style.min_size.width = px(200.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
 
-        if let Some(on_close) = self.on_close.clone() {
-            let close_id = ElementId::Name(format!("{}-close", self.id).into());
-            let (close_focus_handle, _) = keyed_focus_handle(close_id.clone(), window, cx);
-            let focus_shadow = Self::contrast_focus_shadow(&theme);
-            let hover_background = theme.color.base_contrast_light_simple_hover;
-            bar = bar.child(
-                div()
-                    .id(close_id)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .ml_auto()
-                    .w(control_heights::M)
-                    .h(control_heights::M)
-                    .rounded(theme.radius.m)
-                    .cursor_pointer()
-                    .text_color(theme.color.text_light_primary)
-                    .track_focus(&close_focus_handle)
-                    .focus(move |button| button.shadow(focus_shadow.clone()))
-                    .hover(move |button| button.bg(hover_background))
-                    .on_click(move |event: &ClickEvent, window, cx| on_close(event, window, cx))
-                    .child(Icon::new(IconName::Xmark).size(px(16.0))),
-            );
-        }
-
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let panel = self.panel.take().unwrap();
+        let mut bar = panel.render_bar(Some(bounds.size.width), window, cx);
+        bar.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
         bar
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        bar: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        bar.paint(window, cx);
     }
 }
 
@@ -500,24 +766,39 @@ mod tests {
             .action(ActionsPanelAction::new("a").label("A"))
             .action(ActionsPanelAction::new("b").label("B"))
             .action(ActionsPanelAction::new("c").label("C").collapsed(true));
-        // Re-run the split logic the renderer uses.
-        let mut inline = Vec::new();
-        let mut overflow = Vec::new();
-        let limit = panel.max_row_actions.unwrap();
-        for action in &panel.actions {
-            if action.collapsed {
-                overflow.push(action.id.clone());
-            } else if inline.len() < limit {
-                inline.push(action.id.clone());
-            } else {
-                overflow.push(action.id.clone());
-            }
-        }
-        assert_eq!(inline, vec![SharedString::from("a")]);
+        let (inline, overflow) = panel.split_actions();
         assert_eq!(
-            overflow,
-            vec![SharedString::from("b"), SharedString::from("c")]
+            inline
+                .iter()
+                .map(|action| action.id.as_ref())
+                .collect::<Vec<_>>(),
+            ["a"]
         );
+        assert_eq!(
+            overflow
+                .iter()
+                .map(|action| action.id.as_ref())
+                .collect::<Vec<_>>(),
+            ["b", "c"]
+        );
+    }
+
+    #[test]
+    fn fitting_reserves_more_only_when_it_is_needed() {
+        let widths = [px(60.0), px(80.0), px(60.0)];
+        assert_eq!(visible_actions(&widths, px(200.0), false), 3);
+        assert_eq!(visible_actions(&widths, px(199.0), false), 2);
+        assert_eq!(visible_actions(&widths, px(200.0), true), 2);
+        assert_eq!(visible_actions(&widths, px(91.0), true), 0);
+        assert_eq!(row_start_with_more(&widths, 2, px(199.0)), px(27.0));
+        assert_eq!(row_start_with_more(&[], 0, px(100.0)), Pixels::ZERO);
+    }
+
+    #[test]
+    fn responsive_default_keeps_four_candidates() {
+        let actions = (0..6).map(|index| ActionsPanelAction::new(index.to_string()));
+        let panel = ActionsPanel::new("panel").actions(actions).responsive(true);
+        assert_eq!(panel.split_actions().0.len(), 4);
     }
 
     #[test]

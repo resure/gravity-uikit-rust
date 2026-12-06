@@ -11,27 +11,27 @@
 //!
 //! # Deviations from the web component
 //!
-//! * `pageSizeOptions` (the `<Select>` page sizer) and `showInput` (the "Page #" text input) are
-//!   not ported: the page size is a fixed builder value and [`Pagination::on_change`] reports the
-//!   page only. A Select/TextInput based sizer can be composed by the app.
-//! * `pageComponent`/`getPageProps` (router links) are web-specific and omitted; navigation is
-//!   [`Pagination::on_change`].
-//! * The mobile layout (`useMobile`, the `pageOf` item and the compact forced mode) is not
-//!   implemented — desktop windows always use the desktop numeration.
-//! * The `Pagination.scss` layout (4px inline gap) is not implemented with Button pins: the
-//!   v8.3.0 `Pagination` does **not** use `ButtonPin` (unlike the legacy tabs/button groups); every
-//!   item is a full `round-round` button with a 4px end margin, so the port mirrors that.
-//! * No entrance animation/transition (GPUI has none).
+//! * Unknown totals are opt-in with [`Pagination::total_unknown`]. The default remains one
+//!   page until an explicit total is supplied.
+//! * Use [`Pagination::on_update`] for native navigation. Router links (`pageComponent` and
+//!   `getPageProps`) are specific to the web component.
+//! * [`Pagination::mobile`] overrides Gravity's scoped mobile setting.
 
 use std::rc::Rc;
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
+use gpui::{
+    AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
+    div, prelude::FluentBuilder, px,
+};
 
 use crate::components::button::{Button, ButtonSize, ButtonView};
-use crate::icons::IconName;
+use crate::components::select::{Select, SelectOption, SelectSize, SelectView};
+use crate::components::text_input::{TextInput, TextInputState, TextInputView};
+use crate::components::tooltip::Tooltip;
+use crate::icons::{Icon, IconName};
 use crate::styling::h_flex;
-use crate::theme::{ActiveTheme, TextMetrics, spacing};
-use crate::typography::TextStyled as _;
+use crate::theme::{ActiveTheme, Theme, direction, is_mobile, spacing};
+use crate::typography::{Text, TextStyled as _, TextVariant};
 
 /// Size of a [`Pagination`], mirroring Gravity's `size` prop (`s`/`m`/`l`/`xl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -72,12 +72,39 @@ impl PaginationSize {
     }
 
     /// Bottom padding of the `...` item (`PaginationEllipsis.scss`).
-    pub fn ellipsis_padding_bottom(self) -> gpui::Pixels {
+    pub fn ellipsis_padding_bottom(self) -> Pixels {
         match self {
             Self::S => px(3.0),
             Self::M => px(5.0),
             Self::L => px(9.0),
             Self::Xl => px(11.0),
+        }
+    }
+
+    fn select_size(self) -> SelectSize {
+        match self {
+            Self::S => SelectSize::S,
+            Self::M => SelectSize::M,
+            Self::L => SelectSize::L,
+            Self::Xl => SelectSize::Xl,
+        }
+    }
+
+    fn input_width(self) -> Pixels {
+        match self {
+            Self::S => px(70.0),
+            Self::M => px(80.0),
+            Self::L => px(90.0),
+            Self::Xl => px(100.0),
+        }
+    }
+
+    fn simple_page_padding(self) -> Pixels {
+        match self {
+            Self::S => spacing::X2,
+            Self::M => px(13.0),
+            Self::L => px(18.0),
+            Self::Xl => px(21.0),
         }
     }
 }
@@ -101,7 +128,13 @@ impl PaginationView {
         }
     }
 
-    /// The [`ButtonView`] Gravity's `getViews` maps this to.
+    fn select_view(self) -> SelectView {
+        match self {
+            Self::Outlined => SelectView::Normal,
+            Self::Clear => SelectView::Clear,
+        }
+    }
+
     fn button_view(self) -> ButtonView {
         match self {
             Self::Outlined => ButtonView::Outlined,
@@ -121,14 +154,14 @@ enum NumerationEntry {
 fn numeration_list(page: usize, number_of_pages: usize) -> Vec<NumerationEntry> {
     let page = page.clamp(1, number_of_pages.max(1));
     let prev_page = page.saturating_sub(1).max(1);
-    let mut right_page = (page + 1).min(number_of_pages);
+    let mut right_page = page.saturating_add(1).min(number_of_pages);
     let mut list = vec![
         NumerationEntry::Page(prev_page),
         NumerationEntry::Page(page),
         NumerationEntry::Page(right_page),
     ];
     if page == 1 {
-        right_page = (right_page + 1).min(number_of_pages);
+        right_page = right_page.saturating_add(1).min(number_of_pages);
         list.push(NumerationEntry::Page(right_page));
     }
     if number_of_pages.saturating_sub(right_page) >= 2 {
@@ -159,7 +192,26 @@ fn number_of_pages(page_size: usize, total: usize) -> usize {
     (total.saturating_sub(1)) / page_size + 1
 }
 
-type ChangeHandler = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
+fn valid_page_input(value: &str) -> bool {
+    value.is_empty() || (!value.starts_with('0') && value.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn page_from_input(value: &str, pages: Option<usize>) -> Option<usize> {
+    if value.is_empty() || !valid_page_input(value) {
+        return None;
+    }
+    match (value.parse::<usize>(), pages) {
+        (Ok(page), Some(limit)) => Some(page.min(limit)),
+        (Ok(page), None) => Some(page),
+        (Err(_), limit) => limit,
+    }
+}
+
+fn page_after_resize(page: usize, page_size: usize, total: Option<usize>) -> usize {
+    total.map_or(1, |total| page.min(number_of_pages(page_size, total)))
+}
+
+type UpdateHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>;
 
 /// A Gravity pagination control.
 ///
@@ -180,11 +232,14 @@ pub struct Pagination {
     page: usize,
     page_size: usize,
     total: Option<usize>,
-    size: PaginationSize,
+    size: Option<PaginationSize>,
     view: PaginationView,
     compact: bool,
+    mobile: Option<bool>,
     show_pages: bool,
-    on_change: Option<ChangeHandler>,
+    show_input: bool,
+    page_size_options: Option<Vec<usize>>,
+    on_update: Option<UpdateHandler>,
 }
 
 impl Pagination {
@@ -194,12 +249,15 @@ impl Pagination {
             id: id.into(),
             page,
             page_size: 1,
-            total: None,
-            size: PaginationSize::M,
+            total: Some(1),
+            size: None,
             view: PaginationView::Outlined,
             compact: true,
+            mobile: None,
             show_pages: true,
-            on_change: None,
+            show_input: false,
+            page_size_options: None,
+            on_update: None,
         }
     }
 
@@ -209,16 +267,21 @@ impl Pagination {
         self
     }
 
-    /// Total number of data items (Gravity's `total`). When omitted the control assumes a single
-    /// page, like the web version's "total unknown" mode.
+    /// Total number of data items (Gravity's `total`). Defaults to one page.
     pub fn total(mut self, total: usize) -> Self {
         self.total = Some(total);
         self
     }
 
-    /// The control size (default [`PaginationSize::M`]).
+    /// Enable Gravity's unknown-total mode. Next remains available and the current page is text.
+    pub fn total_unknown(mut self) -> Self {
+        self.total = None;
+        self
+    }
+
+    /// The control size. Gravity defaults to M on desktop and L on mobile.
     pub fn size(mut self, size: PaginationSize) -> Self {
-        self.size = size;
+        self.size = Some(size);
         self
     }
 
@@ -235,16 +298,51 @@ impl Pagination {
         self
     }
 
+    /// Use Gravity's mobile layout with icon-only controls and a page count.
+    pub fn mobile(mut self, mobile: bool) -> Self {
+        self.mobile = Some(mobile);
+        self
+    }
+
     /// Show the page numeration (Gravity's `showPages`, default `true`).
     pub fn show_pages(mut self, show_pages: bool) -> Self {
         self.show_pages = show_pages;
         self
     }
 
-    /// Called with the next page number when a button is activated.
-    pub fn on_change(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
-        self.on_change = Some(Rc::new(handler));
+    /// Show the "Page #" field and jump to the entered page on Enter or blur (Gravity `showInput`).
+    /// Call [`crate::text_input::init`] to register the field's key bindings.
+    pub fn show_input(mut self, show_input: bool) -> Self {
+        self.show_input = show_input;
         self
+    }
+
+    /// Show the page size select with these values (Gravity `pageSizeOptions`).
+    pub fn page_size_options(mut self, options: impl IntoIterator<Item = usize>) -> Self {
+        self.page_size_options = Some(options.into_iter().filter(|size| *size > 0).collect());
+        self
+    }
+
+    /// Report the requested page and page size (Gravity `onUpdate`).
+    pub fn on_update(
+        mut self,
+        handler: impl Fn(usize, usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_update = Some(Rc::new(handler));
+        self
+    }
+
+    /// Report the requested page. Use [`Self::on_update`] to receive page size changes as well.
+    pub fn on_change(self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_update(move |page, _, window, cx| handler(&page, window, cx))
+    }
+
+    fn control_size(&self, mobile: bool) -> PaginationSize {
+        self.size.unwrap_or(if mobile {
+            PaginationSize::L
+        } else {
+            PaginationSize::M
+        })
     }
 
     fn nav_button(
@@ -254,24 +352,129 @@ impl Pagination {
         label: &'static str,
         disabled: bool,
         target_page: usize,
-        view: ButtonView,
-    ) -> impl IntoElement {
-        let mut button = Button::new(format!("{}-{suffix}", self.id))
-            .start_icon(icon)
-            .size(self.size.button_size())
-            .view(view)
+        mobile: bool,
+    ) -> AnyElement {
+        let id = format!("{}-{suffix}", self.id);
+        let compact = mobile || self.compact;
+        let mut button = Button::new(id.clone())
+            .start_icon(Icon::new(icon))
+            .size(self.control_size(mobile).button_size())
+            .view(self.view.button_view())
             .disabled(disabled);
-        if !self.compact {
+        if !compact {
             button = button.label(label);
         }
-        let on_change = self.on_change.clone();
-        button
-            .on_click(move |_, window, cx| {
-                if let Some(handler) = on_change.as_ref() {
-                    handler(&target_page, window, cx);
-                }
+        if !disabled && let Some(handler) = self.on_update.clone() {
+            let page_size = self.page_size;
+            button =
+                button.on_click(move |_, window, cx| handler(target_page, page_size, window, cx));
+        }
+        if compact {
+            Tooltip::new(label)
+                .trigger(format!("{id}-tooltip"), button)
+                .into_any_element()
+        } else {
+            button.into_any_element()
+        }
+    }
+
+    fn page_button(&self, page: usize, is_current: bool, mobile: bool) -> Button {
+        let mut button = Button::new(format!("{}-page-{page}", self.id))
+            .label(page.to_string())
+            .size(self.control_size(mobile).button_size())
+            .view(if is_current {
+                ButtonView::Normal
+            } else {
+                ButtonView::Flat
             })
-            .into_any_element()
+            .selected(is_current);
+        if let Some(handler) = self.on_update.clone() {
+            let page_size = self.page_size;
+            button = button.on_click(move |_, window, cx| handler(page, page_size, window, cx));
+        }
+        button
+    }
+
+    fn simple_page(&self, page: usize, mobile: bool) -> gpui::Div {
+        let size = self.control_size(mobile);
+        div()
+            .h(size.select_size().height())
+            .flex()
+            .items_center()
+            .px(size.simple_page_padding())
+            .child(Text::new(page.to_string()))
+    }
+
+    fn separator(&self, text: &'static str, theme: &Theme, mobile: bool) -> gpui::Div {
+        let size = self.control_size(mobile);
+        div()
+            .h(size.select_size().height())
+            .flex()
+            .items_end()
+            .pb(size.ellipsis_padding_bottom())
+            .text_variant(TextVariant::Body1, theme)
+            .text_color(theme.color.text_secondary)
+            .child(text)
+    }
+
+    fn page_input(
+        &self,
+        pages: Option<usize>,
+        mobile: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let id = SharedString::from(format!("{}-jump", self.id));
+        let state = window.use_keyed_state(id.clone(), cx, |_, cx| TextInputState::empty(cx));
+        let on_update = self.on_update.clone();
+        let page_size = self.page_size;
+        let size = self.control_size(mobile);
+
+        auxiliary(
+            TextInput::new(id, state)
+                .placeholder("Page #")
+                .size(size.select_size().filter_size())
+                .view(if mobile && self.view == PaginationView::Clear {
+                    TextInputView::Clear
+                } else {
+                    TextInputView::Normal
+                })
+                .validate_edit(valid_page_input)
+                .on_commit(move |value, window, cx| {
+                    if let (Some(page), Some(handler)) = (page_from_input(value, pages), &on_update)
+                    {
+                        handler(page, page_size, window, cx);
+                    }
+                }),
+        )
+        .w(size.input_width())
+    }
+
+    fn page_sizer(&self, page: usize, options: &[usize], mobile: bool) -> impl IntoElement {
+        let total = self.total;
+        let on_update = self.on_update.clone();
+        let size = self.control_size(mobile).select_size();
+        auxiliary(
+            Select::new(format!("{}-page-size", self.id))
+                .match_popup_width()
+                .mobile(mobile)
+                .size(size)
+                .view(self.view.select_view())
+                .options(options.iter().map(|size| {
+                    let label = size.to_string();
+                    SelectOption::new(label.clone(), label)
+                }))
+                .value([self.page_size.to_string()])
+                .on_change(move |values, window, cx| {
+                    if let (Some(size), Some(handler)) = (
+                        values.first().and_then(|value| value.parse::<usize>().ok()),
+                        &on_update,
+                    ) {
+                        handler(page_after_resize(page, size, total), size, window, cx);
+                    }
+                }),
+        )
+        .when(mobile, |sizer| sizer.h(size.height()))
     }
 }
 
@@ -285,123 +488,138 @@ impl std::fmt::Debug for Pagination {
             .field("size", &self.size)
             .field("view", &self.view)
             .field("compact", &self.compact)
+            .field("mobile", &self.mobile)
             .field("show_pages", &self.show_pages)
+            .field("show_input", &self.show_input)
+            .field("page_size_options", &self.page_size_options)
             .finish_non_exhaustive()
     }
 }
 
 impl RenderOnce for Pagination {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let body_metrics: TextMetrics = theme.typography.body_1;
-        let text_secondary = theme.color.text_secondary;
-
-        // `getResultTotal`: an unknown or zero total is treated as one item.
-        let result_total = self.total.filter(|total| *total > 0).unwrap_or(1);
-        let pages = number_of_pages(self.page_size, result_total);
-        // `getResultPage`: out-of-range pages fall back to page 1.
-        let page = if self.page > 0 && self.page <= pages {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rtl = direction(cx).is_rtl();
+        let mobile = self.mobile.unwrap_or_else(|| is_mobile(cx));
+        let pages = self
+            .total
+            .map(|total| number_of_pages(self.page_size, total));
+        let page = if self.page > 0 && pages.is_none_or(|limit| self.page <= limit) {
             self.page
         } else {
             1
         };
-        let button_view = self.view.button_view();
-        let primary_view = ButtonView::Normal;
-        let page_view = ButtonView::Flat;
 
-        let mut row = h_flex().items_end();
-
-        // First and previous buttons (`PaginationButton.tsx`).
-        let disabled_back = page <= 1;
-        row = row
+        let mut row = h_flex()
+            .when(rtl, Styled::flex_row_reverse)
             .child(item(
                 self.nav_button(
                     "first",
                     IconName::ChevronsLeft,
                     "First",
-                    disabled_back,
+                    page == 1,
                     1,
-                    button_view,
+                    mobile,
                 ),
-                self.size,
+                rtl,
             ))
             .child(item(
                 self.nav_button(
                     "previous",
                     IconName::ChevronLeft,
                     "Previous",
-                    disabled_back,
-                    page.saturating_sub(1).max(1),
-                    button_view,
+                    page == 1,
+                    page.saturating_sub(1),
+                    mobile,
                 ),
-                self.size,
+                rtl,
             ));
 
         if self.show_pages {
-            for entry in numeration_list(page, pages) {
-                match entry {
-                    NumerationEntry::Page(page_number) => {
-                        let is_current = page_number == page;
-                        let mut button = Button::new(format!("{}-page-{page_number}", self.id))
-                            .label(page_number.to_string())
-                            .size(self.size.button_size())
-                            .view(if is_current { primary_view } else { page_view })
-                            .selected(is_current);
-                        let on_change = self.on_change.clone();
-                        button = button.on_click(move |_, window, cx| {
-                            if let Some(handler) = on_change.as_ref() {
-                                handler(&page_number, window, cx);
-                            }
+            let theme = cx.theme();
+            match pages {
+                None => row = row.child(item(self.simple_page(page, mobile), rtl)),
+                Some(pages) if mobile => {
+                    row = row
+                        .child(item(self.simple_page(page, mobile), rtl))
+                        .child(item(self.separator("of", theme, mobile), rtl))
+                        .child(if page == pages {
+                            item(self.simple_page(pages, mobile), rtl)
+                        } else {
+                            item(self.page_button(pages, false, mobile), rtl)
                         });
-                        row = row.child(item(button.into_any_element(), self.size));
-                    }
-                    NumerationEntry::Ellipsis => {
-                        // `PaginationEllipsis`: body-1 text, secondary colour, aligned to the
-                        // bottom of the control row.
-                        row = row.child(item(
-                            div()
-                                .flex()
-                                .items_end()
-                                .pb(self.size.ellipsis_padding_bottom())
-                                .text_metrics(body_metrics, &theme)
-                                .text_color(text_secondary)
-                                .child("...")
-                                .into_any_element(),
-                            self.size,
-                        ));
+                }
+                Some(pages) => {
+                    for entry in numeration_list(page, pages) {
+                        row = match entry {
+                            NumerationEntry::Page(number) => row
+                                .child(item(self.page_button(number, page == number, mobile), rtl)),
+                            NumerationEntry::Ellipsis => {
+                                row.child(item(self.separator("...", theme, mobile), rtl))
+                            }
+                        };
                     }
                 }
             }
         }
 
-        // Next button.
+        let next = page.saturating_add(1);
         row = row.child(item(
             self.nav_button(
                 "next",
                 IconName::ChevronRight,
                 "Next",
-                page >= pages,
-                (page + 1).min(pages),
-                button_view,
+                next == page || pages.is_some_and(|limit| page >= limit),
+                next,
+                mobile,
             ),
-            self.size,
+            rtl,
         ));
-
+        if self.show_input {
+            row = row.child(self.page_input(pages, mobile, window, cx));
+        }
+        if let Some(options) = &self.page_size_options {
+            row = row.child(self.page_sizer(page, options, mobile));
+        }
         row
     }
 }
 
-/// `.g-pagination__pagination-item { margin-inline-end: 4px; flex-shrink: 0 }`.
-fn item(element: impl IntoElement, _size: PaginationSize) -> impl IntoElement {
+fn item(element: impl IntoElement, rtl: bool) -> gpui::Div {
     div()
         .flex_shrink_0()
-        .mr(spacing::X1)
-        .child(element.into_any_element())
+        .when_else(
+            rtl,
+            |item| item.ml(spacing::X1),
+            |item| item.mr(spacing::X1),
+        )
+        .child(element)
+}
+
+fn auxiliary(element: impl IntoElement) -> gpui::Div {
+    div().flex_shrink_0().mx(spacing::X1).child(element)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_uses_large_controls_unless_size_is_explicit() {
+        assert_eq!(
+            Pagination::new("pages", 1).control_size(false),
+            PaginationSize::M
+        );
+        assert_eq!(
+            Pagination::new("pages", 1).control_size(true),
+            PaginationSize::L,
+        );
+        assert_eq!(
+            Pagination::new("pages", 1)
+                .size(PaginationSize::S)
+                .control_size(true),
+            PaginationSize::S,
+        );
+    }
 
     #[test]
     fn numeration_matches_gravity_utils() {
@@ -429,6 +647,21 @@ mod tests {
             numeration_list(10, 10),
             vec![Page(7), Page(8), Page(9), Page(10)]
         );
+    }
+
+    #[test]
+    fn page_updates_clamp_only_with_a_known_total() {
+        assert_eq!(page_from_input("48", Some(10)), Some(10));
+        assert_eq!(page_from_input("48", None), Some(48));
+        assert_eq!(page_from_input("01", None), None);
+        assert_eq!(page_from_input("1.2", Some(10)), None);
+        assert_eq!(page_from_input("", Some(10)), None);
+        let overflow = format!("{}0", usize::MAX);
+        assert_eq!(page_from_input(&overflow, Some(10)), Some(10));
+        assert_eq!(page_from_input(&overflow, None), None);
+        assert_eq!(page_after_resize(48, 100, Some(950)), 10);
+        assert_eq!(page_after_resize(2, 100, Some(950)), 2);
+        assert_eq!(page_after_resize(48, 100, None), 1);
     }
 
     #[test]

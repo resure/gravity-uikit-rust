@@ -1,8 +1,11 @@
 //! Gallery section: Table (library extension).
 //!
-//! `@gravity-ui/uikit` has no Table component, so this section showcases our own Gravity-styled
-//! table: header row, striped/hover/selectable rows, cell alignment, sizes, custom cell elements,
-//! disabled rows and the empty state. See `components/table.rs` for the documented extension notes.
+//! The aggregate gallery showcases the native table's styling and state. Standalone stories use
+//! the legacy Gravity fixtures and their table adapters.
+
+#[path = "table_stories.rs"]
+mod stories;
+pub use stories::{EXAMPLES, example};
 
 use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
 
@@ -10,6 +13,8 @@ use gravity_uikit::prelude::*;
 use gravity_uikit::{
     Table, TableCell, TableCellAlign, TableColumn, TableRow, TableSize, h_flex, v_flex,
 };
+
+use crate::viewport::horizontal_preview as table_frame;
 
 struct TableDemo {
     selected: Option<SharedString>,
@@ -130,6 +135,28 @@ impl Render for TableDemo {
         let empty = Table::new("table-empty")
             .columns([TableColumn::new("Name"), TableColumn::new("Status")])
             .empty_label("No services yet");
+        let variants = h_flex()
+            .items_start()
+            .flex_shrink_0()
+            .gap(px(64.0))
+            .child(
+                v_flex()
+                    .gap(px(8.0))
+                    .child(Self::caption("Sizes s / m / l", &theme))
+                    .child(size_tables),
+            )
+            .child(
+                v_flex()
+                    .gap(px(8.0))
+                    .child(Self::caption("Cell alignment", &theme))
+                    .child(aligned),
+            )
+            .child(
+                v_flex()
+                    .gap(px(8.0))
+                    .child(Self::caption("Empty state", &theme))
+                    .child(empty),
+            );
 
         v_flex()
             .gap(px(24.0))
@@ -140,31 +167,9 @@ impl Render for TableDemo {
                         "Selectable + striped + hover (custom element cells, disabled row)",
                         &theme,
                     ))
-                    .child(services),
+                    .child(table_frame("service-table-viewport", services)),
             )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(64.0))
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
-                            .child(Self::caption("Sizes s / m / l", &theme))
-                            .child(size_tables),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
-                            .child(Self::caption("Cell alignment", &theme))
-                            .child(aligned),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
-                            .child(Self::caption("Empty state", &theme))
-                            .child(empty),
-                    ),
-            )
+            .child(table_frame("table-variants-viewport", variants))
             .child(
                 div()
                     .text_variant(TextVariant::Body1, &theme)

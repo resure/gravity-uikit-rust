@@ -34,40 +34,41 @@
 //!
 //! # Deviations from the web component
 //!
-//! * `Toaster.Provider`/`useToaster`/`withToaster`/`ToasterComponent` are replaced by the GPUI
-//!   global [`Toaster::push`]/[`Toaster::remove`] API plus a single [`ToasterHost`] view.
-//! * The enter/exit height animations are omitted; toasts appear and disappear instantly.
-//! * Arbitrary React `content` is not supported — a toast has a title, a description, actions
-//!   and an optional icon. Use [`Toast::icon`] for a custom icon.
+//! * Use an independent [`ToasterHost`] for a local queue, or [`Toaster::push`] and
+//!   [`Toaster::remove`] for the global host.
 //! * [`Toast::progress`] is an extension (Gravity has no progress bar): a thin bar under the
 //!   toast drains over the auto-hide timeout.
-//! * `data-qa`/`className`/`renderIcon` have no equivalent.
+//! * `data-qa`/`className` are web-specific.
 
 use std::{
+    cell::Cell,
     fmt,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Global, Hsla, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, AvailableSpace, Bounds, Context, DispatchPhase, Element, ElementId,
+    Entity, Global, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, SharedString, Style,
+    Task, TextAlign, WeakEntity, Window, canvas, div, point, prelude::*, px, size,
 };
 
 use crate::components::button::{Button, ButtonSize, ButtonView};
-use crate::components::overlay::{layer, window_layer};
+use crate::components::overlay::{InlineLayer, LayerArea, OverlayEasing, layer, window_layer};
 use crate::icons::{Icon, IconName};
 use crate::styling::h_flex;
 use crate::theme::ActiveTheme;
-use crate::typography::{TextStyled, TextVariant};
+use crate::typography::{Text, TextStyled, TextVariant, TextWordBreak, selectable_wrapped_text};
 
 /// Gravity's default toast timeout (`DEFAULT_TIMEOUT = 5000`).
 pub const TOAST_DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The width of the toast stack (`--g-toaster-width: 312px`).
 pub const TOASTER_WIDTH: Pixels = px(312.0);
-/// The gap between toasts and the window edge (Gravity `--_->item-gap: 10px`, `inset-end: 10px`).
+/// The toast stack edge inset (`inset-inline-end: 10px`).
 pub const TOASTER_EDGE_OFFSET: Pixels = px(10.0);
+const TOAST_TRANSITION: Duration = Duration::from_millis(600);
 
 static TOAST_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -115,14 +116,15 @@ impl ToastTheme {
     /// The toast background (`--g-color-base-*`).
     fn background(self, cx: &App) -> Hsla {
         let color = &cx.theme().color;
-        match self {
-            Self::Normal => color.base_float.into(),
-            Self::Info => color.base_info_light.into(),
-            Self::Success => color.base_positive_light.into(),
-            Self::Warning => color.base_warning_light.into(),
-            Self::Danger => color.base_danger_light.into(),
-            Self::Utility => color.base_utility_light.into(),
-        }
+        let tint = match self {
+            Self::Normal => return color.base_float.into(),
+            Self::Info => color.base_info_light,
+            Self::Success => color.base_positive_light,
+            Self::Warning => color.base_warning_light,
+            Self::Danger => color.base_danger_light,
+            Self::Utility => color.base_utility_light,
+        };
+        color.base_background.blend(tint).into()
     }
 
     /// The icon colour (`--g-color-text-*-heavy`).
@@ -221,13 +223,41 @@ pub struct Toast {
     id: ToastId,
     theme: ToastTheme,
     title: SharedString,
-    description: Option<SharedString>,
-    actions: Vec<ToastAction>,
+    content: Option<ToastContent>,
+    actions: ToastActions,
     auto_hide: Option<Duration>,
     closable: bool,
     progress: bool,
-    icon: Option<IconName>,
-    icon_explicit: bool,
+    icon: ToastIcon,
+    style: ToastStyleOverrides,
+    on_close: Option<Rc<dyn Fn(&mut App)>>,
+}
+
+/// Per-toast dimensions and border styling.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ToastStyleOverrides {
+    pub width: Option<Pixels>,
+    pub border: Option<(Pixels, Hsla)>,
+    pub corner_radius: Option<Pixels>,
+}
+
+#[derive(Clone, Debug)]
+enum ToastContent {
+    Text(SharedString),
+    View(AnyView),
+}
+
+#[derive(Clone)]
+enum ToastActions {
+    Buttons(Vec<ToastAction>),
+    View(AnyView),
+}
+
+#[derive(Clone)]
+enum ToastIcon {
+    Theme,
+    BuiltIn(Option<IconName>),
+    View(AnyView),
 }
 
 impl fmt::Debug for Toast {
@@ -236,7 +266,7 @@ impl fmt::Debug for Toast {
             .field("id", &self.id)
             .field("theme", &self.theme)
             .field("title", &self.title)
-            .field("description", &self.description)
+            .field("content", &self.content)
             .finish_non_exhaustive()
     }
 }
@@ -248,13 +278,14 @@ impl Toast {
             id: ToastId(SharedString::from(format!("gravity-toast-{id}"))),
             theme,
             title: title.into(),
-            description: None,
-            actions: Vec::new(),
+            content: None,
+            actions: ToastActions::Buttons(Vec::new()),
             auto_hide: Some(TOAST_DEFAULT_TIMEOUT),
             closable: true,
             progress: false,
-            icon: None,
-            icon_explicit: false,
+            icon: ToastIcon::Theme,
+            style: ToastStyleOverrides::default(),
+            on_close: None,
         }
     }
 
@@ -294,25 +325,45 @@ impl Toast {
         self
     }
 
+    /// Set the width and border of this toast without changing its stack neighbors.
+    pub fn style_overrides(mut self, style: ToastStyleOverrides) -> Self {
+        self.style = style;
+        self
+    }
+
     /// The secondary line under the title.
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
+        self.content = Some(ToastContent::Text(description.into()));
+        self
+    }
+
+    pub fn content_view(mut self, content: impl Into<AnyView>) -> Self {
+        self.content = Some(ToastContent::View(content.into()));
         self
     }
 
     /// Adds an action button.
-    pub fn action(mut self, action: ToastAction) -> Self {
-        self.actions.push(action);
-        self
+    pub fn action(self, action: ToastAction) -> Self {
+        self.actions(std::iter::once(action))
     }
 
     /// Adds several action buttons.
     pub fn actions(mut self, actions: impl IntoIterator<Item = ToastAction>) -> Self {
-        self.actions.extend(actions);
+        match &mut self.actions {
+            ToastActions::Buttons(buttons) => buttons.extend(actions),
+            ToastActions::View(_) => {
+                self.actions = ToastActions::Buttons(actions.into_iter().collect());
+            }
+        }
         self
     }
 
-    /// Overrides the auto-hide timeout (`None` keeps the toast until it is closed).
+    pub fn actions_view(mut self, actions: impl Into<AnyView>) -> Self {
+        self.actions = ToastActions::View(actions.into());
+        self
+    }
+
+    /// Overrides the auto-hide timeout. Leaving a hovered toast restarts the full delay.
     pub fn auto_hide(mut self, after: Duration) -> Self {
         self.auto_hide = Some(after);
         self
@@ -330,6 +381,12 @@ impl Toast {
         self
     }
 
+    /// Runs after the close button, a dismissing action, or the auto-hide timeout closes the toast.
+    pub fn on_close(mut self, callback: impl Fn(&mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(callback));
+        self
+    }
+
     /// Shows a progress bar that drains over the auto-hide timeout (extension).
     pub fn progress(mut self, progress: bool) -> Self {
         self.progress = progress;
@@ -338,8 +395,12 @@ impl Toast {
 
     /// Overrides the theme icon; `None` hides the icon (Gravity `renderIcon`).
     pub fn icon(mut self, icon: Option<IconName>) -> Self {
-        self.icon = icon;
-        self.icon_explicit = true;
+        self.icon = ToastIcon::BuiltIn(icon);
+        self
+    }
+
+    pub fn icon_view(mut self, icon: impl Into<AnyView>) -> Self {
+        self.icon = ToastIcon::View(icon.into());
         self
     }
 
@@ -358,17 +419,85 @@ impl Toast {
 
 struct ActiveToast {
     toast: Toast,
+    instance: u64,
+    motion: ToastMotion,
+    hovered: bool,
+    expires_at: Option<Instant>,
+    timer: Option<Task<()>>,
 }
 
-/// The view that renders the toast stack. Render it once at the app root.
+impl ActiveToast {
+    fn is_open(&self) -> bool {
+        !matches!(self.motion, ToastMotion::Leaving(_))
+    }
+
+    fn mount(&mut self, now: Instant, cx: &mut Context<ToasterHost>) {
+        if matches!(self.motion, ToastMotion::Queued) {
+            self.motion = ToastMotion::Entering(now);
+            self.start_timer(cx);
+        }
+    }
+
+    fn start_timer(&mut self, cx: &mut Context<ToasterHost>) {
+        self.expires_at = None;
+        self.timer = None;
+        if let Some(after) = self
+            .toast
+            .auto_hide
+            .filter(|_| !self.hovered && !matches!(self.motion, ToastMotion::Queued))
+        {
+            let instance = self.instance;
+            self.expires_at = Instant::now().checked_add(after);
+            self.timer = Some(cx.spawn(async move |host, cx| {
+                cx.background_executor().timer(after).await;
+                host.update(cx, |host, cx| host.dismiss(instance, cx)).ok();
+            }));
+        }
+    }
+
+    fn leave(&mut self, cx: &mut Context<ToasterHost>) -> bool {
+        if matches!(self.motion, ToastMotion::Queued) {
+            return false;
+        }
+        self.motion = ToastMotion::Leaving(Instant::now());
+        self.expires_at = None;
+        let instance = self.instance;
+        self.timer = Some(cx.spawn(async move |host, cx| {
+            cx.background_executor().timer(TOAST_TRANSITION).await;
+            host.update(cx, |host, cx| {
+                host.toasts.retain(|entry| entry.instance != instance);
+                cx.notify();
+            })
+            .ok();
+        }));
+        true
+    }
+
+    fn progress(&self, now: Instant) -> f32 {
+        match (self.expires_at, self.toast.auto_hide) {
+            (Some(end), Some(timeout)) if !timeout.is_zero() => {
+                end.saturating_duration_since(now).as_secs_f32() / timeout.as_secs_f32()
+            }
+            (Some(_), Some(_)) => 0.0,
+            _ => 1.0,
+        }
+    }
+}
+
+/// A view with its own toast queue. Use [`Toaster::init`] for the global host.
 pub struct ToasterHost {
     toasts: Vec<ActiveToast>,
+    next_instance: u64,
+    mouse_outside: bool,
+    mobile: Option<bool>,
+    rtl: Option<bool>,
+    reduced_motion: Option<bool>,
 }
 
 impl fmt::Debug for ToasterHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ToasterHost")
-            .field("toasts", &self.toasts.len())
+            .field("toasts", &self.len())
             .finish()
     }
 }
@@ -376,203 +505,675 @@ impl fmt::Debug for ToasterHost {
 impl ToasterHost {
     /// Creates an empty host. Prefer [`Toaster::init`], which also installs the GPUI global.
     pub fn new(_cx: &mut App) -> Self {
-        Self { toasts: Vec::new() }
+        Self {
+            toasts: Vec::new(),
+            next_instance: 0,
+            mouse_outside: false,
+            mobile: None,
+            rtl: None,
+            reduced_motion: None,
+        }
     }
 
-    /// The number of visible toasts.
+    /// The number of active toasts, excluding those animating out.
     pub fn len(&self) -> usize {
-        self.toasts.len()
+        self.toasts.iter().filter(|entry| entry.is_open()).count()
     }
 
     /// Whether there are no toasts.
     pub fn is_empty(&self) -> bool {
-        self.toasts.is_empty()
+        !self.toasts.iter().any(ActiveToast::is_open)
     }
 
-    fn add(&mut self, toast: Toast, cx: &mut Context<Self>) {
-        let id = toast.id.clone();
-        if let Some(index) = self.toasts.iter().position(|entry| entry.toast.id == id) {
-            self.toasts.remove(index);
+    /// Overrides the inherited mobile setting for toast placement and motion.
+    pub fn set_mobile(&mut self, mobile: bool, cx: &mut Context<Self>) {
+        if self.mobile != Some(mobile) {
+            self.mobile = Some(mobile);
+            cx.notify();
         }
-        let auto_hide = toast.auto_hide;
-        self.toasts.push(ActiveToast { toast });
+    }
 
-        if let Some(after) = auto_hide {
-            let timer = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(after).await;
-                this.update(cx, |host, cx| host.remove(&id, cx)).ok();
-            });
-            timer.detach();
+    /// Overrides the inherited inline direction for toast layout and desktop motion.
+    pub fn set_rtl(&mut self, rtl: bool, cx: &mut Context<Self>) {
+        if self.rtl != Some(rtl) {
+            self.rtl = Some(rtl);
+            cx.notify();
         }
+    }
+
+    /// Overrides the app preference with fade-only or full motion for this toaster.
+    pub fn set_reduced_motion(&mut self, reduced_motion: bool, cx: &mut Context<Self>) {
+        if self.reduced_motion != Some(reduced_motion) {
+            self.reduced_motion = Some(reduced_motion);
+            cx.notify();
+        }
+    }
+
+    /// Uses the app's motion preference for this toaster.
+    pub fn follow_motion_preference(&mut self, cx: &mut Context<Self>) {
+        if self.reduced_motion.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Queues a toast or replaces an active toast with the same ID.
+    pub fn push(&mut self, toast: Toast, cx: &mut Context<Self>) -> ToastId {
+        let id = toast.id.clone();
+        self.remove(&id, cx);
+        self.toasts.push(ActiveToast {
+            toast,
+            instance: self.next_instance,
+            motion: ToastMotion::Queued,
+            hovered: false,
+            expires_at: None,
+            timer: None,
+        });
+        self.next_instance += 1;
         cx.notify();
+        id
+    }
+
+    /// Updates an active toast in place.
+    pub fn update(
+        &mut self,
+        id: &ToastId,
+        update: impl FnOnce(Toast) -> Toast,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self.find_open_mut(id) {
+            let timeout = entry.toast.auto_hide;
+            let callback = entry.toast.on_close.clone();
+            let mut toast = update(entry.toast.clone());
+            toast.id = id.clone();
+            let close_changed = match (&callback, &toast.on_close) {
+                (Some(old), Some(new)) => !Rc::ptr_eq(old, new),
+                (None, None) => false,
+                _ => true,
+            };
+            entry.toast = toast;
+            if timeout != entry.toast.auto_hide || close_changed {
+                entry.start_timer(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn find_open_mut(&mut self, id: &ToastId) -> Option<&mut ActiveToast> {
+        self.toasts
+            .iter_mut()
+            .find(|entry| entry.is_open() && &entry.toast.id == id)
+    }
+
+    fn set_hovered(&mut self, instance: Option<u64>, mouse_outside: bool, cx: &mut Context<Self>) {
+        self.mouse_outside = mouse_outside;
+        let mut changed = false;
+        for entry in self.toasts.iter_mut().filter(|entry| entry.is_open()) {
+            let hovered = instance == Some(entry.instance);
+            if entry.hovered != hovered {
+                entry.hovered = hovered;
+                entry.start_timer(cx);
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn dismiss(&mut self, instance: u64, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .toasts
+            .iter()
+            .position(|entry| entry.is_open() && entry.instance == instance)
+        {
+            let callback = self.toasts[index].toast.on_close.clone();
+            self.leave_at(index, cx);
+            cx.notify();
+            if let Some(callback) = callback {
+                cx.defer(move |cx| callback(cx));
+            }
+        }
     }
 
     fn remove(&mut self, id: &ToastId, cx: &mut Context<Self>) {
-        let before = self.toasts.len();
-        self.toasts.retain(|entry| &entry.toast.id != id);
-        if self.toasts.len() != before {
+        if let Some(index) = self
+            .toasts
+            .iter()
+            .position(|entry| entry.is_open() && &entry.toast.id == id)
+        {
+            self.leave_at(index, cx);
             cx.notify();
         }
     }
 
-    fn clear(&mut self, cx: &mut Context<Self>) {
-        if !self.toasts.is_empty() {
-            self.toasts.clear();
+    fn leave_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.toasts[index].leave(cx) {
+            self.toasts.remove(index);
+        }
+    }
+
+    /// Removes every toast from this host.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if !self.is_empty() {
+            self.toasts
+                .retain_mut(|entry| !entry.is_open() || entry.leave(cx));
             cx.notify();
         }
     }
 
-    fn has(&self, id: &ToastId) -> bool {
-        self.toasts.iter().any(|entry| &entry.toast.id == id)
+    /// Whether this host has an active toast with the given ID.
+    pub fn has(&self, id: &ToastId) -> bool {
+        self.toasts
+            .iter()
+            .any(|entry| entry.is_open() && &entry.toast.id == id)
     }
 
-    fn render_toast(&self, toast: &Toast, host: gpui::Entity<Self>, cx: &mut App) -> AnyElement {
+    fn render_toast(
+        entry: &ActiveToast,
+        host: Entity<Self>,
+        width: Pixels,
+        opacity: f32,
+        rtl: bool,
+        now: Instant,
+        progress_frame: Option<Rc<Cell<bool>>>,
+        cx: &App,
+    ) -> AnyElement {
+        let toast = &entry.toast;
+        let instance = entry.instance;
+        let open = entry.is_open();
         let theme = cx.theme();
         let background = toast.theme.background(cx);
-        let icon = if toast.icon_explicit {
-            toast.icon
+        let built_in_icon = |name: IconName| Icon::new(name).size(px(20.0)).into_any_element();
+        let icon = match &toast.icon {
+            ToastIcon::Theme => toast.theme.default_icon().map(built_in_icon),
+            ToastIcon::BuiltIn(icon) => icon.map(built_in_icon),
+            ToastIcon::View(view) => Some(view.clone().into_any_element()),
+        };
+        let align = if rtl {
+            TextAlign::Right
         } else {
-            toast.theme.default_icon()
+            TextAlign::Left
         };
 
         let mut root = div()
-            .id(ElementId::Name(format!("{}-toast", toast.id).into()))
+            .id(ElementId::NamedInteger("toast".into(), instance))
             .relative()
             .flex()
             .flex_row()
-            .w_full()
-            .mb(TOASTER_EDGE_OFFSET)
-            .p(px(16.0))
-            .rounded(px(8.0))
+            .when(rtl, |root| root.flex_row_reverse())
+            .w(width)
+            .p(theme.toaster.item_padding)
+            .rounded(toast.style.corner_radius.unwrap_or(px(8.0)))
+            .when_some(toast.style.border, |toast, (width, color)| {
+                toast.border(width).border_color(color)
+            })
+            .opacity(opacity)
             .bg(background)
             .shadow(theme.shadows.toast.clone())
-            .overflow_hidden()
+            .block_mouse_except_scroll()
             .text_variant(TextVariant::Body2, theme)
-            .text_color(theme.color.text_primary);
+            .line_height(TextVariant::Body1.metrics(theme).line_height)
+            .text_color(theme.color.text_primary)
+            .text_align(align);
 
         if let Some(icon) = icon {
             root = root.child(
                 h_flex()
                     .flex_shrink_0()
-                    .pr(px(8.0))
+                    .items_start()
+                    .when(rtl, |icon| icon.pl(px(8.0)))
+                    .when(!rtl, |icon| icon.pr(px(8.0)))
                     .pt(px(2.0))
                     .text_color(toast.theme.icon_color(cx))
-                    .child(Icon::new(icon).size(px(20.0))),
+                    .child(icon),
             );
         }
 
-        let mut container = div().flex().flex_col().flex_1().min_w(px(0.0));
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h(TextVariant::Body2.metrics(theme).line_height);
 
         let has_title = !toast.title.is_empty();
         if has_title {
             container = container.child(
                 div()
-                    .text_variant(TextVariant::Subheader3, theme)
-                    .text_color(theme.color.text_primary)
-                    .when(toast.closable, |this| this.pr(px(32.0)))
-                    .child(toast.title.clone()),
+                    .when(rtl, |title| title.pl(px(32.0)))
+                    .when(!rtl, |title| title.pr(px(32.0)))
+                    .child(
+                        Text::new(toast.title.clone())
+                            .variant(TextVariant::Subheader3)
+                            .word_break(TextWordBreak::BreakWord)
+                            .align(align),
+                    ),
             );
         }
 
-        if let Some(description) = toast.description.clone() {
+        if toast.closable {
+            let host = host.clone();
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(16.0))
+                    .when(rtl, |button| button.left(px(16.0)))
+                    .when(!rtl, |button| button.right(px(16.0)))
+                    .child(
+                        Button::icon("toast-close", IconName::Xmark)
+                            .view(ButtonView::Flat)
+                            .size(ButtonSize::S)
+                            .focusable(open)
+                            .on_click(move |_, _window, cx| {
+                                host.update(cx, |host, cx| host.dismiss(instance, cx));
+                            }),
+                    ),
+            );
+        }
+
+        let content = match &toast.content {
+            Some(ToastContent::Text(text)) if !text.is_empty() => Some(
+                selectable_wrapped_text(
+                    "toast-description",
+                    text.clone(),
+                    TextWordBreak::BreakWord,
+                )
+                .into_any_element(),
+            ),
+            Some(ToastContent::View(view)) => Some(view.clone().into_any_element()),
+            _ => None,
+        };
+        if let Some(content) = content {
             container = container.child(
                 div()
-                    .text_variant(TextVariant::Body2, theme)
-                    .text_color(theme.color.text_primary)
-                    .when(!has_title, |this| this.pr(px(32.0)))
+                    .when(!has_title && rtl, |this| this.pl(px(32.0)))
+                    .when(!has_title && !rtl, |this| this.pr(px(32.0)))
                     .when(has_title, |this| this.mt(px(8.0)))
-                    .child(description),
+                    .child(content),
             );
         }
 
-        if !toast.actions.is_empty() {
-            let mut actions = h_flex().mt(px(12.0)).flex_wrap().gap(px(8.0));
-            let toast_id = toast.id.clone();
-            for action in &toast.actions {
-                let on_click = action.on_click.clone();
-                let remove_after_click = action.remove_after_click;
-                let host = host.clone();
-                let toast_id = toast_id.clone();
-                actions = actions.child(
-                    Button::new(format!("{}-action-{}", toast.id, action.label))
+        let actions = match &toast.actions {
+            ToastActions::View(view) => vec![view.clone().into_any_element()],
+            ToastActions::Buttons(buttons) => buttons
+                .iter()
+                .enumerate()
+                .map(|(index, action)| {
+                    let on_click = action.on_click.clone();
+                    let remove_after_click = action.remove_after_click;
+                    let host = host.clone();
+                    Button::new(format!("toast-action-{index}"))
                         .label(action.label.clone())
                         .view(action.view)
                         .size(ButtonSize::L)
+                        .max_width_full()
+                        .focusable(open)
                         .on_click(move |_, window, cx| {
+                            if !host
+                                .read(cx)
+                                .toasts
+                                .iter()
+                                .any(|entry| entry.instance == instance && entry.is_open())
+                            {
+                                return;
+                            }
                             (on_click)(window, cx);
                             if remove_after_click {
-                                host.update(cx, |host, cx| host.remove(&toast_id, cx));
+                                host.update(cx, |host, cx| host.dismiss(instance, cx));
                             }
-                        }),
-                );
-            }
-            container = container.child(actions);
+                        })
+                        .into_any_element()
+                })
+                .collect(),
+        };
+        if !actions.is_empty() {
+            container = container.child(
+                div()
+                    .flex()
+                    .mt(px(12.0))
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .when(rtl, |row| row.flex_row_reverse())
+                    .children(actions),
+            );
         }
 
         root = root.child(container);
 
-        if toast.closable {
-            let host = host.clone();
-            let toast_id = toast.id.clone();
+        if toast.progress && toast.auto_hide.is_some() {
             root = root.child(
-                div().absolute().top(px(16.0)).right(px(16.0)).child(
-                    Button::icon(format!("{}-close", toast.id), IconName::Xmark)
-                        .view(ButtonView::Flat)
-                        .size(ButtonSize::S)
-                        .on_click(move |_, _window, cx| {
-                            host.update(cx, |host, cx| host.remove(&toast_id, cx));
-                        }),
-                ),
-            );
-        }
-
-        if toast.progress {
-            if let Some(after) = toast.auto_hide {
-                let fill = div()
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
                     .h(px(2.0))
-                    .bg(toast.theme.icon_color(cx))
-                    .rounded(px(1.0))
-                    .with_animation(
-                        ElementId::Name(format!("{}-progress", toast.id).into()),
-                        Animation::new(after),
-                        |this, delta| this.w(px(f32::from(TOASTER_WIDTH) * (1.0 - delta))),
-                    );
-                root = root.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(2.0))
-                        .bg(theme.color.base_generic)
-                        .child(fill),
-                );
-            }
+                    .bg(theme.color.base_generic)
+                    .when(rtl, |bar| bar.flex().justify_end())
+                    .when_some(progress_frame, |bar, frame_requested| {
+                        bar.child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    if bounds.size.width > Pixels::ZERO
+                                        && bounds.intersects(&window.content_mask().bounds)
+                                        && !frame_requested.replace(true)
+                                    {
+                                        window.request_animation_frame();
+                                    }
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w(width * entry.progress(now))
+                            .h(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(toast.theme.icon_color(cx)),
+                    ),
+            );
         }
 
         root.into_any_element()
     }
 }
 
+enum ToastMotion {
+    Queued,
+    Entering(Instant),
+    Settled,
+    Leaving(Instant),
+}
+
+impl ToastMotion {
+    fn sample(&self, now: Instant, reduced_motion: bool) -> (ToastFrame, bool) {
+        let (start, leaving) = match self {
+            Self::Queued => return (ToastFrame::hidden(), false),
+            Self::Entering(start) => (*start, false),
+            Self::Settled => return (ToastFrame::settled(), false),
+            Self::Leaving(start) => (*start, true),
+        };
+        let time = (now.saturating_duration_since(start).as_secs_f32()
+            / TOAST_TRANSITION.as_secs_f32())
+        .min(1.0);
+        let visible = if leaving { 1.0 - time } else { time };
+        let ease = |value| OverlayEasing::EaseOut.at(value);
+        let frame = if reduced_motion {
+            ToastFrame {
+                reveal: 1.0,
+                opacity: ease(visible),
+                offset: 0.0,
+            }
+        } else {
+            let opacity = ease((visible * 2.0 - 1.0).max(0.0));
+            ToastFrame {
+                reveal: ease((visible * 2.0).min(1.0)),
+                opacity,
+                offset: 1.0 - opacity,
+            }
+        };
+        (frame, time < 1.0)
+    }
+}
+
+struct ToastFrame {
+    reveal: f32,
+    opacity: f32,
+    offset: f32,
+}
+
+impl ToastFrame {
+    const fn hidden() -> Self {
+        Self {
+            reveal: 0.0,
+            opacity: 0.0,
+            offset: 1.0,
+        }
+    }
+
+    const fn settled() -> Self {
+        Self {
+            reveal: 1.0,
+            opacity: 1.0,
+            offset: 0.0,
+        }
+    }
+}
+
+struct ToastStack {
+    rows: Vec<(Option<u64>, AnyElement, ToastFrame)>,
+    gap: Pixels,
+    mobile: bool,
+    rtl: bool,
+    host: WeakEntity<ToasterHost>,
+    hovered: Option<u64>,
+    mouse_outside: bool,
+}
+
+fn hovered_toast(areas: &[(u64, LayerArea)], position: Point<Pixels>) -> Option<u64> {
+    areas
+        .iter()
+        .rev()
+        .find_map(|(instance, area)| area.contains(position).then_some(*instance))
+}
+
+impl IntoElement for ToastStack {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for ToastStack {
+    type RequestLayoutState = ();
+    type PrepaintState = Vec<(Option<u64>, InlineLayer)>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (window.request_layout(Style::default(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let viewport = window.viewport_size();
+        let available = size(
+            AvailableSpace::Definite(viewport.width),
+            AvailableSpace::MaxContent,
+        );
+        let sizes: Vec<_> = self
+            .rows
+            .iter_mut()
+            .map(|(_, element, frame)| {
+                let size = element.layout_as_root(available, window, cx);
+                let height = (size.height + self.gap) * frame.reveal;
+                (size, height)
+            })
+            .collect();
+        let from_left = self.rtl && !self.mobile;
+        let mut y = sizes
+            .iter()
+            .fold(viewport.height, |y, (_, height)| y - *height);
+        std::mem::take(&mut self.rows)
+            .into_iter()
+            .zip(sizes)
+            .filter_map(|((instance, element, frame), (size, height))| {
+                let x = if self.mobile {
+                    (viewport.width - size.width) / 2.0
+                } else if from_left {
+                    TOASTER_EDGE_OFFSET
+                } else {
+                    viewport.width - size.width - TOASTER_EDGE_OFFSET
+                };
+                let offset = TOASTER_EDGE_OFFSET * frame.offset;
+                let origin = if self.mobile {
+                    point(x, y + offset)
+                } else if from_left {
+                    point(x - offset, y)
+                } else {
+                    point(x + offset, y)
+                };
+                y += height;
+                (frame.opacity > 0.0).then(|| {
+                    let layer = InlineLayer::prepaint(
+                        element,
+                        Bounds::new(origin, size),
+                        origin,
+                        None,
+                        window,
+                        cx,
+                    );
+                    (instance, layer)
+                })
+            })
+            .collect()
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        layers: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let areas: Vec<_> = layers
+            .iter()
+            .filter_map(|(instance, layer)| instance.map(|instance| (instance, layer.area())))
+            .collect();
+        if !self.mouse_outside {
+            let hovered = hovered_toast(&areas, window.mouse_position());
+            if self.hovered != hovered {
+                let host = self.host.clone();
+                cx.defer(move |cx| {
+                    let _ = host.update(cx, |host, cx| {
+                        if !host.mouse_outside {
+                            host.set_hovered(hovered, false, cx);
+                        }
+                    });
+                });
+            }
+        }
+        let host = self.host.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                let hovered = hovered_toast(&areas, event.position);
+                let _ = host.update(cx, |host, cx| host.set_hovered(hovered, false, cx));
+            }
+        });
+        let host = self.host.clone();
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                let _ = host.update(cx, |host, cx| host.set_hovered(None, true, cx));
+            }
+        });
+        for (_, layer) in layers {
+            layer.paint(window, cx);
+        }
+    }
+}
+
 impl Render for ToasterHost {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let rtl = self
+            .rtl
+            .unwrap_or_else(|| crate::theme::direction(cx).is_rtl());
+        let mobile = self.mobile.unwrap_or_else(|| crate::theme::is_mobile(cx));
         let viewport = window.viewport_size();
-        let mut stack = div()
-            .absolute()
-            .bottom(TOASTER_EDGE_OFFSET)
-            .right(TOASTER_EDGE_OFFSET)
-            .w(TOASTER_WIDTH)
-            .flex()
-            .flex_col();
-        let _ = viewport;
-
+        let available_width = (viewport.width - TOASTER_EDGE_OFFSET * 2.0).max(Pixels::ZERO);
+        let style = &cx.theme().toaster;
+        let gap = style.item_gap;
+        let width = style.width.map_or(
+            if mobile {
+                available_width
+            } else {
+                TOASTER_WIDTH
+            },
+            |width| width.resolve(viewport, viewport.width),
+        );
+        let now = Instant::now();
         let host = cx.entity();
-        for entry in &self.toasts {
-            let toast = self.render_toast(&entry.toast, host.clone(), cx);
-            stack = stack.child(toast);
+        let mut needs_frame = false;
+        let mut progress_frame_requested = None;
+        let mut rows = Vec::with_capacity(self.toasts.len());
+        let reduced_motion = self
+            .reduced_motion
+            .unwrap_or_else(|| crate::prefers_reduced_motion(cx));
+        for entry in &mut self.toasts {
+            entry.mount(now, cx);
+            let (frame, transitioning) = entry.motion.sample(now, reduced_motion);
+            if !transitioning && entry.is_open() {
+                entry.motion = ToastMotion::Settled;
+            }
+            needs_frame |= transitioning;
+            let width = if mobile {
+                width
+            } else {
+                entry.toast.style.width.unwrap_or(width)
+            }
+            .clamp(Pixels::ZERO, available_width);
+            let progress_frame = (entry.toast.progress && entry.expires_at.is_some())
+                .then(|| Rc::clone(progress_frame_requested.get_or_insert_with(Rc::default)));
+            let element = Self::render_toast(
+                entry,
+                host.clone(),
+                width,
+                frame.opacity,
+                rtl,
+                now,
+                progress_frame,
+                cx,
+            );
+            rows.push((entry.is_open().then_some(entry.instance), element, frame));
+        }
+        if needs_frame {
+            window.request_animation_frame();
         }
 
-        window_layer(window, layer::TOASTER, stack)
+        let stack = ToastStack {
+            rows,
+            gap,
+            mobile,
+            rtl,
+            host: host.downgrade(),
+            hovered: self
+                .toasts
+                .iter()
+                .find(|entry| entry.is_open() && entry.hovered)
+                .map(|entry| entry.instance),
+            mouse_outside: self.mouse_outside,
+        };
+        window_layer(
+            format!("toaster-layer-{}", cx.entity_id()),
+            layer::TOASTER,
+            None,
+            stack,
+        )
     }
 }
 
@@ -613,10 +1214,14 @@ impl Toaster {
 
     /// Queues a toast and returns its id. Pushing a toast with an existing id replaces it.
     pub fn push(cx: &mut App, toast: Toast) -> ToastId {
-        let id = toast.id.clone();
         let host = Self::host(cx);
-        host.update(cx, |host, cx| host.add(toast, cx));
-        id
+        host.update(cx, |host, cx| host.push(toast, cx))
+    }
+
+    /// Updates an active toast in place. An unknown id leaves the stack unchanged.
+    pub fn update(cx: &mut App, id: &ToastId, update: impl FnOnce(Toast) -> Toast) {
+        let host = Self::host(cx);
+        host.update(cx, |host, cx| host.update(id, update, cx));
     }
 
     /// Removes a toast by id. Unknown ids are ignored.
@@ -663,5 +1268,32 @@ mod tests {
         assert_eq!(toast.auto_hide, Some(TOAST_DEFAULT_TIMEOUT));
         assert!(toast.closable);
         assert!(!toast.progress);
+    }
+
+    #[test]
+    fn toast_reserves_space_before_fading_in_and_reclaims_it_after_fading_out() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let enter = ToastMotion::Entering(start);
+        let exit = ToastMotion::Leaving(start);
+
+        let (opening, _) = enter.sample(at(150), false);
+        assert!((opening.reveal - 0.68464).abs() < 0.001);
+        assert_eq!(opening.opacity, 0.0);
+        let (middle, _) = enter.sample(at(300), false);
+        assert_eq!(
+            (middle.reveal, middle.opacity, middle.offset),
+            (1.0, 0.0, 1.0)
+        );
+        let (closing, _) = exit.sample(at(150), false);
+        assert_eq!(closing.reveal, 1.0);
+        assert!((closing.opacity - 0.68464).abs() < 0.001);
+        let (closed, transitioning) = exit.sample(at(600), false);
+        assert_eq!((closed.reveal, closed.opacity), (0.0, 0.0));
+        assert!(!transitioning);
+
+        let (reduced, _) = enter.sample(at(150), true);
+        assert_eq!((reduced.reveal, reduced.offset), (1.0, 0.0));
+        assert!((reduced.opacity - 0.378138).abs() < 0.001);
     }
 }

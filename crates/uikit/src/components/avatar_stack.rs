@@ -9,10 +9,8 @@
 //!
 //! Deviations from the web component:
 //!
-//! * Children are `Avatar` values instead of arbitrary React nodes: tooltip-wrapped avatars or
-//!   other custom items can be put next to a stack manually. A custom more element can still be
-//!   composed from [`AvatarStackMore`] / [`AvatarStackMoreButton`] (the `renderMore` escape hatch
-//!   is replaced by these public components).
+//! * Children are `Avatar` values. [`AvatarStack::render_more`] can wrap the more badge in a
+//!   tooltip or another custom element.
 //! * The web component relies on `z-index` to paint the first avatar above the following ones.
 //!   GPUI has no `z-index`, so the items are placed with explicit absolute offsets (the stack
 //!   width is the sum of the item sizes minus the overlaps) and mounted in reverse order: the
@@ -24,14 +22,16 @@ use std::fmt;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, Element, ElementId,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels,
+    RenderOnce, SharedString, Size, StatefulInteractiveElement, Style, Styled, Window, div,
+    prelude::*, px,
 };
 
 use crate::components::avatar::{Avatar, AvatarSize};
 use crate::icons::{Icon, IconName};
-use crate::styling::keyed_focus_handle;
-use crate::theme::{ActiveTheme, TextMetrics, Theme, spacing};
+use crate::styling::{keyboard_focus_ring, keyed_focus_handle};
+use crate::theme::{ActiveTheme, TextMetrics, Theme, direction, spacing};
 use crate::typography::TextStyled;
 
 /// The default amount of avatars shown before the more badge (`AVATAR_STACK_DEFAULT_MAX`).
@@ -142,7 +142,7 @@ impl AvatarStackMore {
         self
     }
 
-    /// Removes the default 1px border (`borderColor: undefined` on the web component).
+    /// Removes the 1px border.
     pub fn border_none(mut self) -> Self {
         self.show_border = false;
         self
@@ -153,10 +153,6 @@ impl RenderOnce for AvatarStackMore {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let side = self.size.size();
-        let border_color = self
-            .border_color
-            .unwrap_or_else(|| theme.color.line_generic_solid.into());
-
         let mut badge = div()
             .flex()
             .items_center()
@@ -169,12 +165,20 @@ impl RenderOnce for AvatarStackMore {
             .text_metrics(more_text_metrics(self.size, theme), theme)
             .text_color(theme.color.text_primary);
         if self.show_border {
-            badge = badge.border_1().border_color(border_color);
+            let color = self
+                .border_color
+                .unwrap_or_else(|| theme.color.line_generic_solid.into());
+            badge = badge.border_1().border_color(color);
         }
 
         match self.variant {
             AvatarStackMoreVariant::Counter => {
-                badge.child(SharedString::from(format!("+{}", self.count)))
+                let prefix = if direction(cx).is_rtl() {
+                    "\u{200f}+"
+                } else {
+                    "+"
+                };
+                badge.child(SharedString::from(format!("{prefix}{}", self.count)))
             }
             AvatarStackMoreVariant::Dots => {
                 badge.child(Icon::new(IconName::Ellipsis).size(self.size.icon_size()))
@@ -184,6 +188,7 @@ impl RenderOnce for AvatarStackMore {
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type MoreRenderer = Box<dyn FnOnce(usize) -> AnyElement>;
 
 /// A clickable “remaining avatars” badge (Gravity's `AvatarStack.MoreButton`).
 #[derive(IntoElement)]
@@ -221,7 +226,7 @@ impl AvatarStackMoreButton {
         self
     }
 
-    /// Removes the default 1px border.
+    /// Removes the 1px border.
     pub fn border_none(mut self) -> Self {
         self.more = self.more.border_none();
         self
@@ -249,22 +254,116 @@ impl fmt::Debug for AvatarStackMoreButton {
 impl RenderOnce for AvatarStackMoreButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let element_id = ElementId::Name(self.id.clone());
-        let focus_handle = keyed_focus_handle(element_id.clone(), window, cx).0;
-        let theme = cx.theme();
-        let focus_ring = theme.shadows.focus_ring.clone();
-        let mut button = div()
+        let focus = keyed_focus_handle(element_id.clone(), window, cx)
+            .0
+            .tab_stop(true);
+        let button = div()
             .id(element_id)
             .flex()
             .flex_shrink_0()
             .rounded(px(100.0))
             .cursor_pointer()
-            .track_focus(&focus_handle)
-            .focus(move |style| style.shadow(focus_ring.clone()))
+            .track_focus(&focus)
             .child(self.more);
+        let mut button = keyboard_focus_ring(
+            button,
+            &focus,
+            cx.theme().color.line_focus,
+            px(0.0),
+            window,
+            cx,
+        );
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
         button
+    }
+}
+
+struct OverflowBadge {
+    badge: AnyElement,
+    measured_size: Option<Size<Pixels>>,
+    overlap: Pixels,
+    rtl: bool,
+}
+
+impl IntoElement for OverflowBadge {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for OverflowBadge {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout_id = if let Some(size) = self.measured_size {
+            let mut style = Style::default();
+            style.size = size.map(Into::into);
+            window.request_layout(style, [], cx)
+        } else {
+            self.badge.request_layout(window, cx)
+        };
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        mut bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let origin = bounds.origin;
+        let mut prepaint = |window: &mut Window| {
+            if self.measured_size.is_some() {
+                self.badge.prepaint_at(origin, window, cx);
+            } else {
+                self.badge.prepaint(window, cx);
+            }
+        };
+        let overlap = self.overlap.min(bounds.size.width);
+        if overlap == px(0.0) {
+            return prepaint(window);
+        }
+        bounds.size.width -= overlap;
+        if !self.rtl {
+            bounds.origin.x += overlap;
+        }
+        // Keep the badge visible through the rounded avatar corners while clipping its hitbox.
+        window.with_content_mask(Some(ContentMask { bounds }), prepaint);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.badge.paint(window, cx);
     }
 }
 
@@ -290,6 +389,7 @@ pub struct AvatarStack {
     more_variant: AvatarStackMoreVariant,
     more_border_color: Option<Hsla>,
     on_more_click: Option<ClickHandler>,
+    render_more: Option<MoreRenderer>,
 }
 
 impl AvatarStack {
@@ -307,6 +407,7 @@ impl AvatarStack {
             more_variant: AvatarStackMoreVariant::Counter,
             more_border_color: None,
             on_more_click: None,
+            render_more: None,
         }
     }
 
@@ -360,6 +461,15 @@ impl AvatarStack {
         self
     }
 
+    /// Replaces the default more badge with a custom element that supplies its own size.
+    pub fn render_more<E: IntoElement>(
+        mut self,
+        render: impl FnOnce(usize) -> E + 'static,
+    ) -> Self {
+        self.render_more = Some(Box::new(move |count| render(count).into_any_element()));
+        self
+    }
+
     /// Makes the more badge a button (Gravity's `AvatarStack.MoreButton` + `onClick`).
     pub fn on_more_click(
         mut self,
@@ -374,7 +484,7 @@ impl AvatarStack {
 /// normalisation rules of `AvatarStack.tsx`.
 fn split(mut avatars: Vec<Avatar>, max: usize, total: Option<usize>) -> (Vec<Avatar>, usize) {
     let children = avatars.len();
-    let normalized_total = match total {
+    let normalized_total = match total.filter(|total| *total > 0) {
         Some(total) => total.max(max),
         None => children,
     };
@@ -406,7 +516,8 @@ impl fmt::Debug for AvatarStack {
 }
 
 impl RenderOnce for AvatarStack {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rtl = direction(cx).is_rtl();
         let Self {
             id,
             avatars,
@@ -417,6 +528,7 @@ impl RenderOnce for AvatarStack {
             more_variant,
             more_border_color,
             on_more_click,
+            render_more,
         } = self;
         let overlap = overlap.overlap();
 
@@ -427,10 +539,24 @@ impl RenderOnce for AvatarStack {
         // report an intrinsic width, so the stack is positioned explicitly: every item is an
         // absolutely positioned child at the running x offset and is mounted in reverse order,
         // which makes the first avatar the last painted one (on top), like the web component.
-        let mut items: Vec<(AnyElement, Pixels)> = Vec::with_capacity(avatars.len() + 1);
-        let badge: Option<(AnyElement, Pixels)> = if more > 0 {
-            let badge: gpui::AnyElement = match on_more_click {
-                Some(handler) => {
+        let mut items: Vec<(AnyElement, Size<Pixels>)> = avatars
+            .into_iter()
+            .map(|avatar| {
+                let side = avatar.avatar_size().size();
+                (
+                    avatar.into_any_element(),
+                    Size {
+                        width: side,
+                        height: side,
+                    },
+                )
+            })
+            .collect();
+        if more > 0 {
+            let is_custom = render_more.is_some();
+            let mut badge = match (render_more, on_more_click) {
+                (Some(render_more), _) => div().flex().child(render_more(more)).into_any_element(),
+                (None, Some(handler)) => {
                     let mut button = AvatarStackMoreButton::new(format!("{id}-more"), more)
                         .size(size)
                         .variant(more_variant)
@@ -440,7 +566,7 @@ impl RenderOnce for AvatarStack {
                     }
                     button.into_any_element()
                 }
-                None => {
+                (None, None) => {
                     let mut badge = AvatarStackMore::new(more).size(size).variant(more_variant);
                     if let Some(color) = more_border_color {
                         badge = badge.border_color(color);
@@ -448,17 +574,33 @@ impl RenderOnce for AvatarStack {
                     badge.into_any_element()
                 }
             };
-            Some((badge, size.size()))
-        } else {
-            None
-        };
-        for avatar in avatars {
-            let side = avatar.avatar_size().size();
-            items.push((avatar.into_any_element(), side));
-        }
-        // The “+N” badge is the last item on the inline axis, like `AvatarStack.tsx` renders it.
-        if let Some(badge) = badge {
-            items.push(badge);
+            let measured_size = is_custom.then(|| {
+                badge.layout_as_root(
+                    gpui::size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                )
+            });
+            let side = size.size();
+            let badge_size = measured_size.unwrap_or_else(|| gpui::size(side, side));
+            let overlap = if items
+                .last()
+                .is_some_and(|(_, preceding)| preceding.height >= badge_size.height)
+            {
+                overlap
+            } else {
+                px(0.0)
+            };
+            items.push((
+                OverflowBadge {
+                    badge,
+                    measured_size,
+                    overlap,
+                    rtl,
+                }
+                .into_any_element(),
+                badge_size,
+            ));
         }
         if items.is_empty() {
             return div().flex_shrink_0();
@@ -466,28 +608,26 @@ impl RenderOnce for AvatarStack {
 
         // Running x offsets: every item but the first is pulled under the previous one by
         // `overlap` (`&__item:not(:last-child) { margin-inline-end: -$overlap }`).
-        let gap = overlap / px(1.0);
         let mut positions: Vec<Pixels> = Vec::with_capacity(items.len());
-        let mut x = 0.0_f32;
-        let mut height = 0.0_f32;
-        for (index, (_, side)) in items.iter().enumerate() {
+        let mut x = px(0.0);
+        let mut height = px(0.0);
+        for (index, (_, size)) in items.iter().enumerate() {
             if index > 0 {
-                x -= gap;
+                x -= overlap;
             }
-            positions.push(px(x));
-            let side = *side / px(1.0);
-            x += side;
-            height = height.max(side);
+            positions.push(x);
+            x += size.width;
+            height = height.max(size.height);
         }
 
-        let mut stack = div().flex_shrink_0().relative().w(px(x)).h(px(height));
-        for (index, (element, side)) in items.into_iter().enumerate().rev() {
-            let top = (height - side / px(1.0)) / 2.0;
+        let mut stack = div().flex_shrink_0().relative().w(x).h(height);
+        for (index, (element, _)) in items.into_iter().enumerate().rev() {
             stack = stack.child(
                 div()
                     .absolute()
-                    .left(positions[index])
-                    .top(px(top))
+                    .when(rtl, |item| item.right(positions[index]))
+                    .when(!rtl, |item| item.left(positions[index]))
+                    .top_0()
                     .flex()
                     .child(element),
             );
@@ -535,5 +675,6 @@ mod tests {
         let (visible, more) = split(avatars(6), 3, Some(12));
         assert_eq!(visible.len(), 3);
         assert_eq!(more, 9);
+        assert_eq!(split(avatars(6), 3, Some(0)).1, 3);
     }
 }

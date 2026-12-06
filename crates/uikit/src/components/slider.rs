@@ -5,12 +5,13 @@
 //! `Slider/variables.scss`. Mirrors the four sizes (handle 15/18/21/24px, rail 3/4/5/6px), the
 //! brand-yellow track, the ring handle with its focus ring, the value tooltip, marks,
 //! `startPoint`/`inverted` fills, the disabled/error states and keyboard control (arrows, Home,
-//! End).
+//! End, Page Up and Page Down).
 //!
 //! # Model
 //!
-//! The slider is controlled: pass a [`SliderValue`] and receive updates through `on_change`
-//! (every step) and `on_change_complete` (drag finished / key pressed):
+//! Pass a [`SliderValue`] with [`Slider::value`] for controlled updates. An uncontrolled slider
+//! starts at [`Slider::default_value`], its fill origin, or the minimum. Both report changes
+//! through `on_change` and completion through `on_change_complete`:
 //!
 //! ```ignore
 //! Slider::new("volume")
@@ -27,20 +28,20 @@
 //!
 //! # Deliberate deviations
 //!
-//! * Mark labels are painted but not clickable (the web component lets you click a mark to jump).
-//! * `tooltipDisplay="auto"` shows the tooltip while dragging instead of while hovering: a
-//!   stateless builder has no hover state to trigger a repaint.
-//! * The tooltip "pin" (little arrow under the card) is omitted.
+//! * `step(None)` remains continuous by default. Enable [`Slider::snap_to_marks`] for the
+//!   web slider’s mark-only mode.
+//! * Range thumbs stop at each other by default. Enable [`Slider::allow_cross`] to match the
+//!   web slider’s default crossing behavior.
 //! * No vertical sliders.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, DispatchPhase, Edges, Element, ElementId, Entity, FocusHandle,
-    GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point,
-    RenderOnce, SharedString, Style, TextRun, Window, div, fill, point, prelude::*, px, quad,
-    relative, size,
+    App, BorderStyle, Bounds, CursorStyle, DispatchPhase, Edges, Element, ElementId, Entity,
+    FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement,
+    LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    ParentElement, PathBuilder, Pixels, Point, RenderOnce, SharedString, Style, TextRun, Window,
+    div, point, prelude::*, px, quad, relative, size,
 };
 
 use crate::styling::keyed_focus_handle;
@@ -99,16 +100,43 @@ impl SliderValue {
         }
     }
 
-    fn with_handle(self, index: usize, value: f32) -> Self {
+    fn clamped(self, min: f32, max: f32) -> Self {
         match self {
-            Self::Single(_) => Self::Single(value),
+            Self::Single(value) => Self::Single(value.clamp(min, max)),
             Self::Range(start, end) => {
-                if index == 0 {
-                    Self::Range(value.min(end), end)
-                } else {
-                    Self::Range(start, value.max(start))
-                }
+                let start = start.clamp(min, max);
+                let end = end.clamp(min, max);
+                Self::Range(start.min(end), start.max(end))
             }
+        }
+    }
+
+    fn aligned(self, min: f32, max: f32, step: Option<f32>, stops: &[f32]) -> Self {
+        let align = |value| nearest_selectable_value(value, min, max, step, stops);
+        match self {
+            Self::Single(value) => Self::Single(align(value)),
+            Self::Range(start, end) => Self::Range(align(start), align(end)),
+        }
+    }
+
+    fn move_handle(self, index: usize, value: f32, allow_cross: bool) -> (Self, usize) {
+        match self {
+            Self::Single(_) => (Self::Single(value), 0),
+            Self::Range(_, end) if index == 0 && allow_cross && value > end => {
+                (Self::Range(end, value), 1)
+            }
+            Self::Range(start, _) if index == 1 && allow_cross && value < start => {
+                (Self::Range(value, start), 0)
+            }
+            Self::Range(_, end) if index == 0 => (Self::Range(value.min(end), end), 0),
+            Self::Range(start, _) => (Self::Range(start, value.max(start)), 1),
+        }
+    }
+
+    fn closest_handle(self, value: f32) -> usize {
+        match self {
+            Self::Single(_) => 0,
+            Self::Range(start, end) => usize::from((value - end).abs() <= (value - start).abs()),
         }
     }
 }
@@ -223,7 +251,7 @@ pub enum SliderTooltipDisplay {
     Off,
     /// Always.
     On,
-    /// While dragging. The default.
+    /// For the hovered, focused or dragged thumb. The default.
     #[default]
     Auto,
 }
@@ -266,44 +294,57 @@ pub type SliderFormatter = Rc<dyn Fn(f32) -> String>;
 
 type SliderChangeHandler = Rc<dyn Fn(&SliderValue, &mut Window, &mut App)>;
 
-/// Which handle is being dragged, which owns the focus ring, and the in-flight value.
-///
-/// Kept in window keyed state: GPUI elements are recreated every frame, but a drag spans frames.
-#[derive(Default)]
-struct SliderInteraction {
-    dragging: Option<usize>,
-    active: usize,
-    local_value: Option<SliderValue>,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SliderStyleOverrides {
+    pub rail_height: Option<Pixels>,
+    pub rail_inset: Option<Pixels>,
+    pub rail_background: Option<Hsla>,
+    pub rail_border: Option<Hsla>,
+    pub fill_background: Option<Hsla>,
+    pub fill_border: Option<Hsla>,
+    pub thumb_diameter: Option<Pixels>,
+    pub thumb_background: Option<Hsla>,
+    pub thumb_border_width: Option<Pixels>,
 }
 
-impl std::fmt::Debug for SliderInteraction {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("SliderInteraction")
-            .field("dragging", &self.dragging)
-            .field("active", &self.active)
-            .field("local_value", &self.local_value)
-            .finish()
-    }
+#[derive(Clone, Copy)]
+struct SliderDrag {
+    index: usize,
+    grab_offset: Pixels,
+    last_x: Pixels,
+}
+
+#[derive(Default)]
+struct SliderInteraction {
+    dragging: Option<SliderDrag>,
+    hovered: Option<usize>,
+    pressed_mark: Option<f32>,
+    local_value: Option<SliderValue>,
+    owned: bool,
 }
 
 /// A Gravity slider.
 ///
-/// See the [module docs](self) for the controlled-value model.
+/// See the [module docs](self) for the value model.
 #[derive(IntoElement)]
 pub struct Slider {
     id: SharedString,
-    value: SliderValue,
+    value: Option<SliderValue>,
+    default_value: Option<SliderValue>,
     min: f32,
     max: f32,
     step: Option<f32>,
+    snap_to_marks: bool,
+    allow_cross: bool,
     size: SliderSize,
+    style_overrides: SliderStyleOverrides,
     marks: SliderMarks,
     mark_format: Option<SliderFormatter>,
     tooltip_display: SliderTooltipDisplay,
     tooltip_format: Option<SliderFormatter>,
     start_point: Option<f32>,
     inverted: bool,
+    rtl: Option<bool>,
     disabled: bool,
     invalid: bool,
     error_message: Option<SharedString>,
@@ -329,17 +370,22 @@ impl Slider {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            value: SliderValue::Single(0.0),
+            value: None,
+            default_value: None,
             min: 0.0,
             max: 100.0,
             step: Some(1.0),
+            snap_to_marks: false,
+            allow_cross: false,
             size: SliderSize::M,
+            style_overrides: SliderStyleOverrides::default(),
             marks: SliderMarks::default(),
             mark_format: None,
             tooltip_display: SliderTooltipDisplay::Auto,
             tooltip_format: None,
             start_point: None,
             inverted: false,
+            rtl: None,
             disabled: false,
             invalid: false,
             error_message: None,
@@ -350,7 +396,13 @@ impl Slider {
 
     /// The value: a `f32` for a single slider, a `(start, end)` pair for a range slider.
     pub fn value(mut self, value: impl Into<SliderValue>) -> Self {
-        self.value = value.into();
+        self.value = Some(value.into());
+        self
+    }
+
+    /// The initial value for an uncontrolled slider.
+    pub fn default_value(mut self, value: impl Into<SliderValue>) -> Self {
+        self.default_value = Some(value.into());
         self
     }
 
@@ -368,13 +420,30 @@ impl Slider {
 
     /// The step; pass `None` for a continuous slider (Gravity `step={null}`).
     pub fn step(mut self, step: impl Into<Option<f32>>) -> Self {
-        self.step = step.into().filter(|step| *step > 0.0);
+        self.step = step.into().filter(|step| step.is_finite() && *step > 0.0);
+        self
+    }
+
+    /// Includes marks among the selectable stops. With no step, only marks and endpoints are used.
+    pub fn snap_to_marks(mut self, snap: bool) -> Self {
+        self.snap_to_marks = snap;
+        self
+    }
+
+    /// Allows the active range thumb to pass the other thumb.
+    pub fn allow_cross(mut self, allow: bool) -> Self {
+        self.allow_cross = allow;
         self
     }
 
     /// The size.
     pub fn size(mut self, size: SliderSize) -> Self {
         self.size = size;
+        self
+    }
+
+    pub fn style_overrides(mut self, overrides: SliderStyleOverrides) -> Self {
+        self.style_overrides = overrides;
         self
     }
 
@@ -414,6 +483,11 @@ impl Slider {
         self
     }
 
+    pub fn rtl(mut self, rtl: bool) -> Self {
+        self.rtl = Some(rtl);
+        self
+    }
+
     /// Disabled state.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -442,7 +516,7 @@ impl Slider {
         self
     }
 
-    /// Called when a drag finishes or a keyboard adjustment completes.
+    /// Called when a pointer or adjustment key is released.
     pub fn on_change_complete(
         mut self,
         handler: impl Fn(&SliderValue, &mut Window, &mut App) + 'static,
@@ -458,42 +532,81 @@ impl Slider {
             std::mem::swap(&mut min, &mut max);
         }
         let span = (max - min).max(f32::EPSILON);
-        let clamp = |value: f32| value.clamp(min, max);
-        let value = match self.value {
-            SliderValue::Single(value) => SliderValue::Single(clamp(value)),
-            SliderValue::Range(start, end) => {
-                SliderValue::Range(clamp(start).min(clamp(end)), clamp(start).max(clamp(end)))
-            }
-        };
+        let value = self
+            .value
+            .or(self.default_value)
+            .unwrap_or_else(|| {
+                SliderValue::Single(if self.inverted {
+                    max
+                } else {
+                    self.start_point.unwrap_or(min)
+                })
+            })
+            .clamped(min, max);
         (min, max, span, value)
     }
 }
 
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (min, max, span, value) = self.normalized();
+        let (min, max, span, mut value) = self.normalized();
         let theme = cx.theme().clone();
         let size = self.size;
+        let marks = resolve_marks(&self.marks, self.mark_format.as_ref(), min, max);
+        let stops: Rc<[f32]> = if self.snap_to_marks {
+            marks
+                .iter()
+                .map(|(value, _)| *value)
+                .chain([min, max])
+                .collect()
+        } else {
+            Rc::from([])
+        };
 
-        let focus_handle = keyed_focus_handle(
-            ElementId::Name(format!("{}-slider-focus", self.id).into()),
-            window,
-            cx,
-        )
-        .0;
         let interaction = window.use_keyed_state(
             ElementId::Name(format!("{}-slider-interaction", self.id).into()),
             cx,
-            |_, _cx| SliderInteraction::default(),
+            |_, _| SliderInteraction::default(),
         );
-        // Synchronise the in-flight value only when no drag is running.
-        interaction.update(cx, |interaction, _cx| {
-            if interaction.dragging.is_none() {
-                interaction.local_value = Some(value);
+        let owned = self.value.is_none();
+        let align =
+            |value: SliderValue| value.clamped(min, max).aligned(min, max, self.step, &stops);
+        value = align(value);
+        interaction.update(cx, |interaction, _| {
+            let changed_model = owned != interaction.owned;
+            if owned
+                && !changed_model
+                && let Some(previous) = interaction.local_value
+            {
+                value = align(previous);
             }
+            let changed_shape = interaction
+                .local_value
+                .is_some_and(|previous| previous.is_range() != value.is_range());
+            if self.disabled || changed_shape || changed_model {
+                interaction.dragging = None;
+                interaction.hovered = None;
+                interaction.pressed_mark = None;
+            }
+            if owned || interaction.dragging.is_none() {
+                interaction.local_value = Some(value);
+            } else {
+                interaction.local_value = interaction.local_value.map(align);
+            }
+            interaction.owned = owned;
         });
-
-        let marks = resolve_marks(&self.marks, self.mark_format.as_ref(), min, max);
+        let focus_handles = (0..value.handle_count())
+            .filter(|_| !self.disabled)
+            .map(|index| {
+                keyed_focus_handle(
+                    ElementId::Name(format!("{}-slider-focus-{index}", self.id).into()),
+                    window,
+                    cx,
+                )
+                .0
+                .tab_stop(true)
+            })
+            .collect::<Rc<[_]>>();
         let tooltip_area = match self.tooltip_display {
             SliderTooltipDisplay::Off => px(0.0),
             SliderTooltipDisplay::On | SliderTooltipDisplay::Auto => {
@@ -504,30 +617,45 @@ impl RenderOnce for Slider {
         let mark_area = if marks.is_empty() {
             px(0.0)
         } else {
-            mark_line_height + px(2.0)
+            mark_line_height
         };
-        let height = tooltip_area + size.handle_size() + mark_area;
+        let thumb_diameter = self
+            .style_overrides
+            .thumb_diameter
+            .unwrap_or_else(|| size.handle_size())
+            .max(px(1.0));
+        let height = tooltip_area + thumb_diameter + mark_area;
 
-        let config = SliderConfig {
+        let input = SliderInput {
             value,
             min,
             max,
             span,
             step: self.step,
+            stops,
+            allow_cross: self.allow_cross,
+            rtl: self
+                .rtl
+                .unwrap_or_else(|| crate::theme::direction(cx).is_rtl()),
+            focus_handles,
+            interaction,
+            on_change: self.on_change,
+            on_change_complete: self.on_change_complete,
+        };
+        let config = SliderConfig {
             size,
+            style_overrides: self.style_overrides,
+            thumb_diameter,
             marks,
             tooltip_display: self.tooltip_display,
-            tooltip_format: self.tooltip_format,
+            tooltip_format: self.tooltip_format.or(self.mark_format),
             start_point: self.start_point,
             inverted: self.inverted,
             disabled: self.disabled,
             invalid: self.invalid,
-            focus_handle: focus_handle.clone(),
-            interaction,
-            on_change: self.on_change,
-            on_change_complete: self.on_change_complete,
+            input: input.clone(),
             colors: SliderColors::new(&theme),
-            font_family: theme.font_sans.into(),
+            font_family: theme.body_font(),
             font_weight: gpui::FontWeight::NORMAL,
             height,
             tooltip_area,
@@ -536,14 +664,50 @@ impl RenderOnce for Slider {
         };
 
         let mut root = div()
+            .relative()
             .w_full()
             .flex()
             .flex_col()
-            .track_focus(&focus_handle)
-            .when(!self.disabled, |element| element.cursor_pointer())
             .child(SliderElement { config });
+        if !self.disabled {
+            let on_key_down = input.clone();
+            let on_key_up = input.clone();
+            root = root
+                .children(
+                    input
+                        .focus_handles
+                        .iter()
+                        .map(|handle| div().absolute().size_0().track_focus(handle)),
+                )
+                .on_key_down(move |event, window, cx| {
+                    if let Some(key) = slider_key(event.keystroke.key.as_str(), on_key_down.rtl)
+                        && let Some(index) = on_key_down.focused_handle(window)
+                    {
+                        window.prevent_default();
+                        let current = on_key_down.current(cx).handle_value(index);
+                        let target = on_key_down.keyboard_target(current, key);
+                        let value = on_key_down.update_handle(index, target, window, cx);
+                        if on_key_down.allow_cross
+                            && index == 1
+                            && matches!(value, SliderValue::Range(start, end) if start == end)
+                        {
+                            on_key_down.focus_handles[0].focus(window);
+                        }
+                        cx.stop_propagation();
+                    }
+                })
+                .on_key_up(move |event, window, cx| {
+                    if slider_key(event.keystroke.key.as_str(), on_key_up.rtl).is_some()
+                        && on_key_up.focused_handle(window).is_some()
+                    {
+                        on_key_up.complete(window, cx);
+                        cx.stop_propagation();
+                    }
+                });
+        }
 
         if self.invalid
+            && !self.disabled
             && let Some(message) = self.error_message
         {
             root = root.child(
@@ -558,10 +722,6 @@ impl RenderOnce for Slider {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Pure helpers (unit-tested)
-// ---------------------------------------------------------------------------------------------
-
 /// Snap a value to the slider step. `None` keeps the value continuous.
 fn snap_value(value: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
     let value = value.clamp(min, max);
@@ -569,16 +729,41 @@ fn snap_value(value: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
         Some(step) if step > 0.0 => {
             let steps = ((value - min) / step).round();
             let snapped = min + steps * step;
-            let decimals = step
-                .to_string()
-                .split_once('.')
-                .map(|(_, fraction)| fraction.len())
-                .unwrap_or(0);
-            let factor = 10f32.powi(decimals as i32);
-            (snapped * factor).round() / factor
+            let decimals = |number: f32| {
+                number
+                    .to_string()
+                    .split_once('.')
+                    .map_or(0, |(_, fraction)| fraction.len())
+            };
+            let factor = 10f32.powi(decimals(step).max(decimals(min)) as i32);
+            ((snapped * factor).round() / factor).clamp(min, max)
         }
         _ => value,
     }
+}
+
+fn nearest_selectable_value(
+    target: f32,
+    min: f32,
+    max: f32,
+    step: Option<f32>,
+    stops: &[f32],
+) -> f32 {
+    if stops.is_empty() && step.is_none() {
+        return target.clamp(min, max);
+    }
+    stops
+        .iter()
+        .copied()
+        .chain(step.map(|step| snap_value(target, min, max, Some(step))))
+        .chain([min, max])
+        .min_by(|a, b| {
+            (target - *a)
+                .abs()
+                .total_cmp(&(target - *b).abs())
+                .then_with(|| b.total_cmp(a))
+        })
+        .unwrap_or(target)
 }
 
 /// Format a mark/tooltip value the way Gravity renders it (no trailing `.0`).
@@ -597,7 +782,7 @@ fn resolve_marks(
     min: f32,
     max: f32,
 ) -> Vec<(f32, String)> {
-    let points: Vec<f32> = match marks {
+    let mut points: Vec<f32> = match marks {
         SliderMarks::Number(0) => Vec::new(),
         SliderMarks::Number(1) => vec![((min + max) / 2.0 * 100.0).round() / 100.0],
         SliderMarks::Number(2) => vec![min, max],
@@ -620,6 +805,8 @@ fn resolve_marks(
             .filter(|value| *value >= min && *value <= max)
             .collect(),
     };
+    points.sort_by(f32::total_cmp);
+    points.dedup();
     points
         .into_iter()
         .map(|value| {
@@ -669,23 +856,169 @@ fn fill_fractions(
     }
 }
 
-/// Convert an x position in the window into a slider value.
-fn value_at_x(
-    x: Pixels,
-    track_left: Pixels,
-    track_width: Pixels,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SliderKey {
+    Step(i32),
+    Start,
+    End,
+}
+
+fn slider_key(key: &str, rtl: bool) -> Option<SliderKey> {
+    match key {
+        "left" => Some(SliderKey::Step(if rtl { 1 } else { -1 })),
+        "right" => Some(SliderKey::Step(if rtl { -1 } else { 1 })),
+        "down" => Some(SliderKey::Step(-1)),
+        "up" => Some(SliderKey::Step(1)),
+        "pageup" => Some(SliderKey::Step(2)),
+        "pagedown" => Some(SliderKey::Step(-2)),
+        "home" => Some(SliderKey::Start),
+        "end" => Some(SliderKey::End),
+        _ => None,
+    }
+}
+
+#[derive(Clone)]
+struct SliderInput {
+    value: SliderValue,
     min: f32,
     max: f32,
     span: f32,
     step: Option<f32>,
-) -> f32 {
-    let fraction = ((x - track_left) / track_width).clamp(0.0, 1.0);
-    snap_value(min + fraction * span, min, max, step)
+    stops: Rc<[f32]>,
+    allow_cross: bool,
+    rtl: bool,
+    focus_handles: Rc<[FocusHandle]>,
+    interaction: Entity<SliderInteraction>,
+    on_change: Option<SliderChangeHandler>,
+    on_change_complete: Option<SliderChangeHandler>,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Rendering
-// ---------------------------------------------------------------------------------------------
+impl SliderInput {
+    fn track_fraction(&self, fraction: f32) -> f32 {
+        if self.rtl { 1.0 - fraction } else { fraction }
+    }
+
+    fn current(&self, cx: &App) -> SliderValue {
+        self.interaction.read(cx).local_value.unwrap_or(self.value)
+    }
+
+    fn focused_handle(&self, window: &Window) -> Option<usize> {
+        self.focus_handles
+            .iter()
+            .position(|handle| handle.is_focused(window))
+    }
+
+    fn update_handle(
+        &self,
+        index: usize,
+        target: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> SliderValue {
+        let current = self.current(cx);
+        let (next, moved_handle) = current.move_handle(index, target, self.allow_cross);
+        if current == next {
+            return current;
+        }
+        let was_focused = self
+            .focus_handles
+            .get(index)
+            .is_some_and(|handle| handle.is_focused(window));
+        self.interaction.update(cx, |interaction, cx| {
+            interaction.local_value = Some(next);
+            if let Some(drag) = &mut interaction.dragging {
+                drag.index = moved_handle;
+            }
+            cx.notify();
+        });
+        if moved_handle != index && was_focused {
+            self.focus_handles[moved_handle].focus(window);
+        }
+        if let Some(handler) = &self.on_change {
+            handler(&next, window, cx);
+        }
+        next
+    }
+
+    fn drag_to(
+        &self,
+        drag: SliderDrag,
+        x: Pixels,
+        track_left: Pixels,
+        track_width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if drag.last_x == x {
+            return;
+        }
+        self.interaction.update(cx, |interaction, _| {
+            if let Some(current_drag) = &mut interaction.dragging {
+                current_drag.last_x = x;
+            }
+        });
+        let target = self.pointer_target(x - drag.grab_offset, track_left, track_width);
+        self.update_handle(drag.index, target, window, cx);
+    }
+
+    fn complete(&self, window: &mut Window, cx: &mut App) {
+        let next = self.current(cx);
+        self.interaction.update(cx, |interaction, cx| {
+            interaction.dragging = None;
+            cx.notify();
+        });
+        if let Some(handler) = &self.on_change_complete {
+            handler(&next, window, cx);
+        }
+    }
+
+    fn pointer_target(&self, x: Pixels, track_left: Pixels, track_width: Pixels) -> f32 {
+        let fraction = ((x - track_left) / track_width).clamp(0.0, 1.0);
+        let target = self.min + self.track_fraction(fraction) * self.span;
+        nearest_selectable_value(target, self.min, self.max, self.step, &self.stops)
+    }
+
+    fn keyboard_target(&self, current: f32, key: SliderKey) -> f32 {
+        let amount = match key {
+            SliderKey::Start => return self.min,
+            SliderKey::End => return self.max,
+            SliderKey::Step(amount) => amount,
+        };
+        let mut current = current;
+        for _ in 0..amount.abs() {
+            let increment = if self.step.is_none() && !self.stops.is_empty() {
+                None
+            } else {
+                Some(snap_value(
+                    current + (amount.signum() as f32 * self.step.unwrap_or(1.0)),
+                    self.min,
+                    self.max,
+                    self.step,
+                ))
+            };
+            current = self
+                .stops
+                .iter()
+                .copied()
+                .chain(
+                    self.step
+                        .map(|step| snap_value(current, self.min, self.max, Some(step))),
+                )
+                .chain(increment)
+                .chain([self.min, self.max])
+                .filter(|candidate| {
+                    if amount > 0 {
+                        *candidate > current
+                    } else {
+                        *candidate < current
+                    }
+                })
+                .min_by(|a, b| (current - *a).abs().total_cmp(&(current - *b).abs()))
+                .unwrap_or(current);
+        }
+        current
+    }
+}
 
 struct SliderColors {
     rail: Hsla,
@@ -721,7 +1054,11 @@ impl SliderColors {
             handle_focus: theme.color.base_selection_hover.into(),
             handle_focus_error: theme.color.base_danger_light_hover.into(),
             tooltip_background: theme.color.base_brand.into(),
-            tooltip_background_disabled: theme.color.base_generic_accent.into(),
+            tooltip_background_disabled: theme
+                .color
+                .base_background
+                .blend(theme.color.base_generic_accent)
+                .into(),
             tooltip_background_error: theme.color.base_danger_heavy.into(),
             tooltip_text: theme.color.text_brand_contrast.into(),
             tooltip_text_disabled: theme.color.text_complementary.into(),
@@ -732,12 +1069,9 @@ impl SliderColors {
 }
 
 struct SliderConfig {
-    value: SliderValue,
-    min: f32,
-    max: f32,
-    span: f32,
-    step: Option<f32>,
     size: SliderSize,
+    style_overrides: SliderStyleOverrides,
+    thumb_diameter: Pixels,
     marks: Vec<(f32, String)>,
     tooltip_display: SliderTooltipDisplay,
     tooltip_format: Option<SliderFormatter>,
@@ -745,10 +1079,7 @@ struct SliderConfig {
     inverted: bool,
     disabled: bool,
     invalid: bool,
-    focus_handle: FocusHandle,
-    interaction: Entity<SliderInteraction>,
-    on_change: Option<SliderChangeHandler>,
-    on_change_complete: Option<SliderChangeHandler>,
+    input: SliderInput,
     colors: SliderColors,
     font_family: SharedString,
     font_weight: gpui::FontWeight,
@@ -758,15 +1089,25 @@ struct SliderConfig {
     mark_font_size: Pixels,
 }
 
-struct SliderPrepaint {
+struct SliderMark {
+    value: f32,
+    text: gpui::ShapedLine,
     bounds: Bounds<Pixels>,
+}
+
+struct SliderPrepaint {
+    hitbox: Option<Hitbox>,
+    track_bounds: Bounds<Pixels>,
     track_left: Pixels,
     track_width: Pixels,
     rail: PaintQuad,
     fill: Option<PaintQuad>,
     handles: Vec<PaintQuad>,
+    handle_hitboxes: Vec<Hitbox>,
     handle_rings: Vec<Option<PaintQuad>>,
-    marks: Vec<(gpui::ShapedLine, Point<Pixels>)>,
+    dots: Vec<PaintQuad>,
+    marks: Vec<SliderMark>,
+    mark_hitboxes: Vec<Hitbox>,
     tooltips: Vec<(gpui::ShapedLine, Bounds<Pixels>, Hsla)>,
 }
 
@@ -819,69 +1160,107 @@ impl Element for SliderElement {
         let config = &self.config;
         let colors = &config.colors;
         let slider_size = config.size;
-        let interaction = config.interaction.read(cx);
-        let focused = config.focus_handle.is_focused(window) && !config.disabled;
-        let value = interaction.local_value.unwrap_or(config.value);
+        let input = &config.input;
+        let (dragging_handle, hovered_handle, value) = {
+            let interaction = input.interaction.read(cx);
+            (
+                interaction.dragging.map(|drag| drag.index),
+                interaction.hovered,
+                input.current(cx),
+            )
+        };
+        let focused_handle = input.focused_handle(window);
+        let hitbox =
+            (!config.disabled).then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal));
 
-        let handle_size = slider_size.handle_size();
-        let rail_size = slider_size.rail_size();
+        let style = config.style_overrides;
+        let handle_size = config.thumb_diameter;
+        let rail_size = style
+            .rail_height
+            .unwrap_or_else(|| slider_size.rail_size())
+            .max(px(1.0))
+            .min(handle_size);
         let padding = handle_size / 2.0;
         let track_left = bounds.origin.x + padding;
         let track_width = (bounds.size.width - padding * 2.0).max(px(1.0));
         let track_top = bounds.origin.y + config.tooltip_area;
-        let rail_y = track_top + slider_size.track_padding();
-        let x_for =
-            |value: f32| track_left + track_width * value_fraction(value, config.min, config.span);
+        let rail_y = track_top + (handle_size - rail_size) / 2.0;
+        let track_bounds = Bounds::new(
+            point(bounds.left(), track_top),
+            size(bounds.size.width, handle_size),
+        );
+        let x_on_track = |fraction: f32| track_left + track_width * input.track_fraction(fraction);
+        let x_for = |value: f32| x_on_track(value_fraction(value, input.min, input.span));
+        let rail_extension =
+            (padding.floor() - style.rail_inset.unwrap_or_default().max(px(0.0))).max(px(0.0));
 
         let rail_color = if config.disabled {
             colors.rail_disabled
         } else if config.invalid {
             colors.rail_error
         } else {
-            colors.rail
+            style.rail_background.unwrap_or(colors.rail)
+        };
+        let rail_border = (!config.disabled && !config.invalid)
+            .then_some(style.rail_border)
+            .flatten();
+        let border_width = |border: Option<Hsla>| {
+            Edges::all(if border.is_some() {
+                px(1.0)
+            } else {
+                Pixels::ZERO
+            })
         };
         let rail = quad(
-            Bounds::new(point(track_left, rail_y), size(track_width, rail_size)),
+            Bounds::new(
+                point(track_left - rail_extension, rail_y),
+                size(track_width + rail_extension * 2.0, rail_size),
+            ),
             px(4.0),
             rail_color,
-            Edges::<Pixels>::default(),
-            gpui::transparent_black(),
+            border_width(rail_border),
+            rail_border.unwrap_or_else(gpui::transparent_black),
             BorderStyle::default(),
         );
 
         let filled_track = if config.disabled || config.invalid {
             None
         } else {
-            let (start, end) = fill_fractions(
-                value,
-                config.min,
-                config.span,
-                config.inverted,
-                config.start_point,
-            );
-            let start_x = track_left + track_width * start;
-            let end_x = track_left + track_width * end;
+            let inverted =
+                config.inverted || config.start_point.is_some_and(|point| point >= input.max);
+            let (start, end) =
+                fill_fractions(value, input.min, input.span, inverted, config.start_point);
+            let fill_to_edge = !value.is_range()
+                && (inverted || config.start_point.is_none_or(|point| point <= input.min));
+            let from = x_on_track(start);
+            let to = x_on_track(end);
+            let fill_left_edge = inverted == input.rtl;
+            let start_x = from.min(to)
+                - if fill_to_edge && fill_left_edge {
+                    rail_extension
+                } else {
+                    px(0.0)
+                };
+            let end_x = from.max(to)
+                + if fill_to_edge && !fill_left_edge {
+                    rail_extension
+                } else {
+                    px(0.0)
+                };
             Some(quad(
                 Bounds::new(
                     point(start_x, rail_y),
                     size((end_x - start_x).max(px(0.0)), rail_size),
                 ),
-                px(4.0),
-                colors.track,
-                Edges::<Pixels>::default(),
-                gpui::transparent_black(),
+                if fill_to_edge { px(4.0) } else { Pixels::ZERO },
+                style.fill_background.unwrap_or(colors.track),
+                border_width(style.fill_border),
+                style.fill_border.unwrap_or_else(gpui::transparent_black),
                 BorderStyle::default(),
             ))
         };
 
         let handle_count = value.handle_count();
-        let active_handle = interaction.active.min(handle_count.saturating_sub(1));
-        let dragging_handle = interaction.dragging;
-        let tooltip_visible = match config.tooltip_display {
-            SliderTooltipDisplay::Off => false,
-            SliderTooltipDisplay::On => true,
-            SliderTooltipDisplay::Auto => dragging_handle.is_some(),
-        };
         let handle_border = if config.disabled {
             colors.handle_border_disabled
         } else if config.invalid {
@@ -890,54 +1269,67 @@ impl Element for SliderElement {
             colors.handle_border
         };
         let mut handles = Vec::with_capacity(handle_count);
+        let mut handle_hitboxes = Vec::with_capacity(handle_count);
         let mut handle_rings = Vec::with_capacity(handle_count);
         let mut tooltips = Vec::with_capacity(handle_count);
+        let handle_background = if config.disabled || config.invalid {
+            colors.handle_background
+        } else {
+            style.thumb_background.unwrap_or(colors.handle_background)
+        };
+        let handle_border_width = (!config.disabled && !config.invalid)
+            .then_some(style.thumb_border_width)
+            .flatten()
+            .unwrap_or_else(|| slider_size.rail_size())
+            .max(px(0.0))
+            .min(handle_size / 2.0);
+        let pointer = window.mouse_position();
         for index in 0..handle_count {
             let handle_value = value.handle_value(index);
             let center = point(x_for(handle_value), rail_y + rail_size / 2.0);
+            let handle_bounds = Bounds::new(
+                point(center.x - handle_size / 2.0, center.y - handle_size / 2.0),
+                size(handle_size, handle_size),
+            );
+            handle_hitboxes.push(window.insert_hitbox(handle_bounds, HitboxBehavior::Normal));
             handles.push(quad(
-                Bounds::new(
-                    point(center.x - handle_size / 2.0, center.y - handle_size / 2.0),
-                    size(handle_size, handle_size),
-                ),
+                handle_bounds,
                 handle_size / 2.0,
-                colors.handle_background,
-                Edges {
-                    top: rail_size,
-                    right: rail_size,
-                    bottom: rail_size,
-                    left: rail_size,
-                },
+                handle_background,
+                Edges::all(handle_border_width),
                 handle_border,
                 BorderStyle::default(),
             ));
             let ring_width = if dragging_handle == Some(index) {
                 px(4.0)
-            } else if focused && index == active_handle {
+            } else if focused_handle == Some(index) {
                 px(3.0)
             } else {
                 px(0.0)
             };
             handle_rings.push((ring_width > px(0.0)).then(|| {
-                fill(
-                    Bounds::new(
-                        point(
-                            center.x - handle_size / 2.0 - ring_width,
-                            center.y - handle_size / 2.0 - ring_width,
-                        ),
-                        size(
-                            handle_size + ring_width * 2.0,
-                            handle_size + ring_width * 2.0,
-                        ),
-                    ),
+                quad(
+                    handle_bounds.dilate(ring_width),
+                    handle_size / 2.0 + ring_width,
                     if config.invalid {
                         colors.handle_focus_error
                     } else {
                         colors.handle_focus
                     },
+                    Edges::<Pixels>::default(),
+                    gpui::transparent_black(),
+                    BorderStyle::default(),
                 )
             }));
 
+            let tooltip_visible = match config.tooltip_display {
+                SliderTooltipDisplay::Off => false,
+                SliderTooltipDisplay::On => true,
+                SliderTooltipDisplay::Auto => {
+                    [dragging_handle, focused_handle].contains(&Some(index))
+                        || hovered_handle == Some(index) && handle_bounds.contains(&pointer)
+                }
+            };
             if tooltip_visible {
                 let text = match &config.tooltip_format {
                     Some(format) => format(handle_value),
@@ -976,9 +1368,7 @@ impl Element for SliderElement {
                 let (padding_x, padding_y) = slider_size.tooltip_padding();
                 let card_width = shaped.width + padding_x * 2.0;
                 let card_height = config.mark_line_height + padding_y + px(4.0);
-                let card_x = (center.x - card_width / 2.0)
-                    .max(bounds.origin.x)
-                    .min(bounds.origin.x + bounds.size.width - card_width);
+                let card_x = center.x - card_width / 2.0;
                 let card_y = center.y - handle_size / 2.0 - px(6.0) - card_height;
                 tooltips.push((
                     shaped,
@@ -989,8 +1379,10 @@ impl Element for SliderElement {
         }
 
         let mut marks = Vec::new();
+        let mut dots = Vec::new();
+        let mut mark_hitboxes = Vec::new();
         let marks_top = track_top + handle_size;
-        for (value, label) in &config.marks {
+        for (index, (value, label)) in config.marks.iter().enumerate() {
             let mut font = gpui::font(config.font_family.clone());
             font.weight = config.font_weight;
             let runs = [TextRun {
@@ -1007,28 +1399,55 @@ impl Element for SliderElement {
                 &runs,
                 None,
             );
-            let fraction = value_fraction(*value, config.min, config.span);
+            let fraction = input.track_fraction(value_fraction(*value, input.min, input.span));
+            if !config.disabled && !config.invalid && index > 0 && index + 1 < config.marks.len() {
+                let dot_size = rail_size - px(2.0);
+                dots.push(quad(
+                    Bounds::new(
+                        point(x_for(*value) - dot_size / 2.0, rail_y + px(1.0)),
+                        size(dot_size, dot_size),
+                    ),
+                    dot_size / 2.0,
+                    colors.track,
+                    Edges::<Pixels>::default(),
+                    gpui::transparent_black(),
+                    BorderStyle::default(),
+                ));
+            }
             let x = if fraction <= 0.0 {
                 bounds.origin.x
             } else if fraction >= 1.0 {
                 bounds.origin.x + bounds.size.width - shaped.width
             } else {
-                (track_left + track_width * fraction - shaped.width / 2.0)
+                (x_for(*value) - shaped.width / 2.0)
                     .max(bounds.origin.x)
                     .min(bounds.origin.x + bounds.size.width - shaped.width)
             };
-            marks.push((shaped, point(x, marks_top)));
+            let bounds = Bounds::new(
+                point(x, marks_top),
+                size(shaped.width, config.mark_line_height),
+            );
+            mark_hitboxes.push(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+            marks.push(SliderMark {
+                value: *value,
+                text: shaped,
+                bounds,
+            });
         }
 
         SliderPrepaint {
-            bounds,
+            hitbox,
+            track_bounds,
             track_left,
             track_width,
             rail,
             fill: filled_track,
             handles,
+            handle_hitboxes,
             handle_rings,
+            dots,
             marks,
+            mark_hitboxes,
             tooltips,
         }
     }
@@ -1047,14 +1466,33 @@ impl Element for SliderElement {
         if let Some(fill_quad) = prepaint.fill.clone() {
             window.paint_quad(fill_quad);
         }
-        for (index, handle) in prepaint.handles.iter().enumerate() {
+        for dot in &prepaint.dots {
+            window.paint_quad(dot.clone());
+        }
+        let active = self
+            .config
+            .input
+            .focused_handle(window)
+            .or_else(|| self.config.input.interaction.read(cx).hovered);
+        let paint_handle = |index: usize, window: &mut Window| {
+            let handle = &prepaint.handles[index];
             if let Some(Some(ring)) = prepaint.handle_rings.get(index) {
                 window.paint_quad(ring.clone());
             }
             window.paint_quad(handle.clone());
+        };
+        for index in 0..prepaint.handles.len() {
+            if active != Some(index) {
+                paint_handle(index, window);
+            }
         }
-        for (line, origin) in &prepaint.marks {
-            let _ = line.paint(*origin, self.config.mark_line_height, window, cx);
+        if let Some(active) = active.filter(|index| *index < prepaint.handles.len()) {
+            paint_handle(active, window);
+        }
+        for mark in &prepaint.marks {
+            let _ = mark
+                .text
+                .paint(mark.bounds.origin, self.config.mark_line_height, window, cx);
         }
         for (line, card, background) in &prepaint.tooltips {
             window.paint_quad(quad(
@@ -1065,6 +1503,9 @@ impl Element for SliderElement {
                 gpui::transparent_black(),
                 BorderStyle::default(),
             ));
+            let pin_center = card.center().x;
+            let pin_base = card.bottom();
+            paint_tooltip_pin(window, pin_center, pin_base, *background);
             let (padding_x, padding_y) = self.config.size.tooltip_padding();
             let y = card.origin.y + padding_y + px(2.0);
             let _ = line.paint(
@@ -1075,249 +1516,215 @@ impl Element for SliderElement {
             );
         }
 
-        if !self.config.disabled {
-            register_mouse_interaction(window, &self.config, prepaint);
+        let dragged = self.config.input.interaction.read(cx).dragging;
+        for (index, handle) in prepaint.handle_hitboxes.iter().enumerate() {
+            let cursor = if self.config.disabled {
+                CursorStyle::OperationNotAllowed
+            } else if dragged.is_some_and(|drag| drag.index == index) {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::OpenHand
+            };
+            window.set_cursor_style(cursor, handle);
         }
-        register_keyboard_interaction(window, &self.config);
+        let mark_cursor = if self.config.disabled {
+            CursorStyle::OperationNotAllowed
+        } else {
+            CursorStyle::PointingHand
+        };
+        for mark in &prepaint.mark_hitboxes {
+            window.set_cursor_style(mark_cursor, mark);
+        }
+        if let Some(hitbox) = &prepaint.hitbox {
+            register_mouse_interaction(window, &self.config.input, prepaint, hitbox);
+        }
     }
 }
 
-/// Register the mouse listeners of a slider for the next frame.
-///
-/// Window-level mouse listeners keep working while the pointer is outside the slider bounds (the
-/// drag is not clipped), and they are re-registered on every paint with the freshly painted
-/// geometry.
+fn paint_tooltip_pin(window: &mut Window, x: Pixels, y: Pixels, color: Hsla) {
+    let point_at = |dx, dy| point(x + px(dx), y + px(dy));
+    let mut path = PathBuilder::fill();
+    path.move_to(point_at(-5.3, 0.0));
+    path.cubic_bezier_to(point_at(0.0, 5.0), point_at(-1.77, 0.0), point_at(0.0, 5.0));
+    path.cubic_bezier_to(point_at(5.3, 0.0), point_at(0.0, 5.0), point_at(1.77, 0.0));
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn hovered_handle(
+    handle_bounds: &[Bounds<Pixels>],
+    position: Point<Pixels>,
+    preferred: Option<usize>,
+) -> Option<usize> {
+    preferred
+        .filter(|index| {
+            handle_bounds
+                .get(*index)
+                .is_some_and(|bounds| bounds.contains(&position))
+        })
+        .or_else(|| {
+            handle_bounds
+                .iter()
+                .rposition(|bounds| bounds.contains(&position))
+        })
+}
+
+fn mark_at(marks: &[(Bounds<Pixels>, f32)], position: Point<Pixels>) -> Option<f32> {
+    marks
+        .iter()
+        .rev()
+        .find_map(|(bounds, value)| bounds.contains(&position).then_some(*value))
+}
+
 fn register_mouse_interaction(
     window: &mut Window,
-    config: &SliderConfig,
+    input: &SliderInput,
     prepaint: &SliderPrepaint,
+    hitbox: &Hitbox,
 ) {
-    let bounds = prepaint.bounds;
+    let track_bounds = prepaint.track_bounds;
     let track_left = prepaint.track_left;
     let track_width = prepaint.track_width;
-    let tooltip_area = config.tooltip_area;
-    let hitbox = Bounds::new(
-        point(
-            bounds.origin.x,
-            bounds.origin.y + tooltip_area - config.size.handle_size() / 2.0,
-        ),
-        size(bounds.size.width, config.size.handle_size() * 2.0),
-    );
-    let min = config.min;
-    let max = config.max;
-    let span = config.span;
-    let step = config.step;
-    let value = config.value;
-    let focus_handle = config.focus_handle.clone();
-    let interaction = config.interaction.clone();
-    let on_change = config.on_change.clone();
-    let on_change_complete = config.on_change_complete.clone();
+    let thumbs: Rc<[_]> = prepaint
+        .handles
+        .iter()
+        .map(|handle| handle.bounds)
+        .collect();
+    let marks: Rc<[_]> = prepaint
+        .marks
+        .iter()
+        .map(|mark| (mark.bounds, mark.value))
+        .collect();
 
-    // Mouse down: focus, pick a handle and jump to the clicked position.
-    let down_interaction = interaction.clone();
-    let down_on_change = on_change.clone();
-    let down_focus = focus_handle.clone();
+    let down_input = input.clone();
+    let down_hitbox = hitbox.clone();
+    let down_marks = marks.clone();
+    let down_thumbs = thumbs.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble
             || event.button != MouseButton::Left
-            || !hitbox.contains(&event.position)
+            || !down_hitbox.is_hovered(window)
         {
             return;
         }
-        down_focus.focus(window);
-        let target = value_at_x(
-            event.position.x,
-            track_left,
-            track_width,
-            min,
-            max,
-            span,
-            step,
-        );
-        let handle_index = match value {
-            SliderValue::Single(_) => 0,
-            SliderValue::Range(start, end) => {
-                if (target - start).abs() <= (target - end).abs() {
-                    0
-                } else {
-                    1
-                }
-            }
-        };
-        let next = value.with_handle(handle_index, target);
-        down_interaction.update(cx, |interaction, _cx| {
-            interaction.dragging = Some(handle_index);
-            interaction.active = handle_index;
-            interaction.local_value = Some(next);
-        });
-        if let Some(handler) = down_on_change.as_ref() {
-            handler(&next, window, cx);
+        if let Some(mark) = mark_at(&down_marks, event.position) {
+            down_input
+                .interaction
+                .update(cx, |interaction, _| interaction.pressed_mark = Some(mark));
+            cx.stop_propagation();
+        } else if track_bounds.contains(&event.position) {
+            let current = down_input.current(cx);
+            let hit_thumb = hovered_handle(
+                &down_thumbs,
+                event.position,
+                down_input.focused_handle(window),
+            );
+            let (index, target, grab_offset) = if let Some(index) = hit_thumb {
+                (
+                    index,
+                    current.handle_value(index),
+                    event.position.x - down_thumbs[index].center().x,
+                )
+            } else {
+                let target = down_input.pointer_target(event.position.x, track_left, track_width);
+                (current.closest_handle(target), target, px(0.0))
+            };
+
+            down_input.focus_handles[index].focus(window);
+            down_input.interaction.update(cx, |interaction, cx| {
+                interaction.dragging = Some(SliderDrag {
+                    index,
+                    grab_offset,
+                    last_x: event.position.x,
+                });
+                cx.notify();
+            });
+            down_input.update_handle(index, target, window, cx);
+            cx.stop_propagation();
         }
     });
 
-    // Mouse move: update the dragged value.
-    let move_interaction = interaction.clone();
-    let move_on_change = on_change.clone();
-    let move_on_change_complete = on_change_complete.clone();
+    let move_input = input.clone();
+    let move_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble {
             return;
         }
-        let (dragging, base) = {
-            let state = move_interaction.read(cx);
-            (state.dragging, state.local_value.unwrap_or(value))
-        };
-        let Some(handle_index) = dragging else {
-            return;
-        };
-        if !event.dragging() {
-            // The mouse-up was not delivered (for example outside the window); finish the drag.
-            move_interaction.update(cx, |interaction, _cx| interaction.dragging = None);
-            if let Some(handler) = move_on_change_complete.as_ref() {
-                handler(&base, window, cx);
+        let hover = move_hitbox
+            .is_hovered(window)
+            .then(|| hovered_handle(&thumbs, event.position, move_input.focused_handle(window)))
+            .flatten();
+        let drag = move_input.interaction.update(cx, |interaction, cx| {
+            if interaction.hovered != hover {
+                interaction.hovered = hover;
+                cx.notify();
             }
-            return;
-        }
-        let target = value_at_x(
-            event.position.x,
-            track_left,
-            track_width,
-            min,
-            max,
-            span,
-            step,
-        );
-        let next = base.with_handle(handle_index, target);
-        move_interaction.update(cx, |interaction, _cx| {
-            interaction.local_value = Some(next);
+            if event.pressed_button.is_none() {
+                interaction.pressed_mark = None;
+            }
+            interaction.dragging
         });
-        if let Some(handler) = move_on_change.as_ref() {
-            handler(&next, window, cx);
+        if let Some(drag) = drag {
+            if event.pressed_button == Some(MouseButton::Left) {
+                move_input.drag_to(drag, event.position.x, track_left, track_width, window, cx);
+                cx.stop_propagation();
+            } else {
+                move_input.complete(window, cx);
+            }
         }
     });
 
-    // Mouse up: finish the drag.
-    let up_interaction = interaction;
-    let up_on_change = on_change.clone();
-    let up_on_change_complete = on_change_complete;
+    let exit_interaction = input.interaction.clone();
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            exit_interaction.update(cx, |interaction, cx| {
+                if interaction.hovered.take().is_some() {
+                    cx.notify();
+                }
+            });
+        }
+    });
+
+    let up_input = input.clone();
+    let up_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-        if phase != DispatchPhase::Bubble {
+        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
             return;
         }
-        let Some(handle_index) =
-            up_interaction.update(cx, |interaction, _cx| interaction.dragging.take())
-        else {
-            return;
-        };
-        let base = up_interaction.read(cx).local_value.unwrap_or(value);
-        let target = value_at_x(
-            event.position.x,
-            track_left,
-            track_width,
-            min,
-            max,
-            span,
-            step,
-        );
-        let next = base.with_handle(handle_index, target);
-        up_interaction.update(cx, |interaction, _cx| {
-            interaction.local_value = Some(next);
+        let (drag, pressed_mark) = up_input.interaction.update(cx, |interaction, _| {
+            (interaction.dragging, interaction.pressed_mark.take())
         });
-        if let Some(handler) = up_on_change.as_ref() {
-            handler(&next, window, cx);
-        }
-        if let Some(handler) = up_on_change_complete.as_ref() {
-            handler(&next, window, cx);
+        if let Some(drag) = drag {
+            up_input.drag_to(drag, event.position.x, track_left, track_width, window, cx);
+            up_input.complete(window, cx);
+            cx.stop_propagation();
+        } else if let Some(mark) = pressed_mark
+            && up_hitbox.is_hovered(window)
+            && mark_at(&marks, event.position) == Some(mark)
+        {
+            let index = up_input.current(cx).closest_handle(mark);
+            up_input.update_handle(index, mark, window, cx);
+            up_input.complete(window, cx);
+            cx.stop_propagation();
         }
     });
 }
-
-/// Register the keyboard listener of a slider for the next frame.
-fn register_keyboard_interaction(window: &mut Window, config: &SliderConfig) {
-    if config.disabled {
-        return;
-    }
-    let focus_handle = config.focus_handle.clone();
-    let value = config.value;
-    let min = config.min;
-    let max = config.max;
-    let step = config.step;
-    let interaction = config.interaction.clone();
-    let on_change = config.on_change.clone();
-    let on_change_complete = config.on_change_complete.clone();
-    window.on_key_event(move |event: &KeyDownEvent, _phase, window, cx| {
-        if !focus_handle.is_focused(window) {
-            return;
-        }
-        let base = interaction.read(cx).local_value.unwrap_or(value);
-        let active = interaction.read(cx).active;
-        let delta = match event.keystroke.key.as_str() {
-            "left" | "down" => -step.unwrap_or(1.0),
-            "right" | "up" => step.unwrap_or(1.0),
-            "home" => {
-                let next = if base.is_range() {
-                    SliderValue::Range(min, base.end())
-                } else {
-                    SliderValue::Single(min)
-                };
-                interaction.update(cx, |interaction, _cx| {
-                    interaction.local_value = Some(next);
-                });
-                if let Some(handler) = on_change.as_ref() {
-                    handler(&next, window, cx);
-                }
-                if let Some(handler) = on_change_complete.as_ref() {
-                    handler(&next, window, cx);
-                }
-                cx.stop_propagation();
-                return;
-            }
-            "end" => {
-                let next = if base.is_range() {
-                    SliderValue::Range(base.start(), max)
-                } else {
-                    SliderValue::Single(max)
-                };
-                interaction.update(cx, |interaction, _cx| {
-                    interaction.local_value = Some(next);
-                });
-                if let Some(handler) = on_change.as_ref() {
-                    handler(&next, window, cx);
-                }
-                if let Some(handler) = on_change_complete.as_ref() {
-                    handler(&next, window, cx);
-                }
-                cx.stop_propagation();
-                return;
-            }
-            _ => return,
-        };
-        let current = base.handle_value(active);
-        let next_value = snap_value(current + delta, min, max, step);
-        let next = base.with_handle(active, next_value);
-        if next == base {
-            return;
-        }
-        interaction.update(cx, |interaction, _cx| {
-            interaction.local_value = Some(next);
-        });
-        if let Some(handler) = on_change.as_ref() {
-            handler(&next, window, cx);
-        }
-        if let Some(handler) = on_change_complete.as_ref() {
-            handler(&next, window, cx);
-        }
-        cx.stop_propagation();
-    });
-}
-
-// ---------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_to_left_reverses_only_horizontal_arrows() {
+        assert_eq!(slider_key("left", false), Some(SliderKey::Step(-1)));
+        assert_eq!(slider_key("left", true), Some(SliderKey::Step(1)));
+        assert_eq!(slider_key("right", true), Some(SliderKey::Step(-1)));
+        for key in ["up", "down", "pageup", "pagedown", "home", "end"] {
+            assert_eq!(slider_key(key, true), slider_key(key, false));
+        }
+    }
 
     #[test]
     fn normalization_swaps_bounds_and_clamps() {
@@ -1329,6 +1736,43 @@ mod tests {
         assert_eq!((min, max), (0.0, 100.0));
         assert!((span - 100.0).abs() < f32::EPSILON);
         assert_eq!(value, SliderValue::Single(100.0));
+    }
+
+    #[test]
+    fn implicit_slider_value_starts_at_the_fill_origin() {
+        let value = |slider: Slider| slider.normalized().3;
+        assert_eq!(
+            value(Slider::new("test").min(-20.0)),
+            SliderValue::Single(-20.0)
+        );
+        assert_eq!(
+            value(Slider::new("test").start_point(50.0)),
+            SliderValue::Single(50.0)
+        );
+        assert_eq!(
+            value(Slider::new("test").start_point(140.0)),
+            SliderValue::Single(100.0)
+        );
+        assert_eq!(
+            value(Slider::new("test").start_point(50.0).inverted(true)),
+            SliderValue::Single(100.0),
+        );
+        assert_eq!(
+            value(Slider::new("test").start_point(50.0).default_value(30.0)),
+            SliderValue::Single(30.0),
+        );
+    }
+
+    #[test]
+    fn crossing_keeps_the_moving_thumb() {
+        let start = SliderValue::Range(20.0, 60.0);
+        let (next, moved_handle) = start.move_handle(0, 75.0, true);
+        assert_eq!((next, moved_handle), (SliderValue::Range(60.0, 75.0), 1));
+        assert_eq!(
+            next.move_handle(moved_handle, 30.0, true),
+            (SliderValue::Range(30.0, 60.0), 0)
+        );
+        assert_eq!(start.closest_handle(40.0), 1);
     }
 
     #[test]
@@ -1346,6 +1790,37 @@ mod tests {
         assert_eq!(snap_value(0.26, 0.0, 1.0, Some(0.1)), 0.3);
         assert_eq!(snap_value(0.26, 0.0, 1.0, None), 0.26);
         assert_eq!(snap_value(-5.0, 0.0, 1.0, Some(0.1)), 0.0);
+        assert_eq!(snap_value(0.25, 0.0, 0.25, Some(0.1)), 0.25);
+        assert_eq!(snap_value(0.36, 0.25, 1.0, Some(0.1)), 0.35);
+    }
+
+    #[test]
+    fn off_mark_values_align_to_selectable_stops() {
+        let stops = [10.0, 20.0, 50.0, 55.0, 65.0, 80.0];
+        assert_eq!(
+            SliderValue::Single(17.0).aligned(0.0, 100.0, None, &stops),
+            SliderValue::Single(20.0)
+        );
+        assert_eq!(
+            SliderValue::Range(17.0, 53.0).aligned(0.0, 100.0, None, &stops),
+            SliderValue::Range(20.0, 55.0)
+        );
+        assert_eq!(
+            SliderValue::Range(11.0, 98.0).aligned(0.0, 100.0, Some(12.0), &stops),
+            SliderValue::Range(12.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn an_overlapping_mark_receives_clicks_in_paint_order() {
+        let label = |x| Bounds::new(point(px(x), px(20.0)), size(px(16.0), px(16.0)));
+        for (first, second) in [(40.0, 48.0), (48.0, 40.0)] {
+            let marks = [(label(first), 50.0), (label(second), 60.0)];
+            assert_eq!(mark_at(&marks, point(px(52.0), px(25.0))), Some(60.0));
+        }
+        let marks = [(label(40.0), 50.0), (label(48.0), 60.0)];
+        assert_eq!(mark_at(&marks, point(px(42.0), px(25.0))), Some(50.0));
+        assert_eq!(mark_at(&marks, point(px(52.0), px(45.0))), None);
     }
 
     #[test]
@@ -1366,7 +1841,7 @@ mod tests {
 
         let format: SliderFormatter = Rc::new(|value| format!("{value}%"));
         let marks = resolve_marks(
-            &SliderMarks::Values(vec![20.0, 50.0, 200.0]),
+            &SliderMarks::Values(vec![50.0, 20.0, 50.0, 200.0]),
             Some(&format),
             0.0,
             100.0,
@@ -1397,16 +1872,6 @@ mod tests {
     }
 
     #[test]
-    fn value_at_x_clamps_and_snaps() {
-        let value = value_at_x(px(50.0), px(0.0), px(100.0), 0.0, 100.0, 100.0, Some(1.0));
-        assert_eq!(value, 50.0);
-        let value = value_at_x(px(-10.0), px(0.0), px(100.0), 0.0, 100.0, 100.0, Some(1.0));
-        assert_eq!(value, 0.0);
-        let value = value_at_x(px(140.0), px(0.0), px(100.0), 0.0, 100.0, 100.0, Some(1.0));
-        assert_eq!(value, 100.0);
-    }
-
-    #[test]
     fn slider_value_handles() {
         let single = SliderValue::Single(10.0);
         assert_eq!(single.handle_count(), 1);
@@ -1417,10 +1882,14 @@ mod tests {
         let range = SliderValue::Range(20.0, 80.0);
         assert_eq!(range.handle_count(), 2);
         assert_eq!(range.handle_value(1), 80.0);
-        // Gravity uses rc-slider with `pushable={false}`, so handles cannot cross: dragging the
-        // start handle past the end clamps it to the end instead of reordering or pushing.
-        assert_eq!(range.with_handle(0, 90.0), SliderValue::Range(80.0, 80.0));
-        assert_eq!(range.with_handle(1, 10.0), SliderValue::Range(20.0, 20.0));
+        assert_eq!(
+            range.move_handle(0, 90.0, false).0,
+            SliderValue::Range(80.0, 80.0)
+        );
+        assert_eq!(
+            range.move_handle(1, 10.0, false).0,
+            SliderValue::Range(20.0, 20.0)
+        );
     }
 
     #[test]

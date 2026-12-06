@@ -1,18 +1,10 @@
-//! Gravity [`Switch`] — a controlled on/off toggle.
+//! Gravity [`Switch`] — an on/off toggle.
 //!
 //! Ports `@gravity-ui/uikit` v8.3.0 `Switch/Switch.tsx` + `Switch.scss` and the shared
 //! `ControlLabel.scss` layout (`s`, `m`, `l` sizes; checked, disabled and loading states).
 //!
-//! Deliberate deviations from the web component:
-//! * controlled only — pass [`Switch::checked`] and handle [`Switch::on_change`];
-//! * GPUI has no CSS transitions: the thumb is painted at its final (left/right) position instead
-//!   of sliding over 0.15s. The loading spinner *is* animated with [`gpui::Animation`], like
-//!   Gravity's `gspin` keyframes;
-//! * the native `<input role="switch">` is not rendered: `Space` toggles while the track is
-//!   focused, clicks anywhere on the label toggle, and the focus ring is painted by the
-//!   component (it touches the track because GPUI box shadows cannot leave a 1px gap);
-//! * loading uses Gravity's visuals (a 2px rotating ring inside the thumb) rather than blocking
-//!   interaction: like the web component, `loading` does not disable the switch by itself.
+//! Use [`Switch::checked`] and [`Switch::on_change`] for controlled state, or
+//! [`Switch::default_checked`] to set the initial local state.
 //!
 //! ```no_run
 //! # use gpui::prelude::*;
@@ -26,18 +18,23 @@
 //! # }
 //! ```
 
-use std::{rc::Rc, time::Duration};
-
-use gpui::{
-    Animation, AnimationExt, App, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Pixels,
-    RenderOnce, SharedString, Styled, Window, canvas, div, point, prelude::*, px,
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
-use crate::styling::{keyed_focus_handle, with_alpha};
-use crate::theme::{ActiveTheme, spacing};
-use crate::typography::{TextStyled as _, TextVariant};
+use gpui::{
+    Animation, AnimationExt, App, Bounds, ClickEvent, ElementId, Hsla, IntoElement, PathBuilder,
+    Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, point, prelude::*, px,
+};
 
-type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+use crate::components::checkbox::{ChangeHandler, resolve_checked};
+use crate::components::control_label::{ControlLabelLayout, ControlLabelSize};
+use crate::components::overlay::{OverlayEasing, OverlayMotion};
+use crate::styling::{
+    ColorMotion, keyboard_focus_ring, keyed_focus_handle, pointer_focus, with_alpha,
+};
+use crate::theme::{ActiveTheme, direction};
 
 /// The size of a switch, mirroring Gravity's `SwitchSize` (`s | m | l`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -118,13 +115,12 @@ impl SwitchSize {
 }
 
 /// A Gravity switch.
-///
-/// The switch is controlled: pass [`Switch::checked`] and handle [`Switch::on_change`].
 #[derive(IntoElement)]
 pub struct Switch {
     id: SharedString,
     size: SwitchSize,
-    checked: bool,
+    checked: Option<bool>,
+    default_checked: bool,
     disabled: bool,
     loading: bool,
     label: Option<SharedString>,
@@ -137,7 +133,8 @@ impl Switch {
         Self {
             id: id.into(),
             size: SwitchSize::M,
-            checked: false,
+            checked: None,
+            default_checked: false,
             disabled: false,
             loading: false,
             label: None,
@@ -151,9 +148,15 @@ impl Switch {
         self
     }
 
-    /// Whether the switch is on (brand track, thumb to the right).
+    /// The controlled on or off state (`checked`).
     pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
+        self.checked = Some(checked);
+        self
+    }
+
+    /// The initial on or off state when the switch manages its own state (`defaultChecked`).
+    pub fn default_checked(mut self, checked: bool) -> Self {
+        self.default_checked = checked;
         self
     }
 
@@ -189,47 +192,94 @@ impl Switch {
     }
 }
 
+struct SwitchMotion {
+    hovered: bool,
+    space_pressed: bool,
+    slide: OverlayMotion,
+    track: ColorMotion,
+}
+
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
             size,
             checked,
+            default_checked,
             disabled,
             loading,
             label,
             on_change,
         } = self;
 
+        let (checked, toggle) = resolve_checked(
+            ElementId::Name(format!("{id}-switch-checked").into()),
+            checked,
+            default_checked,
+            on_change,
+            window,
+            cx,
+        );
         let element_id = ElementId::Name(id.clone());
         let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
         let focus_handle = focus_handle.tab_stop(true);
-        let theme = cx.theme();
+        let motion = window.use_keyed_state(element_id.clone(), cx, |_, _| SwitchMotion {
+            hovered: false,
+            space_pressed: false,
+            slide: OverlayMotion::settled(checked),
+            track: ColorMotion::default(),
+        });
+        let colors = &cx.theme().color;
+        let checked_track = colors.base_brand;
+        let unchecked_track = colors.base_generic_medium;
+        let hover_track = colors.base_generic_medium_hover;
+        let disabled_track = colors.base_generic_accent_disabled;
         let enabled = !disabled;
-        let next = !checked;
+        let keyboard_focused =
+            enabled && focus_handle.is_focused(window) && window.is_window_active();
+        let (slide, track_color, moving) = motion.update(cx, |motion, _| {
+            motion.hovered &= enabled;
+            motion.space_pressed &= keyboard_focused;
+            let now = Instant::now();
+            let slide = motion.slide.progress(
+                checked,
+                !disabled,
+                now,
+                Duration::from_millis(150),
+                OverlayEasing::EaseOut,
+            );
+            let target = match (checked, disabled, motion.hovered) {
+                (true, true, _) => with_alpha(checked_track, 0.5),
+                (true, false, _) => checked_track.into(),
+                (false, true, _) => disabled_track.into(),
+                (false, false, true) => hover_track.into(),
+                (false, false, false) => unchecked_track.into(),
+            };
+            let (track, track_moving) =
+                motion
+                    .track
+                    .color(target, now, Duration::from_millis(100), !disabled);
+            (
+                slide,
+                track,
+                motion.slide.is_transitioning() || track_moving,
+            )
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        let theme = cx.theme();
 
         let (track_width, track_height) = size.track_size();
         let thumb_size = size.thumb_size();
         let inset = size.thumb_inset();
-        let thumb_left = if checked { inset + thumb_size } else { inset };
-        // `.g-switch_checked .g-switch__slider { transform: translateX(100%) }`.
-        let track_color: Hsla = if disabled {
-            if checked {
-                with_alpha(theme.color.base_brand, 0.5)
-            } else {
-                theme.color.base_generic_accent_disabled.into()
-            }
-        } else if checked {
-            theme.color.base_brand.into()
-        } else {
-            theme.color.base_generic_medium.into()
-        };
+        let direction = direction(cx);
+        let thumb_offset = inset + thumb_size * slide;
 
         // `.g-switch__slider` — a white circle on the track.
         let mut thumb = div()
             .absolute()
             .top(inset)
-            .left(thumb_left)
             .flex()
             .items_center()
             .justify_center()
@@ -237,6 +287,11 @@ impl RenderOnce for Switch {
             .h(thumb_size)
             .rounded(px(100.0))
             .bg(theme.color.base_background);
+        thumb = if direction.is_rtl() {
+            thumb.right(thumb_offset)
+        } else {
+            thumb.left(thumb_offset)
+        };
         if loading {
             let ring_color: Hsla = if checked {
                 theme.color.base_brand.into()
@@ -248,14 +303,16 @@ impl RenderOnce for Switch {
             } else {
                 ring_color
             };
-            thumb = thumb.child(
-                loading_ring(
-                    ElementId::Name(format!("{id}-spinner").into()),
-                    size.spinner_size(),
-                    ring_color,
-                )
-                .animated(),
+            let ring = loading_ring(
+                ElementId::Name(format!("{id}-spinner").into()),
+                size.spinner_size(),
+                ring_color,
             );
+            thumb = if crate::prefers_reduced_motion(cx) {
+                thumb.child(ring)
+            } else {
+                thumb.child(ring.animated())
+            };
         }
 
         // `.g-switch__indicator` — the track.
@@ -272,56 +329,73 @@ impl RenderOnce for Switch {
             .bg(track_color);
         track = track.child(thumb);
         if enabled {
+            track = keyboard_focus_ring(
+                track.track_focus(&focus_handle),
+                &focus_handle,
+                theme.color.line_focus,
+                px(1.0),
+                window,
+                cx,
+            );
+            let press = motion.clone();
+            let release = motion.clone();
+            let toggle = toggle.clone();
+            let focus = focus_handle.clone();
             track = track
-                .track_focus(&focus_handle)
-                .focus(|style| style.shadow(theme.shadows.focus_ring.clone()));
-            let handler = on_change.clone();
-            track = track.on_key_down(move |event, window, cx| {
-                if event.is_held || event.keystroke.modifiers.modified() {
-                    return;
-                }
-                if event.keystroke.key == "space" {
-                    cx.stop_propagation();
-                    if let Some(handler) = &handler {
-                        handler(next, window, cx);
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.key != "space" || event.keystroke.modifiers.modified() {
+                        return;
                     }
-                }
-            });
-            if !checked {
-                let hover_color = theme.color.base_generic_medium_hover;
-                track =
-                    track.group_hover(format!("switch-{id}"), move |style| style.bg(hover_color));
-            }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        press.update(cx, |motion, _| motion.space_pressed = true);
+                    }
+                })
+                .on_key_up(move |event, window, cx| {
+                    if event.keystroke.key != "space" {
+                        return;
+                    }
+                    let pressed =
+                        release.update(cx, |motion, _| std::mem::take(&mut motion.space_pressed));
+                    if pressed && focus.is_focused(window) && window.is_window_active() {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        toggle(false, window, cx);
+                    }
+                });
         }
 
-        // The label row (`ControlLabel`).
-        let mut root = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(size.control_height())
-            .text_variant(TextVariant::Body1, theme)
-            .text_color(theme.color.text_primary)
-            .group(format!("switch-{id}"))
-            .child(track);
+        let layout = ControlLabelLayout::new(ControlLabelSize::M, track_height, theme, direction);
+        let mut root = layout
+            .row(theme)
+            .min_h(size.control_height())
+            .child(track.mt(layout.indicator_top));
         if let Some(label) = label {
-            let mut text = div().ml(spacing::X2).child(label);
-            if disabled {
-                text = text.opacity(0.6);
-            }
-            root = root.child(text);
+            root = root.child(layout.text(disabled).child(label));
         }
 
         let mut root = root.id(element_id);
         if enabled {
-            let handler = on_change.clone();
             let focus_for_click = focus_handle.clone();
-            root = root.cursor_pointer().on_click(move |_, window, cx| {
-                window.focus(&focus_for_click);
-                if let Some(handler) = &handler {
-                    handler(next, window, cx);
-                }
-            });
+            root = root
+                .cursor_pointer()
+                .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
+                .on_hover(move |hovered, _, cx| {
+                    motion.update(cx, |motion, cx| {
+                        if motion.hovered != *hovered {
+                            motion.hovered = *hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_click(move |event, window, cx| {
+                    if !matches!(event, ClickEvent::Mouse(_)) {
+                        return;
+                    }
+                    window.focus(&focus_for_click);
+                    toggle(false, window, cx);
+                });
         } else {
             root = root.cursor_default();
         }

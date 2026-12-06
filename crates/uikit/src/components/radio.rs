@@ -1,19 +1,13 @@
-//! Gravity [`Radio`] — a controlled radio button.
+//! Gravity [`Radio`] — a radio button.
 //!
 //! Ports `@gravity-ui/uikit` v8.3.0 `Radio/Radio.tsx` + `Radio.scss` and the shared
 //! `ControlLabel.scss` layout (`m`, `l`, `xl` sizes; checked and disabled states).
 //!
-//! Deliberate deviations from the web component:
-//! * controlled only — pass [`Radio::checked`] and handle [`Radio::on_change`]. A click on an
-//!   already-checked radio does not fire the callback, exactly like the native input behind
-//!   Gravity's React component;
-//! * GPUI has no CSS transitions: the 4–8px inner disc is painted at its final `scale(1)` instead
-//!   of animating from `scale(0.1)`;
-//! * the native `<input>` is not rendered: `Space` selects the radio while the indicator is
-//!   focused, and the focus ring is painted by the component (it touches the circle because GPUI
-//!   box shadows cannot leave a 1px gap);
-//! * [`crate::RadioGroup`] implements the roving-tabindex/arrow-key behaviour of a native radio
-//!   group; a standalone `Radio` is a single tab stop.
+//! Use [`Radio::checked`] and [`Radio::on_change`] for controlled state, or
+//! [`Radio::default_checked`] for local state. Selecting an
+//! already checked option leaves it unchanged. The indicator follows Gravity's 100 ms background
+//! and opacity transitions and its 200 ms disc scale. Space activates the focused radio, and
+//! [`crate::RadioGroup`] moves focus between related options.
 //!
 //! ```no_run
 //! # use gpui::prelude::*;
@@ -27,15 +21,21 @@
 //! # }
 //! ```
 
-use std::rc::Rc;
-
-use gpui::{
-    App, ElementId, Hsla, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
-use crate::styling::keyed_focus_handle;
-use crate::theme::{ActiveTheme, spacing};
-use crate::typography::{TextStyled as _, TextVariant};
+use gpui::{
+    App, ElementId, FocusHandle, Hsla, Pixels, RenderOnce, SharedString, Styled, Window, div,
+    prelude::*, px,
+};
+
+use crate::components::control_label::{ControlLabelLayout, ControlLabelSize};
+use crate::components::overlay::{OverlayEasing, OverlayMotion};
+use crate::styling::{ColorMotion, keyboard_focus_ring, keyed_focus_handle, pointer_focus};
+use crate::theme::{ActiveTheme, direction};
+use crate::typography::TextVariant;
 
 type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 
@@ -102,16 +102,17 @@ impl RadioSize {
 
 /// A Gravity radio button.
 ///
-/// Standalone radios are controlled widgets; use [`crate::RadioGroup`] to manage a mutually
-/// exclusive set with a single selected value.
+/// Use [`crate::RadioGroup`] to manage mutually exclusive options.
 #[derive(IntoElement)]
 pub struct Radio {
     id: SharedString,
     size: RadioSize,
-    checked: bool,
+    checked: Option<bool>,
+    default_checked: Option<bool>,
     disabled: bool,
     label: Option<SharedString>,
     tab_stop: bool,
+    group_focus: Option<FocusHandle>,
     on_change: Option<ChangeHandler>,
 }
 
@@ -121,10 +122,12 @@ impl Radio {
         Self {
             id: id.into(),
             size: RadioSize::M,
-            checked: false,
+            checked: None,
+            default_checked: None,
             disabled: false,
             label: None,
             tab_stop: true,
+            group_focus: None,
             on_change: None,
         }
     }
@@ -137,7 +140,13 @@ impl Radio {
 
     /// Whether this radio is the selected one.
     pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
+        self.checked = Some(checked);
+        self
+    }
+
+    /// Starts locally managed selection, as in Gravity's `defaultChecked`.
+    pub fn default_checked(mut self, checked: bool) -> Self {
+        self.default_checked = Some(checked);
         self
     }
 
@@ -162,6 +171,11 @@ impl Radio {
         self
     }
 
+    pub(super) fn group_focus(mut self, handle: Option<FocusHandle>) -> Self {
+        self.group_focus = handle;
+        self
+    }
+
     /// Called with `true` when the user selects this radio. Not called on an already-checked radio
     /// and not called while the radio is [`Radio::disabled`].
     pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -175,26 +189,99 @@ impl Radio {
     }
 }
 
+struct IndicatorMotion {
+    background: ColorMotion,
+    opacity: OverlayMotion,
+    scale: OverlayMotion,
+}
+
 impl RenderOnce for Radio {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
             size,
             checked,
+            default_checked,
             disabled,
             label,
             tab_stop,
+            group_focus,
             on_change,
         } = self;
 
         let element_id = ElementId::Name(id.clone());
-        let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
-        let focus_handle = focus_handle.tab_stop(tab_stop);
-        let theme = cx.theme();
+        let (checked, on_change) = match (checked, default_checked) {
+            (None, Some(initial)) => {
+                let state = window.use_keyed_state(element_id.clone(), cx, |_, _| initial);
+                let value = *state.read(cx);
+                let change: ChangeHandler = Rc::new(move |checked, window, cx| {
+                    state.update(cx, |state, cx| {
+                        *state = checked;
+                        cx.notify();
+                    });
+                    if let Some(handler) = &on_change {
+                        handler(checked, window, cx);
+                    }
+                });
+                (value, Some(change))
+            }
+            _ => (checked.unwrap_or_default(), on_change),
+        };
         let enabled = !disabled;
+        let focus_handle = group_focus.or_else(|| {
+            enabled.then(|| {
+                keyed_focus_handle(element_id.clone(), window, cx)
+                    .0
+                    .tab_stop(tab_stop)
+            })
+        });
+        let motion = window.use_keyed_state(element_id.clone(), cx, |_, _| IndicatorMotion {
+            background: ColorMotion::default(),
+            opacity: OverlayMotion::settled(checked),
+            scale: OverlayMotion::settled(checked),
+        });
+        let palette = &cx.theme().color;
+        let target = if disabled {
+            palette.base_generic_accent_disabled.into()
+        } else if checked {
+            palette.base_brand.into()
+        } else {
+            Hsla::transparent_black()
+        };
+        let (background, opacity, scale, moving) = motion.update(cx, |motion, _| {
+            let now = Instant::now();
+            let (background, changing_background) =
+                motion
+                    .background
+                    .color(target, now, Duration::from_millis(100), true);
+            let opacity = motion.opacity.progress(
+                checked,
+                true,
+                now,
+                Duration::from_millis(100),
+                OverlayEasing::Ease,
+            );
+            let scale = motion.scale.progress(
+                checked,
+                true,
+                now,
+                Duration::from_millis(200),
+                OverlayEasing::Ease,
+            );
+            (
+                background,
+                opacity,
+                scale,
+                changing_background
+                    || motion.opacity.is_transitioning()
+                    || motion.scale.is_transitioning(),
+            )
+        });
+        if moving {
+            window.request_animation_frame();
+        }
 
-        // `.g-radio__indicator` — a transparent circle with a 1px `line-generic-accent` border,
-        // or a brand-filled circle with the contrasting disc when checked.
+        let theme = cx.theme();
         let mut indicator = div()
             .flex()
             .flex_row()
@@ -203,42 +290,50 @@ impl RenderOnce for Radio {
             .justify_center()
             .w(size.indicator_size())
             .h(size.indicator_size())
-            .rounded(px(100.0));
-        if disabled {
-            indicator = indicator.bg(theme.color.base_generic_accent_disabled);
-        } else if checked {
-            indicator = indicator.bg(theme.color.base_brand);
-        } else {
+            .rounded(px(100.0))
+            .bg(background);
+        if enabled && !checked {
             indicator = indicator
                 .border_1()
                 .border_color(theme.color.line_generic_accent);
         }
-        if checked {
-            let disc_color: Hsla = if disabled {
-                theme.color.text_hint.into()
+        if opacity > 0.0 {
+            let disc_color = if disabled {
+                theme.color.text_hint
             } else {
-                theme.color.text_brand_contrast.into()
+                theme.color.text_brand_contrast
             };
+            let disc_size = size.disc_size() * (0.1 + scale * 0.9);
             indicator = indicator.child(
                 div()
                     .flex_shrink_0()
-                    .w(size.disc_size())
-                    .h(size.disc_size())
+                    .w(disc_size)
+                    .h(disc_size)
                     .rounded(px(100.0))
-                    .bg(disc_color),
+                    .bg(disc_color)
+                    .opacity(opacity),
             );
         }
-        if enabled {
-            indicator = indicator
-                .track_focus(&focus_handle)
-                .focus(|style| style.shadow(theme.shadows.focus_ring.clone()));
+        if let Some(focus_handle) = focus_handle.as_ref() {
+            indicator = keyboard_focus_ring(
+                indicator.track_focus(focus_handle),
+                focus_handle,
+                theme.color.line_focus,
+                px(1.0),
+                window,
+                cx,
+            )
+            .on_key_down(|event, window, cx| {
+                if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
             let handler = on_change.clone();
             if !checked {
-                indicator = indicator.on_key_down(move |event, window, cx| {
-                    if event.is_held || event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    if event.keystroke.key == "space" {
+                indicator = indicator.on_key_up(move |event, window, cx| {
+                    if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
+                        window.prevent_default();
                         cx.stop_propagation();
                         if let Some(handler) = &handler {
                             handler(true, window, cx);
@@ -254,37 +349,37 @@ impl RenderOnce for Radio {
             }
         }
 
-        // The label row (`ControlLabel`).
-        let mut root = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(size.control_height())
-            .text_variant(size.text_variant(), theme)
-            .text_color(theme.color.text_primary)
+        let label_size = match size {
+            RadioSize::M => ControlLabelSize::M,
+            RadioSize::L => ControlLabelSize::L,
+            RadioSize::Xl => ControlLabelSize::Xl,
+        };
+        let layout =
+            ControlLabelLayout::new(label_size, size.indicator_size(), theme, direction(cx));
+        let mut root = layout
+            .row(theme)
+            .min_h(size.control_height())
             .group(format!("radio-{id}"))
-            .child(indicator);
+            .child(indicator.mt(layout.indicator_top));
         if let Some(label) = label {
-            let mut text = div().ml(spacing::X2).child(label);
-            if disabled {
-                text = text.opacity(0.6);
-            }
-            root = root.child(text);
+            root = root.child(layout.text(disabled).child(label));
         }
 
         let mut root = root.id(element_id);
-        if enabled {
-            let handler = on_change.clone();
-            let focus_for_click = focus_handle.clone();
-            root = root.cursor_pointer().on_click(move |_, window, cx| {
-                window.focus(&focus_for_click);
-                if checked {
-                    return;
-                }
-                if let Some(handler) = &handler {
-                    handler(true, window, cx);
-                }
-            });
+        if let Some(focus_for_click) = focus_handle {
+            let handler = on_change;
+            root = root
+                .cursor_pointer()
+                .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
+                .on_click(move |_, window, cx| {
+                    window.focus(&focus_for_click);
+                    if checked {
+                        return;
+                    }
+                    if let Some(handler) = &handler {
+                        handler(true, window, cx);
+                    }
+                });
         } else {
             root = root.cursor_default();
         }

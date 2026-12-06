@@ -1,34 +1,21 @@
-//! Gravity [`Palette`] — a grid of selectable option cells.
-//!
-//! Ported from `@gravity-ui/uikit` v8.3.0 `src/components/Palette/`: `Palette.tsx`,
-//! `Palette.scss` (CSS block `.g-palette`), `utils.ts` (`getPaletteRows`) and `hooks.ts` (the
-//! grid keyboard handler). Options are Gravity [`crate::Button`]s in the `flat` view; a selected option
-//! uses the `normal` + `selected` combination (selection background + brand-heavy text) exactly
-//! like the web component.
-//!
-//! Layout follows the SCSS: the root is an inline column with an 8px gap, each row an inline flex
-//! row with an 8px gap, and every option is a square button of the requested size whose font size
-//! comes from the palette size map (14/16/17/20/22px for `xs`/`s`/`m`/`l`/`xl`).
-//!
-//! Deviations:
-//!
-//! * Selection is controlled (`value` + `on_update`) as in the web component, but the palettes in
-//!   the gallery own the state in an entity.
-//! * The web grid is a single tab stop with arrow-key roving focus (`usePaletteGrid`). Here every
-//!   enabled option is its own tab stop with Gravity's focus ring; Enter/Space activate it. Arrow
-//!   key navigation is left to GPUI's focus system (documented desktop simplification).
-//! * `aria-*`/`title` DOM attributes are not part of GPUI; `PaletteOption::title` is not ported.
+//! Gravity UI’s grid of selectable options.
 
-use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
+use std::{cell::Cell, fmt};
 
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled,
-    Window, div, prelude::*, px,
+    App, Bounds, ElementId, IntoElement, KeyDownEvent, Pixels, RenderOnce, SharedString, Styled,
+    Window, canvas, div, point, prelude::*, px, size as dimensions,
 };
 
-use crate::styling::{h_flex, keyed_focus_handle, v_flex};
-use crate::theme::{ActiveTheme, Theme, spacing};
+use crate::components::button::{Button, ButtonIcon, ButtonSize, ButtonView};
+use crate::components::tooltip::Tooltip;
+use crate::icons::{Icon, IconName};
+use crate::styling::{
+    h_flex, keyboard_focus_visible, keyed_focus_handle, v_flex, with_alpha_value,
+};
+use crate::theme::{ActiveTheme, Theme, direction, spacing};
 
 /// The size of palette options (Gravity `size` prop, `xs`…`xl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -92,6 +79,16 @@ impl PaletteSize {
             Self::Xl => theme.radius.xl,
         }
     }
+
+    fn button_size(self) -> ButtonSize {
+        match self {
+            Self::Xs => ButtonSize::Xs,
+            Self::S => ButtonSize::S,
+            Self::M => ButtonSize::M,
+            Self::L => ButtonSize::L,
+            Self::Xl => ButtonSize::Xl,
+        }
+    }
 }
 
 /// One option of a [`Palette`] (Gravity `PaletteOption`).
@@ -99,6 +96,8 @@ impl PaletteSize {
 pub struct PaletteOption {
     value: SharedString,
     content: Option<SharedString>,
+    icon: Option<IconName>,
+    title: Option<SharedString>,
     disabled: bool,
 }
 
@@ -108,6 +107,8 @@ impl PaletteOption {
         Self {
             value: value.into(),
             content: None,
+            icon: None,
+            title: None,
             disabled: false,
         }
     }
@@ -115,6 +116,17 @@ impl PaletteOption {
     /// Custom content shown in the cell (emoji, letter, symbol, …). Uses `value` when absent.
     pub fn content(mut self, content: impl Into<SharedString>) -> Self {
         self.content = Some(content.into());
+        self.icon = None;
+        self
+    }
+
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
         self
     }
 
@@ -150,7 +162,7 @@ type PaletteUpdateHandler = Rc<dyn Fn(Vec<SharedString>, &mut Window, &mut App) 
 /// # fn build() -> impl gpui::IntoElement {
 /// Palette::new("reactions")
 ///     .options([PaletteOption::new("+1").content("👍")])
-///     .value(["👍"])
+///     .value(["+1"])
 ///     .on_update(|_value, _window, _cx| {})
 /// # }
 /// ```
@@ -158,7 +170,8 @@ type PaletteUpdateHandler = Rc<dyn Fn(Vec<SharedString>, &mut Window, &mut App) 
 pub struct Palette {
     id: SharedString,
     options: Vec<PaletteOption>,
-    value: Vec<SharedString>,
+    value: Option<Vec<SharedString>>,
+    default_value: Vec<SharedString>,
     multiple: bool,
     columns: usize,
     size: PaletteSize,
@@ -172,7 +185,8 @@ impl Palette {
         Self {
             id: id.into(),
             options: Vec::new(),
-            value: Vec::new(),
+            value: None,
+            default_value: Vec::new(),
             multiple: true,
             columns: 6,
             size: PaletteSize::M,
@@ -195,7 +209,15 @@ impl Palette {
 
     /// The selected values (Gravity `value`).
     pub fn value(mut self, value: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
-        self.value = value.into_iter().map(Into::into).collect();
+        self.value = Some(value.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn default_value(
+        mut self,
+        value: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) -> Self {
+        self.default_value = value.into_iter().map(Into::into).collect();
         self
     }
 
@@ -233,27 +255,38 @@ impl Palette {
     }
 }
 
-/// Gravity's `handleSelection`: toggle in multiple mode, replace in single mode.
 fn next_selection(
     multiple: bool,
     current: &[SharedString],
     value: &SharedString,
-) -> Vec<SharedString> {
-    if multiple {
-        if let Some(index) = current.iter().position(|item| item == value) {
-            let mut next = current.to_vec();
-            next.remove(index);
-            next
-        } else {
+) -> Option<Vec<SharedString>> {
+    match (multiple, current.contains(value)) {
+        (true, true) => Some(
+            current
+                .iter()
+                .filter(|item| *item != value)
+                .cloned()
+                .collect(),
+        ),
+        (true, false) => {
             let mut next = current.to_vec();
             next.push(value.clone());
-            next
+            Some(next)
         }
-    } else if current.iter().any(|item| item == value) {
-        current.to_vec()
-    } else {
-        vec![value.clone()]
+        (false, true) => None,
+        (false, false) => Some(vec![value.clone()]),
     }
+}
+
+fn neighbor<T>(index: usize, offset: isize, cells: &[Option<T>]) -> Option<&T> {
+    let mut next = index.checked_add_signed(offset)?;
+    while let Some(cell) = cells.get(next) {
+        if cell.is_some() {
+            return cell.as_ref();
+        }
+        next = next.checked_add_signed(offset)?;
+    }
+    None
 }
 
 impl fmt::Debug for Palette {
@@ -270,47 +303,15 @@ impl fmt::Debug for Palette {
     }
 }
 
-/// The visual state colours of one option, resolved once per render.
-#[derive(Clone, Copy)]
-struct OptionStyle {
-    text: Hsla,
-    background: Hsla,
-    background_hover: Hsla,
-}
-
-/// Resolves the Gravity button state colours of one palette option.
-fn option_style(selected: bool, disabled: bool, theme: &Theme) -> OptionStyle {
-    let c = &theme.color;
-    if disabled {
-        return OptionStyle {
-            text: c.text_hint.into(),
-            background: Hsla::transparent_black(),
-            background_hover: Hsla::transparent_black(),
-        };
-    }
-    if selected {
-        // Button view="normal" selected: selection background + brand-heavy text.
-        OptionStyle {
-            text: c.text_brand_heavy.into(),
-            background: c.base_selection.into(),
-            background_hover: c.base_selection_hover.into(),
-        }
-    } else {
-        // Button view="flat".
-        OptionStyle {
-            text: c.text_primary.into(),
-            background: Hsla::transparent_black(),
-            background_hover: c.base_simple_hover.into(),
-        }
-    }
-}
-
 impl RenderOnce for Palette {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rtl = direction(cx).is_rtl();
+        let disabled_hint = cx.theme().color.text_hint;
         let Self {
             id,
             options,
             value,
+            default_value,
             multiple,
             columns,
             size,
@@ -318,82 +319,185 @@ impl RenderOnce for Palette {
             on_update,
         } = self;
 
-        let theme = cx.theme().clone();
-        let height = size.height();
-        let font_size = size.font_size();
-        let radius = size.radius(&theme);
-        let font_family = theme.font_sans;
-        let focus_ring = theme.shadows.focus_ring.clone();
-
-        let mut rows: Vec<Vec<PaletteOption>> = Vec::new();
-        let mut row: Vec<PaletteOption> = Vec::new();
-        for option in options {
-            row.push(option);
-            if row.len() >= columns {
-                rows.push(std::mem::take(&mut row));
-            }
-        }
-        if !row.is_empty() {
-            rows.push(row);
-        }
-
-        let mut grid = v_flex().gap(spacing::X2).items_start();
-        for (row_index, row_options) in rows.into_iter().enumerate() {
-            let mut row_element = h_flex().gap(spacing::X2);
-            for (column_index, option) in row_options.into_iter().enumerate() {
-                let selected = value.iter().any(|item| item == option.value());
-                let option_disabled = disabled || option.is_disabled();
-                let style = option_style(selected, option_disabled, &theme);
-                let element_id =
-                    ElementId::Name(format!("{id}-option-{row_index}-{column_index}").into());
-                let focus_handle = if option_disabled {
-                    None
-                } else {
-                    Some(keyed_focus_handle(element_id.clone(), window, cx).0)
+        let selection = window.use_keyed_state(
+            ElementId::Name(format!("{id}-selection").into()),
+            cx,
+            |_, _| default_value,
+        );
+        let visible = value.as_ref().unwrap_or_else(|| selection.read(cx)).clone();
+        let handles = Rc::new(
+            options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    (!disabled && !option.disabled).then(|| {
+                        let key = format!("{id}-focus-{index}-{}", option.value);
+                        keyed_focus_handle(ElementId::Name(key.into()), window, cx).0
+                    })
+                })
+                .collect::<Vec<_>>(),
+        );
+        let first_enabled = handles.iter().position(Option::is_some);
+        let focused_index = handles.iter().position(|handle| {
+            handle
+                .as_ref()
+                .is_some_and(|handle| handle.is_focused(window))
+        });
+        let tab_stop_index = focused_index.or(first_enabled);
+        let keyboard_index = focused_index
+            .filter(|&index| keyboard_focus_visible(handles[index].as_ref().unwrap(), window, cx));
+        let previous_focus = window
+            .use_keyed_state(
+                ElementId::Name(format!("{id}-reveal").into()),
+                cx,
+                |_, _| Rc::new(Cell::new(None)),
+            )
+            .read(cx)
+            .clone();
+        let activate = Rc::new(
+            move |option: &SharedString, window: &mut Window, cx: &mut App| {
+                let before = value.as_ref().unwrap_or_else(|| selection.read(cx));
+                let Some(next) = next_selection(multiple, before, option) else {
+                    return;
                 };
-
-                let mut cell = div()
-                    .id(element_id)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .w(height)
-                    .h(height)
-                    .rounded(radius)
-                    .bg(style.background)
-                    .text_color(style.text)
-                    .font_family(font_family)
-                    .text_size(font_size)
-                    .line_height(height)
-                    .child(option.display_content().clone());
-
-                if let Some(focus_handle) = focus_handle.as_ref() {
-                    cell = cell.track_focus(focus_handle);
+                if value.is_none() {
+                    selection.update(cx, |selection, cx| {
+                        *selection = next.clone();
+                        cx.notify();
+                    });
+                    window.refresh();
                 }
-
-                if option_disabled {
-                    cell = cell.cursor_default();
-                } else {
-                    let focus_ring = focus_ring.clone();
-                    cell = cell
-                        .cursor_pointer()
-                        .hover(move |cell| cell.bg(style.background_hover))
-                        .focus(move |cell| cell.shadow(focus_ring.clone()));
-                    if let Some(handler) = on_update.clone() {
-                        let current = value.clone();
-                        let option_value = option.value().clone();
-                        cell = cell.on_click(move |_event: &ClickEvent, window, cx| {
-                            let next = next_selection(multiple, &current, &option_value);
-                            handler(next, window, cx);
-                        });
-                    }
+                if let Some(handler) = &on_update {
+                    handler(next, window, cx);
                 }
-                row_element = row_element.child(cell);
-            }
-            grid = grid.child(row_element);
+            },
+        );
+
+        let mut grid = v_flex()
+            .relative()
+            .gap(spacing::X2)
+            .items_start()
+            .when(rtl, |grid| grid.items_end())
+            .id(id.clone());
+        if first_enabled.is_none() {
+            let key = ElementId::Name(format!("{id}-grid-focus").into());
+            let (handle, _) = keyed_focus_handle(key, window, cx);
+            grid = grid.track_focus(&handle.tab_stop(true));
         }
-        grid
+        let keyboard = handles.clone();
+        grid = grid.on_key_down(move |event: &KeyDownEvent, window, cx| {
+            let modifiers = event.keystroke.modifiers;
+            if modifiers.alt || modifiers.control || modifiers.platform {
+                return;
+            }
+            let Some(index) = keyboard.iter().position(|handle| {
+                handle
+                    .as_ref()
+                    .is_some_and(|handle| handle.is_focused(window))
+            }) else {
+                return;
+            };
+            let stride = columns.min(isize::MAX as usize) as isize;
+            let inline_step = if rtl { -1 } else { 1 };
+            let offset = match event.keystroke.key.as_str() {
+                "left" => -inline_step,
+                "right" => inline_step,
+                "up" => -stride,
+                "down" => stride,
+                _ => return,
+            };
+            window.prevent_default();
+            cx.stop_propagation();
+            if let Some(target) = neighbor(index, offset, &keyboard) {
+                target.focus(window);
+            }
+        });
+
+        for (row_index, options) in options.chunks(columns).enumerate() {
+            let mut row = h_flex()
+                .when(rtl, |row| row.flex_row_reverse())
+                .gap(spacing::X2);
+            for (column_index, option) in options.iter().enumerate() {
+                let index = row_index * columns + column_index;
+                let is_selected = visible.contains(option.value());
+                let disabled = handles[index].is_none();
+                let content = match option.icon {
+                    Some(icon) => ButtonIcon::from(Icon::new(icon)),
+                    None => ButtonIcon::Element(
+                        div()
+                            .text_size(size.font_size())
+                            .line_height(size.font_size())
+                            .whitespace_nowrap()
+                            .when(disabled, |content| {
+                                content
+                                    .text_color(with_alpha_value(disabled_hint, 1.0))
+                                    .opacity(disabled_hint.a)
+                            })
+                            .child(option.display_content().clone())
+                            .into_any_element(),
+                    ),
+                };
+                let mut cell = Button::icon(format!("{id}-option-{index}"), content)
+                    .size(size.button_size())
+                    .view(if is_selected {
+                        ButtonView::Normal
+                    } else {
+                        ButtonView::Flat
+                    })
+                    .selected(is_selected)
+                    .disabled(disabled);
+
+                if let Some(handle) = &handles[index] {
+                    let tab_stop = Some(index) == tab_stop_index;
+                    let activate = activate.clone();
+                    let option = option.value.clone();
+                    let focus = handle.clone();
+                    cell = cell
+                        .with_focus_handle(handle.clone())
+                        .tab_stop(tab_stop)
+                        .on_click(move |_, window, cx| {
+                            focus.focus(window);
+                            activate(&option, window, cx);
+                        });
+                }
+                row = if !disabled && let Some(title) = &option.title {
+                    row.child(
+                        Tooltip::new(title.clone())
+                            .trigger(format!("{id}-option-title-{index}"), cell)
+                            .hover_only()
+                            .open_delay(Duration::from_millis(500)),
+                    )
+                } else {
+                    row.child(cell)
+                };
+            }
+            grid = grid.child(row);
+        }
+        grid.child(
+            canvas(
+                move |bounds: Bounds<Pixels>, window, _| {
+                    let previous = previous_focus.replace(keyboard_index);
+                    if let Some(index) = keyboard_index.filter(|_| previous != keyboard_index) {
+                        let side = size.height();
+                        let step = side + spacing::X2;
+                        let x = step * (index % columns) as f32;
+                        let y = step * (index / columns) as f32;
+                        let left = if rtl {
+                            bounds.right() - x - side
+                        } else {
+                            bounds.left() + x
+                        };
+                        window.request_autoscroll(Bounds::new(
+                            point(left, bounds.top() + y),
+                            dimensions(side, side),
+                        ));
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
     }
 }
 
@@ -413,16 +517,42 @@ mod tests {
         let current = values(&["a", "c"]);
         assert_eq!(
             next_selection(true, &current, &"b".into()),
-            values(&["a", "c", "b"])
+            Some(values(&["a", "c", "b"]))
         );
-        assert_eq!(next_selection(true, &current, &"a".into()), values(&["c"]));
+        assert_eq!(
+            next_selection(true, &current, &"a".into()),
+            Some(values(&["c"]))
+        );
     }
 
     #[test]
     fn single_selection_replaces() {
         let current = values(&["a"]);
-        assert_eq!(next_selection(false, &current, &"b".into()), values(&["b"]));
-        assert_eq!(next_selection(false, &current, &"a".into()), values(&["a"]));
+        assert_eq!(
+            next_selection(false, &current, &"b".into()),
+            Some(values(&["b"]))
+        );
+        assert_eq!(next_selection(false, &current, &"a".into()), None);
+    }
+
+    #[test]
+    fn arrows_keep_their_stride_and_stop_at_the_edge() {
+        let cells = [
+            Some('a'),
+            None,
+            Some('c'),
+            Some('d'),
+            Some('e'),
+            None,
+            Some('g'),
+        ];
+        assert_eq!(neighbor(0, 1, &cells), Some(&'c'));
+        assert_eq!(neighbor(2, 1, &cells), Some(&'d'));
+        assert_eq!(neighbor(2, 3, &cells), None);
+        assert_eq!(neighbor(0, 3, &cells), Some(&'d'));
+        assert_eq!(neighbor(6, -3, &cells), Some(&'d'));
+        assert_eq!(neighbor(6, 3, &cells), None);
+        assert_eq!(neighbor(0, -1, &cells), None);
     }
 
     #[test]

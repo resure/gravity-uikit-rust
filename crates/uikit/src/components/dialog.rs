@@ -4,14 +4,13 @@
 //! `DialogHeader`, `DialogBody`, `DialogFooter`, `DialogDivider`, `ButtonClose` parts). A dialog
 //! is a [`crate::Modal`] whose content follows Gravity's dialog layout:
 //!
-//! * 32px side padding, 20px top / 24px bottom padding (dropped on the sides that have a
-//!   header / footer, because those parts bring their own padding);
-//! * header: `subheader-3` caption, 12px/8px block padding, 36px minimum height;
-//! * body: 4px block padding, 24px minimum height;
+//! * 32px side padding on desktop, 20px on mobile;
+//! * header: `subheader-3` caption on desktop, `header-1` on mobile;
+//! * body: 4px block padding and 24px minimum content height;
 //! * footer: right-aligned `l`-size buttons — `Apply` uses the `Action` view (or the configured
 //!   `apply_view`) and `Cancel` is `flat` whenever an apply button is present, otherwise
 //!   `normal`, mirroring `DialogFooter.tsx`;
-//! * an optional flat close button in the top-right corner.
+//! * an optional flat close button at the inline end.
 //!
 //! # Public API
 //!
@@ -32,26 +31,29 @@
 //!
 //! # Deviations from the web component
 //!
-//! * `Dialog.Footer`'s `errorText` tooltip, `loading` state and `renderButtons` slot have no
-//!   direct equivalent here; compose [`Dialog::footer`] for custom controls.
-//! * `initialFocus: 'cancel' | 'apply'` is not implemented; the dialog surface takes focus, so
-//!   Escape works and Tab reaches the buttons.
-//! * Mobile layout, transition callbacks and `Dialog.Divider` are omitted;
-//!   [`Dialog::divider`] is available for the common case.
+//! * [`Dialog::initial_focus`] can target either footer button. The surface is the default.
+//! * Desktop dialogs scroll the body by default. Use [`Dialog::body_scrollable`] to scroll
+//!   the whole dialog like Gravity's default `contentOverflow="visible"`.
+//! * Select mobile layout with [`Dialog::mobile`].
 
 use std::{fmt, rc::Rc};
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, App, ElementId, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Pixels,
+    RenderOnce, ScrollHandle, SharedString, TextAlign, Window, div, point, prelude::*, px,
 };
 
-use crate::components::button::{Button, ButtonSize, ButtonView};
-use crate::components::modal::Modal;
+use crate::components::button::{Button, ButtonSize, ButtonView, ButtonWidth};
+use crate::components::modal::{Modal, ModalCloseReason};
+use crate::components::overlay::{OverlayFocusReturn, OverlayTransition, TransitionHandler};
+use crate::components::popup::{Popup, PopupPlacement};
+use crate::components::scrollbar::{
+    horizontal_scroll_origin, overlay_scroll, scroll_panel_on_key, two_axis_scroll_region,
+};
 use crate::icons::{Icon, IconName};
-use crate::styling::h_flex;
-use crate::theme::ActiveTheme;
-use crate::typography::{Text, TextVariant};
+use crate::styling::{h_flex, keyboard_focus_visible, keyed_focus_handle, pointer_focus};
+use crate::theme::{ActiveTheme, direction, is_mobile};
+use crate::typography::{Text, TextColor, TextVariant, TextWhiteSpace};
 
 /// Gravity's `maxWidth` presets for dialogs (`480px`, `720px`, `900px`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,11 +77,25 @@ impl DialogMaxWidth {
     }
 }
 
+/// The footer targets accepted by Gravity Dialog's `initialFocus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogInitialFocus {
+    Cancel,
+    Apply,
+}
+
 type ClickHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+type CloseHandler = Rc<dyn Fn(ModalCloseReason, &mut Window, &mut App) + 'static>;
+type FooterButtons = Box<dyn FnOnce(Option<AnyElement>, Option<AnyElement>) -> AnyElement>;
 
 struct DialogButton {
     label: SharedString,
     on_click: ClickHandler,
+}
+
+enum HeaderContent {
+    Caption(SharedString),
+    Custom(AnyElement),
 }
 
 /// A Gravity dialog: a [`crate::Modal`] with the standard header/body/footer layout.
@@ -87,19 +103,32 @@ struct DialogButton {
 pub struct Dialog {
     id: String,
     open: bool,
-    on_close: Option<Rc<dyn Fn(&mut Window, &mut App) + 'static>>,
-    header: Option<AnyElement>,
+    on_close: Option<CloseHandler>,
+    header: Option<HeaderContent>,
+    header_before: Option<AnyElement>,
+    header_after: Option<AnyElement>,
     body: Vec<AnyElement>,
+    body_scrollable: bool,
+    body_borders: bool,
     footer: Option<AnyElement>,
+    render_buttons: Option<FooterButtons>,
     cancel: Option<DialogButton>,
     apply: Option<DialogButton>,
     apply_view: ButtonView,
+    loading: bool,
+    apply_error: Option<SharedString>,
     max_width: Option<DialogMaxWidth>,
     width: Option<Pixels>,
     full_width: bool,
+    mobile: Option<bool>,
     close_button: bool,
     dismissible: bool,
     close_on_escape: bool,
+    keep_mounted: bool,
+    disable_transition: bool,
+    on_transition: Option<TransitionHandler>,
+    initial_focus: Option<DialogInitialFocus>,
+    return_focus: OverlayFocusReturn,
 }
 
 impl fmt::Debug for Dialog {
@@ -120,17 +149,30 @@ impl Dialog {
             open: false,
             on_close: None,
             header: None,
+            header_before: None,
+            header_after: None,
             body: Vec::new(),
+            body_scrollable: true,
+            body_borders: false,
             footer: None,
+            render_buttons: None,
             cancel: None,
             apply: None,
             apply_view: ButtonView::Action,
+            loading: false,
+            apply_error: None,
             max_width: None,
             width: None,
             full_width: false,
+            mobile: None,
             close_button: true,
             dismissible: true,
             close_on_escape: true,
+            keep_mounted: false,
+            disable_transition: false,
+            on_transition: None,
+            initial_focus: None,
+            return_focus: OverlayFocusReturn::Previous,
         }
     }
 
@@ -142,24 +184,40 @@ impl Dialog {
 
     /// Called when the dialog wants to close (Escape, backdrop click or the close button).
     /// The dialog does not close itself — update [`Dialog::open`] and re-render.
-    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn on_close(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close_with_reason(move |_, window, cx| handler(window, cx))
+    }
+
+    /// Receive the reason for a dismissal from the close button, Escape or the backdrop.
+    pub fn on_close_with_reason(
+        mut self,
+        handler: impl Fn(ModalCloseReason, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_close = Some(Rc::new(handler));
         self
     }
 
-    /// A plain-text header caption (Gravity `Dialog.Header` with `variant="subheader-3"`).
+    /// A plain-text header caption (Gravity `Dialog.Header`).
     pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
-        self.header = Some(
-            Text::new(caption.into())
-                .variant(TextVariant::Subheader3)
-                .into_any_element(),
-        );
+        self.header = Some(HeaderContent::Caption(caption.into()));
         self
     }
 
     /// A custom header element (Gravity `Dialog.Header` with arbitrary children).
     pub fn header(mut self, header: impl IntoElement) -> Self {
-        self.header = Some(header.into_any_element());
+        self.header = Some(HeaderContent::Custom(header.into_any_element()));
+        self
+    }
+
+    /// An element before the caption (Gravity `Dialog.Header.insertBefore`).
+    pub fn header_before(mut self, element: impl IntoElement) -> Self {
+        self.header_before = Some(element.into_any_element());
+        self
+    }
+
+    /// An element after the caption (Gravity `Dialog.Header.insertAfter`).
+    pub fn header_after(mut self, element: impl IntoElement) -> Self {
+        self.header_after = Some(element.into_any_element());
         self
     }
 
@@ -169,15 +227,39 @@ impl Dialog {
         self
     }
 
+    /// Scrolls an overflowing body while keeping the header and footer visible. Defaults to true.
+    /// Setting false lets the entire dialog scroll, matching Gravity's desktop default.
+    pub fn body_scrollable(mut self, scrollable: bool) -> Self {
+        self.body_scrollable = scrollable;
+        self
+    }
+
+    /// Draws a line along each block edge of the body (Gravity `Dialog.Body.hasBorders`).
+    pub fn body_borders(mut self, borders: bool) -> Self {
+        self.body_borders = borders;
+        self
+    }
+
     /// A horizontal divider between the dialog parts (Gravity `Dialog.Divider`).
     pub fn divider(mut self) -> Self {
         self.body.push(DialogDivider.into_any_element());
         self
     }
 
-    /// A custom footer, rendered on the left of the standard buttons.
+    /// Footer content rendered before the standard buttons in reading order.
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// Lay out or supplement the prepared apply and cancel buttons (Gravity `renderButtons`).
+    pub fn render_buttons<E: IntoElement>(
+        mut self,
+        render: impl FnOnce(Option<AnyElement>, Option<AnyElement>) -> E + 'static,
+    ) -> Self {
+        self.render_buttons = Some(Box::new(move |apply, cancel| {
+            render(apply, cancel).into_any_element()
+        }));
         self
     }
 
@@ -214,6 +296,18 @@ impl Dialog {
         self
     }
 
+    /// Shows the apply spinner and disables the footer actions (Gravity `loading`).
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// Shows a validation error above the apply button (Gravity `errorText` and `showError`).
+    pub fn apply_error(mut self, error: impl Into<SharedString>) -> Self {
+        self.apply_error = Some(error.into());
+        self
+    }
+
     /// The maximum width preset (Gravity `maxWidth: 's' | 'm' | 'l'`).
     pub fn max_width(mut self, max_width: DialogMaxWidth) -> Self {
         self.max_width = Some(max_width);
@@ -232,7 +326,13 @@ impl Dialog {
         self
     }
 
-    /// Show the close button in the top-right corner (Gravity `hasCloseButton`, default `true`).
+    /// Override the inherited mobile layout.
+    pub fn mobile(mut self, mobile: bool) -> Self {
+        self.mobile = Some(mobile);
+        self
+    }
+
+    /// Show the close button at the inline end (Gravity `hasCloseButton`, default `true`).
     pub fn close_button(mut self, close_button: bool) -> Self {
         self.close_button = close_button;
         self
@@ -247,6 +347,44 @@ impl Dialog {
     /// Whether Escape closes the dialog (Gravity `disableEscapeKeyDown`, inverted).
     pub fn close_on_escape(mut self, close_on_escape: bool) -> Self {
         self.close_on_escape = close_on_escape;
+        self
+    }
+
+    pub fn keep_mounted(mut self, keep_mounted: bool) -> Self {
+        self.keep_mounted = keep_mounted;
+        self
+    }
+
+    /// Skip the modal fade (Gravity `disableTransition`).
+    pub fn disable_transition(mut self, disable_transition: bool) -> Self {
+        self.disable_transition = disable_transition;
+        self
+    }
+
+    /// Receives opening, opened, closing, and closed notifications.
+    pub fn on_transition(
+        mut self,
+        handler: impl Fn(OverlayTransition, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_transition = Some(Rc::new(handler));
+        self
+    }
+
+    /// Override the opening focus with a footer button (Gravity `initialFocus`).
+    pub fn initial_focus(mut self, target: DialogInitialFocus) -> Self {
+        self.initial_focus = Some(target);
+        self
+    }
+
+    /// Override the focus target on close (Gravity `returnFocus`).
+    pub fn return_focus(mut self, handle: FocusHandle) -> Self {
+        self.return_focus = OverlayFocusReturn::Target(handle);
+        self
+    }
+
+    /// Set to `false` to skip focus restoration on close (Gravity `returnFocus={false}`).
+    pub fn restore_focus(mut self, enabled: bool) -> Self {
+        self.return_focus = OverlayFocusReturn::restore_previous(enabled);
         self
     }
 }
@@ -279,152 +417,410 @@ impl RenderOnce for Dialog {
             open,
             on_close,
             header,
+            header_before,
+            header_after,
             body,
+            body_scrollable,
+            body_borders,
             footer,
+            render_buttons,
             cancel,
             apply,
             apply_view,
+            loading,
+            apply_error,
             max_width,
             width,
             full_width,
+            mobile,
             close_button,
             dismissible,
             close_on_escape,
+            keep_mounted,
+            disable_transition,
+            on_transition,
+            initial_focus,
+            return_focus,
         } = self;
 
+        let mobile = mobile.unwrap_or_else(|| is_mobile(cx));
+        let mut footer_focus = |action: &str| {
+            keyed_focus_handle(
+                ElementId::Name(format!("{id}-{action}-focus").into()),
+                window,
+                cx,
+            )
+            .0
+        };
+        let cancel_focus = cancel.as_ref().map(|_| footer_focus("cancel"));
+        let apply_focus = apply.as_ref().map(|_| footer_focus("apply"));
+        let move_focus_to_surface = open
+            && loading
+            && [cancel_focus.as_ref(), apply_focus.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|handle| handle.is_focused(window));
+        let initial_focus = initial_focus
+            .filter(|_| !loading)
+            .and_then(|target| match target {
+                DialogInitialFocus::Cancel => cancel_focus.clone(),
+                DialogInitialFocus::Apply => apply_focus.clone(),
+            });
+        let scrollable = body_scrollable || mobile;
+        let body_scroll = (scrollable && !body.is_empty())
+            .then(|| overlay_scroll(&format!("{id}-body"), window, cx));
+        let body_focus = body_scroll.as_ref().map(|(scroll, _)| {
+            let overflow = scroll.max_offset();
+            keyed_focus_handle(
+                ElementId::Name(format!("{id}-body-focus").into()),
+                window,
+                cx,
+            )
+            .0
+            .tab_stop(overflow.width > Pixels::ZERO || overflow.height > Pixels::ZERO)
+        });
+        let direction = direction(cx);
+        let previous_direction = body_scroll.as_ref().and_then(|_| {
+            window
+                .use_keyed_state(
+                    ElementId::Name(format!("{id}-body-scroll-direction").into()),
+                    cx,
+                    |_, _| None,
+                )
+                .update(cx, |previous, _| previous.replace(direction))
+        });
         let theme = cx.theme();
-        let close_button_space = if close_button { px(26.0) } else { px(0.0) };
-        let side_padding = px(32.0);
+        let rtl = direction.is_rtl();
+        let side_padding = px(if mobile { 20.0 } else { 32.0 });
         let viewport = window.viewport_size();
-        let full_width_value = viewport.width - px(40.0);
-
-        let has_header = header.is_some();
-        let has_footer = footer.is_some() || cancel.is_some() || apply.is_some();
+        let inset = theme.modal.margin * 2.0;
+        let available_height = (viewport.height - inset).max(Pixels::ZERO);
+        let full_width_value = (viewport.width - inset).max(Pixels::ZERO);
+        let button_size = if mobile {
+            ButtonSize::Xl
+        } else {
+            ButtonSize::L
+        };
+        let button_width = if mobile {
+            ButtonWidth::Max
+        } else {
+            ButtonWidth::Auto
+        };
+        let has_header = header.is_some() || header_before.is_some() || header_after.is_some();
+        let has_footer =
+            footer.is_some() || render_buttons.is_some() || cancel.is_some() || apply.is_some();
 
         let mut content = div()
             .relative()
             .flex()
             .flex_col()
             .w_full()
-            .pt(if has_header { px(0.0) } else { px(20.0) })
-            .pb(if has_footer { px(0.0) } else { px(24.0) });
+            .when(mobile, |content| content.h(viewport.height))
+            .when(scrollable && !mobile, |content| {
+                let max_height = [theme.modal.height, theme.modal.max_height]
+                    .into_iter()
+                    .flatten()
+                    .fold(available_height, |limit, height| {
+                        limit.min(height.resolve(viewport, available_height))
+                    });
+                content.max_h(max_height)
+            })
+            .when(!has_header, |content| content.pt(px(20.0)))
+            .when(!has_footer, |content| content.pb(px(24.0)));
 
         if close_button {
             let on_close = on_close.clone();
+            let inset = px(if mobile { 12.0 } else { 16.0 });
             content = content.child(
-                h_flex().absolute().top(px(12.0)).right(px(16.0)).child(
-                    Button::new(format!("{id}-close"))
-                        .view(ButtonView::Flat)
-                        .size(ButtonSize::L)
-                        .start_icon(Icon::new(IconName::Xmark).size(px(20.0)))
-                        .on_click(move |_, window, cx| {
-                            if let Some(handler) = on_close.as_ref() {
-                                handler(window, cx);
-                            }
-                        }),
-                ),
+                div()
+                    .absolute()
+                    .top(px(12.0))
+                    .when(rtl, |close| close.left(inset))
+                    .when(!rtl, |close| close.right(inset))
+                    .child(
+                        Button::new(format!("{id}-close"))
+                            .view(ButtonView::Flat)
+                            .size(button_size)
+                            .start_icon(Icon::new(IconName::Xmark).size(px(20.0)))
+                            .on_click(move |_, window, cx| {
+                                if let Some(handler) = on_close.as_ref() {
+                                    handler(ModalCloseReason::CloseButton, window, cx);
+                                }
+                            }),
+                    ),
             );
         }
 
-        if let Some(header) = header {
+        if has_header {
+            let end_padding = side_padding
+                + if close_button {
+                    px(if mobile { 42.0 } else { 26.0 })
+                } else {
+                    Pixels::ZERO
+                };
+            let caption_variant = if mobile {
+                TextVariant::Header1
+            } else {
+                TextVariant::Subheader3
+            };
+            let element = header.map(|header| match header {
+                HeaderContent::Caption(text) => Text::new(text)
+                    .variant(caption_variant)
+                    .white_space(TextWhiteSpace::Normal)
+                    .into_any_element(),
+                HeaderContent::Custom(element) => element,
+            });
             content = content.child(
-                div()
-                    .flex()
+                h_flex()
                     .items_center()
-                    .min_h(px(36.0))
-                    .pt(px(12.0))
+                    .flex_shrink_0()
+                    .min_h(px(if mobile { 60.0 } else { 56.0 }))
+                    .pt(px(if mobile { 16.0 } else { 12.0 }))
                     .pb(px(8.0))
-                    .pl(side_padding)
-                    .pr(side_padding + close_button_space)
+                    .when(rtl, |header| {
+                        header
+                            .flex_row_reverse()
+                            .pl(end_padding)
+                            .pr(side_padding)
+                            .text_align(TextAlign::Right)
+                    })
+                    .when(!rtl, |header| header.pl(side_padding).pr(end_padding))
                     .text_color(theme.color.text_primary)
-                    .child(header),
+                    .when_some(header_before, |row, element| {
+                        row.child(div().flex_shrink_0().child(element))
+                    })
+                    .when_some(element, |row, element| {
+                        row.child(div().min_w_0().child(element))
+                    })
+                    .when_some(header_after, |row, element| {
+                        row.child(div().flex_shrink_0().child(element))
+                    }),
             );
         }
 
         if !body.is_empty() {
-            content = content.child(
-                div()
-                    .id(gpui::ElementId::Name(format!("{id}-body").into()))
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .min_h(px(24.0))
-                    .px(side_padding)
-                    .py(px(4.0))
-                    .children(body),
-            );
+            let height = px(if body_borders { 34.0 } else { 32.0 });
+            let region = div()
+                .id(ElementId::Name(format!("{id}-body").into()))
+                .px(side_padding)
+                .py(px(4.0))
+                .when(rtl, |body| body.text_align(TextAlign::Right));
+            content = if let Some(((scroll, bar), focus)) = body_scroll.zip(body_focus) {
+                let key_scroll = scroll.clone();
+                let focus_visible = keyboard_focus_visible(&focus, window, cx);
+                let focus_scroll = scroll.clone();
+                let mut viewport = region
+                    .block()
+                    .overflow_scroll()
+                    .track_scroll(&scroll)
+                    .children(body)
+                    .track_focus(&focus)
+                    .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
+                    .on_key_down(move |event, window, cx| {
+                        if focus.is_focused(window) {
+                            scroll_body_on_arrow(&focus_scroll, event, window, cx);
+                        }
+                    });
+                viewport.style().allow_concurrent_scroll = Some(true);
+                let origin = horizontal_scroll_origin(&scroll, previous_direction, direction);
+                content
+                    .on_key_down(move |event, window, cx| {
+                        scroll_panel_on_key(&key_scroll, event, window, cx)
+                    })
+                    .child(
+                        two_axis_scroll_region(
+                            viewport,
+                            scroll,
+                            bar,
+                            theme,
+                            direction,
+                            Pixels::ZERO,
+                        )
+                        .flex_auto()
+                        .min_h(height)
+                        .when(body_borders, |body| {
+                            body.border_t_1()
+                                .border_b_1()
+                                .border_color(theme.color.line_generic)
+                        })
+                        .child(origin)
+                        .when(focus_visible, |region| {
+                            region.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .border_1()
+                                    .border_color(theme.color.line_focus),
+                            )
+                        }),
+                    )
+            } else {
+                content.child(
+                    region
+                        .flex()
+                        .flex_col()
+                        .flex_auto()
+                        .min_h(height)
+                        .when(body_borders, |body| {
+                            body.border_t_1()
+                                .border_b_1()
+                                .border_color(theme.color.line_generic)
+                        })
+                        .children(
+                            body.into_iter()
+                                .map(|element| div().flex_shrink_0().child(element)),
+                        ),
+                )
+            };
         }
 
         if has_footer {
-            let mut buttons = h_flex().gap(px(8.0));
-            if let Some(cancel) = cancel {
-                // Gravity `DialogFooter`: the cancel button is `flat` when an apply button is
-                // present (so only the primary action is filled) and `normal` otherwise.
-                let view = if apply.is_some() {
-                    ButtonView::Flat
+            let has_apply = apply.is_some();
+            let mut buttons = h_flex()
+                .gap(px(8.0))
+                .flex_shrink_0()
+                .when(rtl && !mobile, |buttons| buttons.flex_row_reverse())
+                .when(mobile, |buttons| buttons.flex_col_reverse().w_full());
+            let cancel = cancel.zip(cancel_focus).map(|(cancel, handle)| {
+                Button::new(format!("{id}-cancel"))
+                    .label(cancel.label)
+                    .view(if has_apply {
+                        ButtonView::Flat
+                    } else {
+                        ButtonView::Normal
+                    })
+                    .size(button_size)
+                    .width(button_width)
+                    .with_focus_handle(handle)
+                    .disabled(loading)
+                    .on_click(move |_, window, cx| (cancel.on_click)(window, cx))
+                    .into_any_element()
+            });
+            let apply = apply.zip(apply_focus).map(|(apply, handle)| {
+                let button = Button::new(format!("{id}-apply"))
+                    .label(apply.label)
+                    .view(apply_view)
+                    .size(button_size)
+                    .width(button_width)
+                    .with_focus_handle(handle)
+                    .loading(loading)
+                    .on_click(move |_, window, cx| (apply.on_click)(window, cx));
+                if let Some(error) = apply_error.filter(|error| !error.is_empty()) {
+                    Popup::new(format!("{id}-apply-error"))
+                        .trigger(button)
+                        .placement(PopupPlacement::Top)
+                        .arrow(true)
+                        .open(open)
+                        .focus_on_open(false)
+                        .dismiss_on_click_outside(false)
+                        .dismiss_on_escape(false)
+                        .child(
+                            div()
+                                .p(px(10.0))
+                                .child(Text::new(error).color(TextColor::Danger)),
+                        )
+                        .into_any_element()
                 } else {
-                    ButtonView::Normal
-                };
-                buttons = buttons.child(
-                    Button::new(format!("{id}-cancel"))
-                        .label(cancel.label)
-                        .view(view)
-                        .size(ButtonSize::L)
-                        .on_click(move |_, window, cx| (cancel.on_click)(window, cx)),
-                );
-            }
-            if let Some(apply) = apply {
-                buttons = buttons.child(
-                    Button::new(format!("{id}-apply"))
-                        .label(apply.label)
-                        .view(apply_view)
-                        .size(ButtonSize::L)
-                        .on_click(move |_, window, cx| (apply.on_click)(window, cx)),
-                );
-            }
-
-            let mut footer_row = h_flex()
-                .items_center()
-                .pt(px(24.0))
-                .pb(px(28.0))
-                .px(side_padding)
-                .gap(px(8.0));
-            if let Some(footer) = footer {
-                footer_row = footer_row.child(div().flex_1().child(footer));
+                    button.into_any_element()
+                }
+            });
+            buttons = if let Some(render) = render_buttons {
+                buttons.child(render(apply, cancel))
             } else {
-                footer_row = footer_row.child(div().flex_1());
-            }
-            footer_row = footer_row.child(buttons);
-            content = content.child(footer_row);
-        } else if let Some(footer) = footer {
+                buttons.children(cancel).children(apply)
+            };
+
             content = content.child(
-                div()
-                    .pt(px(24.0))
-                    .pb(px(28.0))
+                h_flex()
+                    .flex_shrink_0()
                     .px(side_padding)
-                    .child(footer),
+                    .when(rtl && !mobile, |footer| footer.flex_row_reverse())
+                    .when(mobile, |footer| footer.flex_col().py(px(12.0)))
+                    .when(!mobile, |footer| {
+                        footer
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .pt(px(24.0))
+                            .pb(px(28.0))
+                    })
+                    .when_some(footer, |row, footer| {
+                        row.child(
+                            div()
+                                .when(!mobile, |section| section.flex_1())
+                                .when(rtl, |section| section.text_align(TextAlign::Right))
+                                .child(footer),
+                        )
+                    })
+                    .child(buttons),
             );
         }
 
         let mut modal = Modal::new(id)
             .open(open)
+            .mobile(mobile)
+            .focus_surface(move_focus_to_surface)
+            .scrollable(scrollable && !mobile)
             .dismissible(dismissible)
             .close_on_escape(close_on_escape)
+            .keep_mounted(keep_mounted)
+            .disable_transition(disable_transition)
             .child(content);
+        if let Some(handler) = on_transition {
+            modal = modal.on_transition(move |event, window, cx| handler(event, window, cx));
+        }
+        if let Some(handle) = initial_focus {
+            modal = modal.initial_focus(handle);
+        }
+        modal = modal.focus_return(return_focus);
         if let Some(on_close) = on_close {
-            let handler = on_close.clone();
-            modal = modal.on_close(move |window, cx| handler(window, cx));
+            modal =
+                modal.on_close_with_reason(move |reason, window, cx| on_close(reason, window, cx));
         }
-        if let Some(max_width) = max_width {
-            modal = modal.max_width(max_width.width());
-        }
-        if let Some(width) = width {
-            modal = modal.width(width);
-        } else if full_width {
-            modal = modal.width(full_width_value);
+        if !mobile {
+            if let Some(max_width) = max_width {
+                modal = modal.max_width(max_width.width());
+            }
+            if let Some(width) = width {
+                modal = modal.width(width);
+            } else if full_width {
+                modal = modal.width(full_width_value);
+            }
         }
         modal
+    }
+}
+
+fn scroll_body_on_arrow(
+    scroll: &ScrollHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = &event.keystroke;
+    if key.modifiers.modified() {
+        return;
+    }
+
+    let step = px(40.0);
+    let delta = match key.key.as_str() {
+        "left" => point(step, Pixels::ZERO),
+        "right" => point(-step, Pixels::ZERO),
+        "up" => point(Pixels::ZERO, step),
+        "down" => point(Pixels::ZERO, -step),
+        _ => return,
+    };
+    let max = scroll.max_offset();
+    let previous = scroll.offset();
+    let next = point(
+        (previous.x + delta.x).clamp(-max.width, Pixels::ZERO),
+        (previous.y + delta.y).clamp(-max.height, Pixels::ZERO),
+    );
+    if previous != next {
+        scroll.set_offset(next);
+        window.prevent_default();
+        cx.stop_propagation();
+        window.refresh();
     }
 }
 

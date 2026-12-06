@@ -1951,15 +1951,24 @@ name = "gravity-uikit"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "lyon",
+ "unicode-bidi",
 ]
 
 [[package]]
 name = "gravity-uikit-gallery"
 version = "0.1.0"
 dependencies = [
+ "block",
  "cocoa",
+ "dirs 5.0.1",
  "gpui",
  "gravity-uikit",
+ "objc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

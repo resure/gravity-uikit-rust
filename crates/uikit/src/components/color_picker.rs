@@ -1,63 +1,72 @@
-//! Gravity [`ColorPicker`] — a desktop colour picker adapted from the web component.
+//! Gravity color picker with editable HEX and RGB fields, hue, saturation and optional opacity.
 //!
-//! Ported from `@gravity-ui/uikit` v8.3.0 `src/components/ColorPicker/`: `ColorPicker.tsx`,
-//! `ColorPicker.scss` (CSS block `.g-color-picker`), `components/ColorDisplay/*` and
-//! `components/HexInput/*`. The trigger follows `ColorDisplay`: a colour swatch in front of a
-//! `100px` field showing the HEX value (or just the swatch in `compact` mode), sized
-//! `s`/`m`/`l`/`xl` exactly like the SCSS maps (swatch 18/22/28/36px inside a 24/28/36/44px
-//! control).
-//!
-//! ## Desktop adaptation (deliberate deviations)
-//!
-//! The web component's popup is `@uiw/react-color` — saturation/hue/alpha canvases plus a
-//! `Popup` overlay. Neither canvas painting nor the overlay primitive are part of this port yet,
-//! so the panel is a **desktop adaptation**:
-//!
-//! * The dropdown is an inline, absolutely positioned panel (under the trigger) with a swatch grid
-//!   and a HEX input — no saturation/hue canvases, no alpha channel (`withAlpha` is not ported;
-//!   only opaque `#rrggbb`/`#rgb` values are supported).
-//! * The overlay is **not** a `Popup`: `components/popup.rs` is owned by another agent and was not
-//!   available when this component was written. `ColorPicker::render_panel` returns the plain
-//!   panel element and `render` only wraps it in an absolute container, so switching to
-//!   `Popup::new(..).content(panel)` later is a small localised change (search for "Popup swap
-//!   point").
-//! * Clicking outside does not close the panel (no outside-click primitive yet); the trigger,
-//!   picking a swatch, Enter and Escape do. Escape also cancels HEX editing.
-//! * The HEX field is a minimal single-line editor (hexdigits, Backspace, Enter, Escape) — the
-//!   full Gravity `TextInput` port with selection/IME arrives in another task and is deliberately
-//!   not a dependency here. There is no text caret animation; the focused field shows the Gravity
-//!   focus ring and a 1px caret block.
-//! * The panel is a standard Gravity floating surface (`base-float`, `shadows.popup`, 1px
-//!   `line-generic`, 6px radius) instead of a web popup with an arrow.
-//!
-//! The value model is controlled exactly like the web component: `value` + `on_update`, plus
-//! `open`/`on_open_change` for the panel. When `open` is not provided the picker keeps its own
-//! (window-keyed) open state.
+//! Ports v8.3.0 `src/components/ColorPicker/ColorPicker.tsx`, `ColorPicker.scss`, and their
+//! color field components, including the ordered [`Popup`] placement fallbacks.
+//! Applications can opt into an extra row of preset swatches.
 
+mod color;
+mod surface;
+
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, Hsla, IntoElement, KeyDownEvent, Pixels, RenderOnce,
-    SharedString, Styled, Window, div, hsla, prelude::*, px, rgb,
+    App, ClickEvent, DispatchPhase, Div, ElementId, Entity, Focusable, Hsla, IntoElement,
+    MouseButton, MouseExitEvent, MouseUpEvent, Pixels, RenderOnce, SharedString, Styled,
+    Subscription, Task, Window, canvas, div, prelude::*, px, rgb, size,
 };
 
-use crate::styling::{h_flex, keyed_focus_handle, v_flex};
-use crate::theme::{ActiveTheme, Theme, control_heights, spacing};
+use crate::styling::{
+    h_flex, keyboard_focus_ring, keyboard_focus_ring_scaled, keyed_focus_handle, v_flex,
+};
+use crate::theme::{ActiveTheme, Theme, control_heights, direction, spacing};
+use crate::{
+    Popup, PopupPlacement, Select, SelectOption, SelectWidth, TextInput, TextInputPin,
+    TextInputSize, TextInputState,
+};
 
-/// Gravity's `DEFAULT_COLOR` (`#000000`).
+use self::color::{Hsva, byte, format_hex, parse_hex};
+use self::surface::{Surface, checkerboard};
+
+/// Default color shown by the picker.
 pub const DEFAULT_COLOR: &str = "#000000";
 
-/// The default swatch grid of the desktop panel.
-///
-/// These are *colour values* offered for selection (data, not theme tokens): a mix of neutral,
-/// brand and semantic hues. The brand/semantic entries follow the Gravity light palette so the
-/// picker feels native next to the rest of the library.
+/// Preset colors available through [`ColorPicker::swatches`].
 pub const DEFAULT_SWATCHES: [&str; 18] = [
-    "#000000", "#262626", "#595959", "#8c8c8c", "#bfbfbf", "#ffffff", //
-    "#ffbe5c", "#ff8c42", "#e5533d", "#c4294d", "#a64d79", "#7a4fd1", //
-    "#3f7ae0", "#2f9ed8", "#2fb5a8", "#36a852", "#9fae2f", "#c9a227",
+    "#000000", "#262626", "#595959", "#8c8c8c", "#bfbfbf", "#ffffff", "#ffbe5c", "#ff8c42",
+    "#e5533d", "#c4294d", "#a64d79", "#7a4fd1", "#3f7ae0", "#2f9ed8", "#2fb5a8", "#36a852",
+    "#9fae2f", "#c9a227",
 ];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SwatchPress {
+    #[default]
+    Idle,
+    Pointer,
+    Keyboard,
+}
+
+impl SwatchPress {
+    fn set(state: &Entity<Self>, press: Self, cx: &mut App) {
+        if *state.read(cx) != press {
+            state.update(cx, |state, cx| {
+                *state = press;
+                cx.notify();
+            });
+        }
+    }
+
+    fn release(state: &Entity<Self>, press: Self, cx: &mut App) -> bool {
+        if *state.read(cx) == press {
+            Self::set(state, Self::Idle, cx);
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// The size of a color picker (Gravity `size` prop, `s`…`xl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -106,14 +115,9 @@ impl ColorPickerSize {
         }
     }
 
-    /// The corner radius of the swatch (`--g-border-radius-*` per size).
+    /// The corner radius of the swatch (`--g-border-radius-s`).
     pub fn swatch_radius(self, theme: &Theme) -> Pixels {
-        match self {
-            Self::S => theme.radius.s,
-            Self::M => theme.radius.m,
-            Self::L => theme.radius.l,
-            Self::Xl => theme.radius.xl,
-        }
+        theme.radius.s
     }
 
     /// The corner radius of the trigger control.
@@ -127,140 +131,309 @@ impl ColorPickerSize {
     }
 }
 
-/// Parses `#rgb` / `#rrggbb` (case-insensitive, `#` optional) into an opaque [`Hsla`].
+/// Parses `#rgb` or `#rrggbb` into an opaque color. The leading hash is optional.
 pub fn parse_hex_color(value: &str) -> Option<Hsla> {
-    let value = value.trim();
-    let hex = value.strip_prefix('#').unwrap_or(value);
-    let (r, g, b) = match hex.len() {
-        3 => {
-            let mut chars = hex.chars();
-            let r = chars.next()?.to_digit(16)?;
-            let g = chars.next()?.to_digit(16)?;
-            let b = chars.next()?.to_digit(16)?;
-            ((r * 17) as u32, (g * 17) as u32, (b * 17) as u32)
-        }
-        6 => {
-            let r = u32::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u32::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u32::from_str_radix(&hex[4..6], 16).ok()?;
-            (r, g, b)
-        }
-        _ => return None,
-    };
-    Some(rgb((r << 16) | (g << 8) | b).into())
+    parse_hex(value, false).map(Into::into)
 }
 
-/// Formats an [`Hsla`] as a Gravity-style lowercase `#rrggbb` string.
+/// Formats an opaque HEX string as lowercase `#rrggbb`.
 pub fn color_to_hex(color: Hsla) -> String {
-    let rgba: gpui::Rgba = color.into();
-    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        channel(rgba.r),
-        channel(rgba.g),
-        channel(rgba.b)
-    )
+    format_hex(color.into())
 }
 
-/// The controlled/owned state of the popup panel, stored in window-keyed state.
-#[derive(Debug)]
-struct PanelState {
+type ColorUpdateHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+type OpenChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Hex,
+    Rgb,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Hex => "HEX",
+            Self::Rgb => "RGB",
+        }
+    }
+}
+
+struct PickerState {
+    color: Hsva,
+    external: Option<SharedString>,
+    last_published: String,
+    with_alpha: bool,
     open: bool,
-    editing: bool,
-    buffer: String,
+    mode: Mode,
+    drag: Rc<Cell<Option<Surface>>>,
+    on_update: Option<ColorUpdateHandler>,
+    pending: Option<Task<()>>,
 }
 
-type ColorUpdateHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
-type OpenChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+impl PickerState {
+    fn new(picker: &ColorPicker) -> Self {
+        let initial = picker.value.as_ref().unwrap_or(&picker.default_value);
+        let color = Hsva::parse(initial, picker.with_alpha).unwrap_or(Hsva::BLACK);
+        Self {
+            color,
+            external: picker.value.clone(),
+            last_published: color.hex(picker.with_alpha),
+            with_alpha: picker.with_alpha,
+            open: picker.default_open,
+            mode: Mode::Hex,
+            drag: Rc::default(),
+            on_update: picker.on_update.clone(),
+            pending: None,
+        }
+    }
 
-/// A colour picker: swatch trigger + inline palette + HEX input.
+    fn sync(&mut self, picker: &ColorPicker) {
+        if self.external != picker.value || self.with_alpha != picker.with_alpha {
+            self.pending.take();
+            self.external = picker.value.clone();
+            self.with_alpha = picker.with_alpha;
+            if let Some(value) = &self.external {
+                if value.trim().is_empty() {
+                    self.color = Hsva::BLACK;
+                } else if value.as_ref() != self.color.hex(self.with_alpha)
+                    && let Some(color) = Hsva::parse(value, self.with_alpha)
+                {
+                    self.color = color;
+                }
+            }
+            if !self.with_alpha {
+                self.color.a = 1.0;
+            }
+            self.last_published = self.color.hex(self.with_alpha);
+        }
+        self.on_update = picker.on_update.clone();
+        if !picker.open.unwrap_or(self.open) {
+            self.drag.set(None);
+        }
+    }
+
+    fn change(
+        state: &Entity<Self>,
+        color: Hsva,
+        debounce: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let next = state.update(cx, |this, cx| {
+            if this.color == color {
+                return None;
+            }
+            this.pending.take();
+            this.color = color;
+            cx.notify();
+            Some(this.color.hex(this.with_alpha))
+        });
+        let Some(next) = next else { return };
+        if debounce {
+            let weak = state.downgrade();
+            let task = window.spawn(cx, async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let _ = cx.update(|window, cx| {
+                    if let Some(state) = weak.upgrade() {
+                        Self::publish(&state, next, window, cx);
+                    }
+                });
+            });
+            state.update(cx, |this, _| this.pending = Some(task));
+        } else {
+            Self::publish(state, next, window, cx);
+        }
+    }
+
+    fn publish(state: &Entity<Self>, next: String, window: &mut Window, cx: &mut App) {
+        let handler = state.update(cx, |this, _| {
+            if this.last_published == next {
+                return None;
+            }
+            this.last_published.clone_from(&next);
+            this.on_update.clone()
+        });
+        if let Some(handler) = handler {
+            handler(next.into(), window, cx);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Trigger,
+    Hex,
+    Channel(usize),
+}
+
+impl Field {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Trigger => "value",
+            Self::Hex => "hex",
+            Self::Channel(index) => ["R", "G", "B", "A"][index],
+        }
+    }
+
+    fn format(self, color: Hsva, with_alpha: bool) -> String {
+        let rgba = color.rgba();
+        match self {
+            Self::Trigger | Self::Hex => color.hex(with_alpha),
+            Self::Channel(index) => [
+                byte(rgba.r),
+                byte(rgba.g),
+                byte(rgba.b),
+                (rgba.a * 100.0).round() as u8,
+            ][index]
+                .to_string(),
+        }
+    }
+
+    fn parse(self, value: &str, color: Hsva, with_alpha: bool) -> Option<Hsva> {
+        match self {
+            Self::Trigger | Self::Hex => Hsva::parse(value, with_alpha),
+            Self::Channel(index) => {
+                let value: f32 = value.trim().parse().ok()?;
+                if !value.is_finite() {
+                    return None;
+                }
+                if index == 3 {
+                    return Some(Hsva {
+                        a: value.clamp(0.0, 100.0).round() / 100.0,
+                        ..color
+                    });
+                }
+                let mut rgba = color.rgba();
+                *[&mut rgba.r, &mut rgba.g, &mut rgba.b][index] =
+                    value.clamp(0.0, 255.0).round() / 255.0;
+                let mut next = Hsva::from_rgba(rgba);
+                if next.s == 0.0 {
+                    next.h = color.h;
+                }
+                Some(next)
+            }
+        }
+    }
+}
+
+struct PickerInput {
+    editor: Entity<TextInputState>,
+    rendered: String,
+    edited: Rc<Cell<bool>>,
+    _blur: Subscription,
+}
+
+/// A color picker with controlled or owned color and popup state.
 ///
 /// ```no_run
-/// # use gpui::prelude::*;
 /// # use gravity_uikit::ColorPicker;
-/// # fn build() -> impl gpui::IntoElement {
-/// ColorPicker::new("brand-color")
-///     .value("#ffbe5c")
-///     .on_update(|_hex, _window, _cx| {})
-/// # }
+/// let picker = ColorPicker::new("brand-color")
+///     .default_value("#ffbe5c")
+///     .with_alpha(true)
+///     .on_update(|_hex, _window, _cx| {});
 /// ```
 #[derive(IntoElement)]
 pub struct ColorPicker {
     id: SharedString,
-    value: SharedString,
+    value: Option<SharedString>,
+    default_value: SharedString,
     size: ColorPickerSize,
     compact: bool,
     disabled: bool,
+    with_alpha: bool,
     open: Option<bool>,
     default_open: bool,
+    placement: Option<PopupPlacement>,
     swatches: Vec<SharedString>,
     on_update: Option<ColorUpdateHandler>,
     on_open_change: Option<OpenChangeHandler>,
 }
 
 impl ColorPicker {
-    /// A picker with `id`, initially showing [`DEFAULT_COLOR`].
+    /// Creates a picker with an owned color initially set to [`DEFAULT_COLOR`].
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            value: DEFAULT_COLOR.into(),
+            value: None,
+            default_value: DEFAULT_COLOR.into(),
             size: ColorPickerSize::M,
             compact: false,
             disabled: false,
+            with_alpha: false,
             open: None,
             default_open: false,
-            swatches: DEFAULT_SWATCHES
-                .iter()
-                .map(|value| SharedString::from(*value))
-                .collect(),
+            placement: None,
+            swatches: Vec::new(),
             on_update: None,
             on_open_change: None,
         }
     }
 
-    /// The current HEX value (Gravity `value`). Invalid values render a neutral black swatch.
+    /// Supplies a controlled color as HEX(A), RGB(A), HSL(A), or HSV(A).
     pub fn value(mut self, value: impl Into<SharedString>) -> Self {
-        self.value = value.into();
+        self.value = Some(value.into());
         self
     }
 
-    /// The picker size (Gravity `size`, default `m`).
+    /// Sets the initial color when the value is owned by the picker.
+    pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
+        self.default_value = value.into();
+        self
+    }
+
+    /// Sets the swatch and field size.
     pub fn size(mut self, size: ColorPickerSize) -> Self {
         self.size = size;
         self
     }
 
-    /// Show only the swatch, without the HEX field (Gravity `compact`).
+    /// Shows only the swatch trigger.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
     }
 
-    /// Disabled state.
+    /// Disables the swatch trigger and its value field.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// Controls the panel (Gravity `open`); without it the picker keeps its own open state.
+    /// Enables the alpha slider, eight-digit HEX values, and the RGB opacity field.
+    pub fn with_alpha(mut self, with_alpha: bool) -> Self {
+        self.with_alpha = with_alpha;
+        self
+    }
+
+    /// Controls whether the popup is open.
     pub fn open(mut self, open: bool) -> Self {
         self.open = Some(open);
         self
     }
 
-    /// The initial panel state when `open` is not controlled (Gravity `defaultOpen`).
+    /// Sets the initial state of the uncontrolled popup.
     pub fn default_open(mut self, default_open: bool) -> Self {
         self.default_open = default_open;
         self
     }
 
-    /// Replaces the swatch grid of the panel.
+    /// Sets the preferred popup placement. The default is bottom-start.
+    pub fn popup_placement(mut self, placement: PopupPlacement) -> Self {
+        self.placement = Some(placement);
+        self
+    }
+
+    /// Adds optional preset swatches below the color fields.
     pub fn swatches(mut self, swatches: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.swatches = swatches.into_iter().map(Into::into).collect();
         self
     }
 
-    /// Called with the new HEX value when the user picks a colour or commits the HEX input.
+    /// Receives normalized HEX(A) on commit or after 200 ms of inactivity while adjusting a color.
     pub fn on_update(
         mut self,
         handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
@@ -269,7 +442,7 @@ impl ColorPicker {
         self
     }
 
-    /// Called when the panel should open/close (Gravity `onOpenChange`).
+    /// Receives requests to open or close the popup.
     pub fn on_open_change(
         mut self,
         handler: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -278,236 +451,426 @@ impl ColorPicker {
         self
     }
 
-    /// The swatch element shared by the trigger and the compact variant.
-    fn render_swatch(theme: &Theme, size: ColorPickerSize, color: Hsla) -> impl IntoElement {
-        div()
-            .flex_shrink_0()
-            .w(size.swatch_height())
-            .h(size.swatch_height())
-            .rounded(size.swatch_radius(theme))
-            .bg(color)
-            // The web swatch paints a checkerboard behind the colour; an opaque colour covers it.
-            // A hairline border keeps white/very light swatches visible on both themes.
-            .border_1()
-            .border_color(theme.color.line_generic)
+    fn field(
+        &self,
+        field: Field,
+        state: &Entity<PickerState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> TextInput {
+        let picker = state.read(cx);
+        let formatted = field.format(picker.color, picker.with_alpha);
+        let id = SharedString::from(format!("{}-{}", self.id, field.name()));
+        let weak = state.downgrade();
+        let input = window.use_keyed_state(
+            ElementId::Name(format!("{id}-editor").into()),
+            cx,
+            |window, cx| {
+                let editor = cx.new(|cx| TextInputState::new(cx, formatted.clone()));
+                let edited = Rc::new(Cell::new(false));
+                let edit_on_blur = edited.clone();
+                let blur_editor = editor.downgrade();
+                let handle = editor.read(cx).focus_handle(cx);
+                let blur = window.on_focus_out(&handle, cx, move |_, window, cx| {
+                    if !edit_on_blur.replace(false) {
+                        return;
+                    }
+                    let (Some(state), Some(editor)) = (weak.upgrade(), blur_editor.upgrade())
+                    else {
+                        return;
+                    };
+                    let value = editor.read(cx).value().to_owned();
+                    window.defer(cx, move |window, cx| {
+                        let picker = state.read(cx);
+                        let next = field.parse(&value, picker.color, picker.with_alpha);
+                        if let Some(next) =
+                            next.or_else(|| (field == Field::Trigger).then_some(Hsva::BLACK))
+                        {
+                            PickerState::change(&state, next, field == Field::Trigger, window, cx);
+                        }
+                        let picker = state.read(cx);
+                        let normalized = field.format(picker.color, picker.with_alpha);
+                        editor.update(cx, |editor, cx| {
+                            if editor.value() != normalized {
+                                editor.set_value(normalized, cx);
+                            }
+                        });
+                    });
+                });
+                PickerInput {
+                    editor,
+                    rendered: formatted.clone(),
+                    edited,
+                    _blur: blur,
+                }
+            },
+        );
+        let editor = input.read(cx).editor.clone();
+        let edited = input.read(cx).edited.clone();
+        if input.read(cx).rendered != formatted {
+            input.update(cx, |this, _| this.rendered.clone_from(&formatted));
+            editor.update(cx, |editor, cx| {
+                if editor.value() != formatted {
+                    edited.set(false);
+                    editor.set_value(formatted, cx);
+                }
+            });
+        }
+        let weak = state.downgrade();
+        let focus = editor.read(cx).focus_handle(cx);
+        let mut input = TextInput::new(id.clone(), editor).on_change(move |value, window, cx| {
+            edited.set(true);
+            if matches!(field, Field::Channel(_))
+                && let Some(state) = weak.upgrade()
+            {
+                let picker = state.read(cx);
+                if let Some(next) = field.parse(value, picker.color, picker.with_alpha) {
+                    PickerState::change(&state, next, true, window, cx);
+                }
+            }
+        });
+        if matches!(field, Field::Channel(_)) {
+            let theme = cx.theme();
+            input = input.start_content(
+                div()
+                    .id(ElementId::Name(format!("{id}-label").into()))
+                    .px(spacing::X1)
+                    .text_size(theme.typography.caption_1.font_size)
+                    .text_color(theme.color.text_secondary)
+                    .on_click(move |_, window, _| focus.focus(window))
+                    .child(field.name()),
+            );
+        }
+        input
     }
 
-    /// The dropdown panel content: swatch grid + HEX input.
-    ///
-    /// Kept separate from `render` on purpose: this is the element that would be handed to a
-    /// `Popup` once the overlay primitive lands (see the module docs).
-    fn render_panel(
+    fn set_open(
         &self,
+        state: &Entity<PickerState>,
+    ) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+        let controlled = self.open.is_some();
+        let callback = self.on_open_change.clone();
+        let weak = state.downgrade();
+        move |open, window, cx| {
+            if !controlled && let Some(state) = weak.upgrade() {
+                state.update(cx, |this, cx| {
+                    this.open = open;
+                    cx.notify();
+                });
+            }
+            if let Some(callback) = &callback {
+                callback(open, window, cx);
+            }
+        }
+    }
+
+    fn trigger(
+        &self,
+        state: &Entity<PickerState>,
+        open: bool,
         theme: &Theme,
         window: &mut Window,
         cx: &mut App,
-        state: &gpui::Entity<PanelState>,
-        current: Hsla,
     ) -> Div {
-        let editing = state.read(cx).editing;
-        let buffer = state.read(cx).buffer.clone();
-        let on_update = self.on_update.clone();
-        let current_hex = color_to_hex(current);
+        let id = ElementId::Name(format!("{}-swatch", self.id).into());
+        let focus = keyed_focus_handle(id.clone(), window, cx)
+            .0
+            .tab_stop(!self.disabled);
+        let press = window.use_keyed_state(
+            ElementId::Name(format!("{}-swatch-press", self.id).into()),
+            cx,
+            |_, _| SwatchPress::Idle,
+        );
+        if self.disabled || !window.is_window_active() {
+            SwatchPress::set(&press, SwatchPress::Idle, cx);
+        } else if !focus.is_focused(window) {
+            SwatchPress::release(&press, SwatchPress::Keyboard, cx);
+        }
+        let scale = if *press.read(cx) != SwatchPress::Idle {
+            0.95
+        } else {
+            1.0
+        };
+        let color = state.read(cx).color.hsla();
+        let side = self.size.swatch_height();
+        let radius = self.size.swatch_radius(theme);
+        let inset = side * ((1.0 - scale) / 2.0);
+        let mut swatch = div()
+            .id(id)
+            .relative()
+            .size(side)
+            .flex_shrink_0()
+            .rounded(radius)
+            .child(scaled_swatch_fill(color, radius, inset, scale));
 
-        let mut grid = v_flex().gap(spacing::X2);
-        let mut row = h_flex().gap(spacing::X2);
-        let mut cell_count = 0usize;
-        let cells_per_row = 6usize;
-        for (index, swatch) in self.swatches.iter().enumerate() {
-            let Some(swatch_color) = parse_hex_color(swatch) else {
-                continue;
-            };
-            let selected = color_to_hex(swatch_color).eq_ignore_ascii_case(&current_hex);
-            let element_id = ElementId::Name(format!("{}-swatch-{index}", self.id).into());
-            let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
-            let focus_ring = theme.shadows.focus_ring.clone();
-            let border_color = if selected {
-                theme.color.base_brand
-            } else {
-                theme.color.line_generic
-            };
-            let hover_border = theme.color.line_generic_hover;
-            let handler = on_update.clone();
-            let swatch_value = swatch.clone();
-            let state_click = state.clone();
-
-            let mut cell = div()
-                .id(element_id)
-                .flex_shrink_0()
-                .w(px(24.0))
-                .h(px(24.0))
-                .rounded(theme.radius.s)
-                .bg(swatch_color)
-                .border_1()
-                .border_color(border_color)
+        if !self.disabled {
+            let toggle = Rc::new(self.set_open(state));
+            let enter_toggle = toggle.clone();
+            let space_toggle = toggle.clone();
+            let pointer_press = press.clone();
+            let space_press = press.clone();
+            let space_release = press.clone();
+            let key_focus = focus.clone();
+            swatch = swatch
                 .cursor_pointer()
-                .track_focus(&focus_handle)
-                .hover(move |cell| cell.border_color(hover_border))
-                .focus(move |cell| cell.shadow(focus_ring.clone()))
-                .on_click(move |_event: &ClickEvent, window, cx| {
-                    if let Some(handler) = &handler {
-                        handler(swatch_value.clone(), window, cx);
+                .track_focus(&focus)
+                .capture_any_mouse_down(move |event, _, cx| {
+                    if event.button == MouseButton::Left {
+                        SwatchPress::set(&pointer_press, SwatchPress::Pointer, cx);
                     }
-                    state_click.update(cx, |state, cx| {
-                        state.editing = false;
-                        state.open = false;
+                })
+                .on_key_down(move |event, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if !matches!(key, "enter" | "space") {
+                        return;
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if event.is_held {
+                        return;
+                    }
+                    if key == "space" {
+                        SwatchPress::set(&space_press, SwatchPress::Keyboard, cx);
+                    } else {
+                        enter_toggle(!open, window, cx);
+                    }
+                })
+                .on_key_up(move |event, window, cx| {
+                    if event.keystroke.key == "space"
+                        && SwatchPress::release(&space_release, SwatchPress::Keyboard, cx)
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if key_focus.is_focused(window) {
+                            space_toggle(!open, window, cx);
+                        }
+                    }
+                })
+                .on_click(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Mouse(_)) {
+                        toggle(!open, window, cx);
+                    }
+                })
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| {
+                            let mouse_up = press.clone();
+                            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture
+                                    && event.button == MouseButton::Left
+                                {
+                                    SwatchPress::release(&mouse_up, SwatchPress::Pointer, cx);
+                                }
+                            });
+                            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    SwatchPress::release(&press, SwatchPress::Pointer, cx);
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                );
+            swatch = keyboard_focus_ring_scaled(
+                swatch,
+                &focus,
+                theme.color.line_focus,
+                px(1.0),
+                scale,
+                window,
+                cx,
+            );
+        }
+
+        if self.compact {
+            return div().child(swatch);
+        }
+        let swatch = swatch.when_else(
+            direction(cx).is_rtl(),
+            |swatch| swatch.ml(spacing::X1),
+            |swatch| swatch.mr(spacing::X1),
+        );
+        let (width, size) = match self.size {
+            ColorPickerSize::S => (94.0, TextInputSize::S),
+            ColorPickerSize::M => (100.0, TextInputSize::M),
+            ColorPickerSize::L => (110.0, TextInputSize::L),
+            ColorPickerSize::Xl => (126.0, TextInputSize::Xl),
+        };
+        div()
+            .w(px(width + if self.with_alpha { 14.0 } else { 0.0 }))
+            .child(
+                self.field(Field::Trigger, state, window, cx)
+                    .size(size)
+                    .disabled(self.disabled)
+                    .start_content(swatch),
+            )
+    }
+
+    fn panel(
+        &self,
+        state: &Entity<PickerState>,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let rtl = direction(cx).is_rtl();
+        let picker = state.read(cx);
+        let (color, mode, drag) = (picker.color, picker.mode, picker.drag.clone());
+        let weak = state.downgrade();
+        let on_color = Rc::new(move |next, window: &mut Window, cx: &mut App| {
+            if let Some(state) = weak.upgrade() {
+                PickerState::change(&state, next, true, window, cx);
+            }
+        });
+        let rgb = mode == Mode::Rgb;
+        let channels = if self.with_alpha { 4 } else { 3 };
+        // UIKit's margin-inline-start override only cancels EditableInputRGBA's left margin in LTR.
+        let channel_margin = if rtl { 5.0 } else { 0.0 };
+        let input_width = if rgb {
+            50.0 * channels as f32 + channel_margin * (channels - 1) as f32
+        } else {
+            150.0
+        };
+        let mut panel = v_flex()
+            .w(px(84.0 + input_width))
+            .p(spacing::X1)
+            .gap(spacing::X2);
+        for surface in [Surface::Saturation, Surface::Hue, Surface::Alpha] {
+            if surface != Surface::Alpha || self.with_alpha {
+                panel = panel.child(surface.render(
+                    &self.id,
+                    color,
+                    drag.clone(),
+                    on_color.clone(),
+                    theme,
+                    window,
+                    cx,
+                ));
+            }
+        }
+
+        let weak = state.downgrade();
+        let select = Select::new(format!("{}-mode", self.id))
+            .width(SelectWidth::Fixed(px(68.0)))
+            .options([Mode::Hex, Mode::Rgb].map(|mode| SelectOption::new(mode.name(), mode.name())))
+            .value([mode.name()])
+            .on_change(move |values, _, cx| {
+                if let Some(state) = weak.upgrade() {
+                    state.update(cx, |picker, cx| {
+                        picker.mode = if values.first().is_some_and(|value| value.as_ref() == "RGB")
+                        {
+                            Mode::Rgb
+                        } else {
+                            Mode::Hex
+                        };
                         cx.notify();
                     });
-                });
-            if selected {
-                // 2px brand ring on the selected swatch (GPUI has no `outline`).
-                cell = cell.border_2().border_color(theme.color.base_brand);
-            }
-            row = row.child(cell);
-            cell_count += 1;
-            if cell_count % cells_per_row == 0 {
-                grid = grid.child(std::mem::replace(&mut row, h_flex().gap(spacing::X2)));
-            }
-        }
-        if cell_count % cells_per_row != 0 {
-            grid = grid.child(row);
-        }
-
-        // HEX input row (minimal editor, see the module docs).
-        let input_element_id = ElementId::Name(format!("{}-hex-input", self.id).into());
-        let (input_focus_handle, _) = keyed_focus_handle(input_element_id.clone(), window, cx);
-        let input_focus_ring = theme.shadows.focus_ring.clone();
-        let input_border = if editing {
-            theme.color.line_focus
-        } else {
-            theme.color.line_generic
-        };
-        let text_color = theme.color.text_primary;
-        let placeholder_color = theme.color.text_hint;
-        let display: String = if editing {
-            buffer.clone()
-        } else {
-            self.value.to_string()
-        };
-        let has_text = !display.trim().is_empty();
-        let state_click = state.clone();
-        let state_keys = state.clone();
-        let value = self.value.clone();
-        let handler_for_enter = on_update.clone();
-
-        let input = div()
-            .id(input_element_id)
-            .flex()
-            .items_center()
-            .gap(px(1.0))
-            .h(control_heights::M - px(2.0))
-            .px(spacing::X1)
-            .rounded(theme.radius.s)
-            .border_1()
-            .border_color(input_border)
-            .text_color(if has_text {
-                text_color
-            } else {
-                placeholder_color
-            })
-            .font_family(theme.font_sans)
-            .text_size(theme.typography.body_1.font_size)
-            .line_height(theme.typography.body_1.line_height)
-            .cursor_text()
-            .track_focus(&input_focus_handle)
-            .focus(move |input| input.shadow(input_focus_ring.clone()))
-            .on_click(move |_event: &ClickEvent, window, cx| {
-                state_click.update(cx, |state, cx| {
-                    if !state.editing {
-                        state.editing = true;
-                        state.buffer = value.to_string();
-                    }
-                    cx.notify();
-                });
-                window.focus(&input_focus_handle);
-            })
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                match key {
-                    "escape" => {
-                        state_keys.update(cx, |state, cx| {
-                            state.editing = false;
-                            state.open = false;
-                            state.buffer.clear();
-                            cx.notify();
-                        });
-                    }
-                    "enter" => {
-                        let committed = state_keys.read(cx).buffer.clone();
-                        if let Some(handler) = &handler_for_enter {
-                            if let Some(color) = parse_hex_color(&committed) {
-                                handler(color_to_hex(color).into(), window, cx);
-                            }
-                        }
-                        state_keys.update(cx, |state, cx| {
-                            state.editing = false;
-                            cx.notify();
-                        });
-                    }
-                    "backspace" | "delete" => {
-                        state_keys.update(cx, |state, cx| {
-                            if state.editing {
-                                state.buffer.pop();
-                                cx.notify();
-                            }
-                        });
-                    }
-                    _ => {
-                        if let Some(typed) = event.keystroke.key_char.as_deref() {
-                            if let Some(ch) = typed.chars().next() {
-                                if ch.is_ascii_hexdigit() {
-                                    state_keys.update(cx, |state, cx| {
-                                        if state.editing && state.buffer.len() < 7 {
-                                            state.buffer.push(ch);
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                    }
                 }
-            })
-            .child(if has_text {
-                div().child(display)
-            } else {
-                div().child("Type a hex colour")
-            })
-            .when(editing, |input| {
-                input.child(
-                    div()
-                        .w(px(1.0))
-                        .h(theme.typography.body_1.line_height)
-                        .bg(theme.color.text_primary),
-                )
             });
-
-        let label = h_flex()
+        let mut fields = h_flex()
+            .when(rtl, |row| row.flex_row_reverse())
             .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(theme.typography.caption_2.font_size)
-                    .line_height(theme.typography.caption_2.line_height)
-                    .font_weight(theme.typography.caption_2.font_weight)
-                    .text_color(theme.color.text_secondary)
-                    .child("Palette"),
-            )
-            .child(
-                div()
-                    .text_size(theme.typography.caption_2.font_size)
-                    .line_height(theme.typography.caption_2.line_height)
-                    .text_color(theme.color.text_hint)
-                    .child(current_hex),
-            );
-
-        v_flex()
-            .w_full()
             .gap(spacing::X2)
-            .child(label)
-            .child(grid)
-            .child(input)
+            .child(select);
+        if rgb {
+            let pins = [
+                TextInputPin::RoundBrick,
+                TextInputPin::ClearClear,
+                if self.with_alpha {
+                    TextInputPin::BrickBrick
+                } else {
+                    TextInputPin::BrickRound
+                },
+                TextInputPin::ClearRound,
+            ];
+            let mut inputs = h_flex().when(rtl, |row| row.flex_row_reverse());
+            for (index, pin) in pins.into_iter().take(channels).enumerate() {
+                let field = Field::Channel(index);
+                inputs = inputs.child(
+                    div()
+                        .w(px(50.0))
+                        .when(index > 0, |field| field.ml(px(channel_margin)))
+                        .child(self.field(field, state, window, cx).pin(pin)),
+                );
+            }
+            fields = fields.child(inputs);
+        } else {
+            fields = fields.child(div().w(px(150.0)).child(self.field(
+                Field::Hex,
+                state,
+                window,
+                cx,
+            )));
+        }
+        panel = panel.child(fields);
+
+        if !self.swatches.is_empty() {
+            let mut swatches = h_flex()
+                .when(rtl, |row| row.flex_row_reverse())
+                .flex_wrap()
+                .gap(spacing::X1);
+            for (index, value) in self.swatches.iter().enumerate() {
+                if let Some(next) = Hsva::parse(value, self.with_alpha) {
+                    let weak = state.downgrade();
+                    let id = ElementId::Name(format!("{}-preset-{index}", self.id).into());
+                    let focus = keyed_focus_handle(id.clone(), window, cx).0.tab_stop(true);
+                    let swatch = div()
+                        .id(id)
+                        .track_focus(&focus)
+                        .relative()
+                        .size(px(20.0))
+                        .cursor_pointer()
+                        .rounded(px(3.0))
+                        .child(swatch_fill(next.hsla(), px(3.0)))
+                        .on_click(move |_, window, cx| {
+                            if let Some(state) = weak.upgrade() {
+                                PickerState::change(&state, next, false, window, cx);
+                            }
+                        });
+                    swatches = swatches.child(keyboard_focus_ring(
+                        swatch,
+                        &focus,
+                        theme.color.line_focus,
+                        px(1.0),
+                        window,
+                        cx,
+                    ));
+                }
+            }
+            panel = panel.child(swatches);
+        }
+        panel
     }
+}
+
+fn swatch_fill(color: Hsla, radius: Pixels) -> impl IntoElement {
+    scaled_swatch_fill(color, radius, px(0.0), 1.0)
+}
+
+fn scaled_swatch_fill(color: Hsla, radius: Pixels, inset: Pixels, scale: f32) -> impl IntoElement {
+    let radius = radius * scale;
+    let cell = px(4.0) * scale;
+    let mut fill = div().absolute().inset(inset).rounded(radius);
+    if color.a < 1.0 {
+        fill = fill.child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| {
+                    checkerboard(
+                        bounds,
+                        radius,
+                        size(cell, cell),
+                        rgb(0xcccccc).into(),
+                        window,
+                    )
+                },
+            )
+            .size_full(),
+        );
+    }
+    fill.child(div().absolute().inset_0().rounded(radius).bg(color))
 }
 
 impl fmt::Debug for ColorPicker {
@@ -516,8 +879,7 @@ impl fmt::Debug for ColorPicker {
             .field("id", &self.id)
             .field("value", &self.value)
             .field("size", &self.size)
-            .field("compact", &self.compact)
-            .field("disabled", &self.disabled)
+            .field("with_alpha", &self.with_alpha)
             .field("open", &self.open)
             .finish_non_exhaustive()
     }
@@ -525,145 +887,40 @@ impl fmt::Debug for ColorPicker {
 
 impl RenderOnce for ColorPicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        super::text_input::init(cx);
+        let state = window.use_keyed_state(
+            ElementId::Name(format!("{}-picker", self.id).into()),
+            cx,
+            |_, _| PickerState::new(&self),
+        );
+        state.update(cx, |picker, _| picker.sync(&self));
+
+        let open = self.open.unwrap_or(state.read(cx).open);
         let theme = cx.theme().clone();
-        let state_id = ElementId::Name(format!("{}-panel-state", self.id).into());
-        let state = window.use_keyed_state(state_id, cx, |_, _| PanelState {
-            open: self.default_open,
-            editing: false,
-            buffer: String::new(),
-        });
-        let panel_open = if self.disabled {
-            false
+        let trigger = self.trigger(&state, open, &theme, window, cx);
+        let dismiss = self.set_open(&state);
+        let mut popup = Popup::new(self.id.to_string())
+            .trigger(trigger)
+            .open(open)
+            .dismiss_on_focus_out(true)
+            .disable_transition(true)
+            .on_dismiss(move |window, cx| dismiss(false, window, cx));
+        popup = if let Some(placement) = self.placement {
+            popup.placement(placement)
         } else {
-            match self.open {
-                Some(open) => open,
-                None => state.read(cx).open,
-            }
+            popup.placements([
+                PopupPlacement::BottomStart,
+                PopupPlacement::BottomEnd,
+                PopupPlacement::LeftStart,
+                PopupPlacement::LeftEnd,
+                PopupPlacement::TopStart,
+                PopupPlacement::TopEnd,
+            ])
         };
-
-        let current = parse_hex_color(&self.value).unwrap_or_else(|| hsla(0.0, 0.0, 0.0, 1.0));
-        let control_height = self.size.control_height();
-        let control_radius = self.size.control_radius(&theme);
-        let trigger_element_id = ElementId::Name(format!("{}-trigger", self.id).into());
-        let (trigger_focus_handle, _) = keyed_focus_handle(trigger_element_id.clone(), window, cx);
-        let trigger_focus_ring = theme.shadows.focus_ring.clone();
-
-        // One click handler shared by both trigger shapes: toggle the panel (controlled or owned)
-        // and notify the app.
-        let next_open = !panel_open;
-        let uncontrolled = self.open.is_none();
-        let state_toggle = state.clone();
-        let open_change = self.on_open_change.clone();
-        let on_toggle = move |window: &mut Window, cx: &mut App| {
-            if !uncontrolled {
-                state_toggle.update(cx, |state, cx| {
-                    state.editing = false;
-                    cx.notify();
-                });
-            } else {
-                state_toggle.update(cx, |state, cx| {
-                    state.open = next_open;
-                    state.editing = false;
-                    cx.notify();
-                });
-            }
-            if let Some(handler) = &open_change {
-                handler(next_open, window, cx);
-            }
-        };
-
-        let hover_border = theme.color.line_generic_hover;
-        let trigger = if self.compact {
-            let mut swatch = div()
-                .id(trigger_element_id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .w(self.size.swatch_height())
-                .h(self.size.swatch_height())
-                .rounded(self.size.swatch_radius(&theme))
-                .track_focus(&trigger_focus_handle)
-                .focus(move |element| element.shadow(trigger_focus_ring.clone()))
-                .child(Self::render_swatch(&theme, self.size, current));
-            if self.disabled {
-                swatch = swatch.cursor_default();
-            } else {
-                swatch = swatch
-                    .cursor_pointer()
-                    .hover(move |element| element.border_color(hover_border))
-                    .on_click(move |_event: &ClickEvent, window, cx| on_toggle(window, cx));
-            }
-            swatch
-        } else {
-            let mut element = h_flex()
-                .id(trigger_element_id)
-                .items_center()
-                .h(control_height)
-                .w(px(100.0))
-                .pl(px(1.0))
-                .pr(spacing::X2)
-                .gap(spacing::X1)
-                .border_1()
-                .border_color(theme.color.line_generic)
-                .rounded(control_radius)
-                .bg(theme.color.base_background)
-                .text_color(if self.disabled {
-                    theme.color.text_hint
-                } else {
-                    theme.color.text_primary
-                })
-                .font_family(theme.font_sans)
-                .text_size(theme.typography.body_1.font_size)
-                .line_height(theme.typography.body_1.line_height)
-                .track_focus(&trigger_focus_handle)
-                .focus(move |element| element.shadow(trigger_focus_ring.clone()))
-                .child(Self::render_swatch(&theme, self.size, current))
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(self.value.clone()),
-                );
-            if self.disabled {
-                element = element.cursor_default();
-            } else {
-                element = element
-                    .cursor_pointer()
-                    .hover(move |element| element.border_color(hover_border))
-                    .on_click(move |_event: &ClickEvent, window, cx| on_toggle(window, cx));
-            }
-            element
-        };
-
-        // ---------------------------------------------------------------
-        // Popup swap point: once `components/popup.rs` is available, replace this absolute
-        // wrapper with `Popup::new(..).content(panel)` anchored to the trigger. The panel content
-        // (`render_panel`) does not change.
-        // ---------------------------------------------------------------
-        let panel = if panel_open {
-            let panel_width = px(200.0);
-            Some(
-                div()
-                    .absolute()
-                    .top(control_height + px(4.0))
-                    .left(px(0.0))
-                    .w(panel_width)
-                    .p(spacing::X2)
-                    .rounded(theme.radius.m)
-                    .border_1()
-                    .border_color(theme.color.line_generic)
-                    .bg(theme.color.base_float)
-                    .shadow(theme.shadows.popup.clone())
-                    .child(self.render_panel(&theme, window, cx, &state, current)),
-            )
-        } else {
-            None
-        };
-
-        div().relative().child(trigger).children(panel)
+        if open {
+            popup = popup.child(self.panel(&state, &theme, window, cx));
+        }
+        popup
     }
 }
 

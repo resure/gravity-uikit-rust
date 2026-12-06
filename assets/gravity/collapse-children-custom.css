@@ -1,0 +1,11 @@
+/* Swatches from UIKit 8.3.0 UseCollapseChildren.stories.scss. */
+.g-root {
+    --g-color-base-misc-light: rgb(221 190 225);
+    --g-color-line-misc: rgb(188 143 143);
+    --g-color-base-danger-light: rgb(236 112 112);
+    --g-color-line-danger: rgb(164 63 63);
+    --g-color-base-positive-light: rgb(112 236 124);
+    --g-color-line-positive: rgb(63 164 74);
+    --g-color-base-info-light: rgb(112 193 236);
+    --g-color-line-info: rgb(63 107 164);
+}

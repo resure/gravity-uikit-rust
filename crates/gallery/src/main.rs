@@ -11,15 +11,52 @@
 //! Storybook) and renders the selected one. `--section` renders a single section, optionally
 //! `--bare` (no headers), which is what `scripts/capture.sh` uses for visual regression shots.
 
+mod component_docs;
+mod imported_theme;
+mod navigation;
+mod rust_example_dialog;
+mod rust_examples;
 mod sections;
+mod theme_control;
+mod viewport;
+mod window_lifecycle;
+
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 use gpui::{
-    App, Application, Bounds, Context, ElementId, MouseButton, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    App, Application, AssetSource, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, Pixels, ScrollHandle, SharedString, Subscription, Window, WindowBounds,
+    prelude::*, px,
 };
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::{Button, ButtonSize, ButtonView, Theme};
+use gravity_uikit::styling::keyboard_focus_ring;
+use gravity_uikit::theme::spacing;
+use gravity_uikit::{
+    Drawer, DrawerPlacement, ScrollContainerState, TextInputState, Tooltip, scroll_panel_on_key,
+};
+
+const GALLERY_LOGO: &str = "gravity-logo.svg";
+const SIDEBAR_WIDTH: f32 = 300.0;
+const TITLEBAR_HEIGHT: f32 = 44.0;
+const COMPACT_TOOLBAR_HEIGHT: f32 = 40.0;
+const FOUNDATIONS: &str = "Foundations";
+
+struct GalleryAssets;
+
+impl AssetSource for GalleryAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == GALLERY_LOGO {
+            return Ok(Some(Cow::Borrowed(include_bytes!("gravity-logo.svg"))));
+        }
+        gravity_uikit::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        gravity_uikit::Assets.list(path)
+    }
+}
 
 /// Whether this launch should stay out of the user's way: windows open without taking focus and
 /// the app never activates itself.
@@ -73,7 +110,11 @@ fn set_activation_policy(_background: bool) {}
 #[derive(Clone, Debug, Default)]
 struct Options {
     section: Option<String>,
+    example: Option<String>,
+    route: Option<component_docs::GalleryRoute>,
     theme: Option<ThemeMode>,
+    direction: Direction,
+    mobile: bool,
     width: f32,
     height: f32,
     title: String,
@@ -88,16 +129,51 @@ impl Options {
             title: "Gravity UI Gallery".to_string(),
             ..Default::default()
         };
+        let mut storybook_path = None;
+        let mut explicit_theme = false;
+        let mut explicit_direction = false;
+        let mut explicit_platform = false;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--section" => options.section = args.next(),
+                "--example" => {
+                    options.example = Some(args.next().unwrap_or_else(|| {
+                        eprintln!("--example requires an example ID");
+                        std::process::exit(2);
+                    }));
+                }
+                "--path" => {
+                    storybook_path = Some(args.next().unwrap_or_else(|| {
+                        eprintln!("--path requires a Storybook path or URL");
+                        std::process::exit(2);
+                    }));
+                }
                 "--theme" => {
-                    options.theme = match args.next().as_deref() {
-                        Some("dark") => Some(ThemeMode::Dark),
-                        Some("light") => Some(ThemeMode::Light),
-                        _ => None,
-                    }
+                    options.theme = args.next().as_deref().and_then(theme_control::preference);
+                    explicit_theme = true;
+                }
+                "--direction" => {
+                    options.direction = args
+                        .next()
+                        .as_deref()
+                        .and_then(theme_control::direction)
+                        .unwrap_or_else(|| {
+                            eprintln!("--direction requires ltr or rtl");
+                            std::process::exit(2);
+                        });
+                    explicit_direction = true;
+                }
+                "--platform" => {
+                    options.mobile = args
+                        .next()
+                        .as_deref()
+                        .and_then(theme_control::platform)
+                        .unwrap_or_else(|| {
+                            eprintln!("--platform requires desktop or mobile");
+                            std::process::exit(2);
+                        });
+                    explicit_platform = true;
                 }
                 "--size" => {
                     if let Some(value) = args.next() {
@@ -130,334 +206,686 @@ impl Options {
                 other => eprintln!("unknown argument: {other}"),
             }
         }
+        if let Some(path) = storybook_path {
+            if options.section.is_some() || options.example.is_some() || options.bare {
+                eprintln!("--path cannot be combined with --section, --example, or --bare");
+                std::process::exit(2);
+            }
+            options.route = Some(component_docs::storybook_path(&path).unwrap_or_else(|| {
+                eprintln!("Unknown Storybook path {path:?}");
+                std::process::exit(2);
+            }));
+            let globals =
+                component_docs::storybook_query_value(&path, "globals").unwrap_or_default();
+            for (key, value) in globals.split(';').filter_map(|entry| entry.split_once(':')) {
+                match key {
+                    "theme" if !explicit_theme => {
+                        options.theme = theme_control::preference(value).or(options.theme);
+                    }
+                    "direction" if !explicit_direction => {
+                        options.direction =
+                            theme_control::direction(value).unwrap_or(options.direction);
+                    }
+                    "platform" if !explicit_platform => {
+                        options.mobile = theme_control::platform(value).unwrap_or(options.mobile);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if options.example.is_some() && options.section.is_none() {
+            eprintln!("--example requires --section");
+            std::process::exit(2);
+        }
         options
     }
 }
 
 struct Gallery {
     options: Options,
-    /// Currently selected section id when browsing (no `--section`).
     selected: &'static str,
+    selected_example: Option<&'static str>,
+    search: Entity<TextInputState>,
+    search_cache: navigation::SearchCache,
+    open_groups: HashSet<&'static str>,
+    open_examples: HashSet<&'static str>,
+    navigation_open: bool,
+    preview_full_screen: bool,
+    preview_full_screen_focus: FocusHandle,
+    story_revision: u64,
+    was_compact: bool,
+    search_cursor: Option<usize>,
+    search_committed: bool,
+    recent_sections: Vec<&'static str>,
+    search_scroll: ScrollHandle,
+    search_scrollbar: ScrollContainerState,
+    reveal_selection: bool,
+    sidebar_scroll: ScrollHandle,
+    sidebar_scrollbar: ScrollContainerState,
+    sidebar_size: viewport::SidebarSize,
+    sidebar_focus: FocusHandle,
+    show_sidebar_focus: FocusHandle,
+    focused_row: Option<navigation::TreeRow>,
+    content_scroll: ScrollHandle,
+    content_focus: FocusHandle,
+    docs_anchor: Option<String>,
+    reveal_docs_anchor: bool,
+    content_scrollbar: ScrollContainerState,
+    theme_editor: imported_theme::ThemeEditor,
+    rust_example_dialog: Option<rust_example_dialog::RustExampleDialog>,
+    appearance: Option<Subscription>,
+    _keyboard: Subscription,
+    saved_window_bounds: Option<WindowBounds>,
 }
 
 impl Gallery {
-    fn new(options: Options) -> Self {
-        Self {
+    fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let appearance = theme_control::apply(options.theme, window, cx);
+        let search = cx.new(|cx| TextInputState::new(cx, ""));
+        let keyboard = Self::bind_window(window, cx);
+        let mut gallery = Self {
             selected: "overview",
+            selected_example: None,
+            search,
+            search_cache: navigation::SearchCache::default(),
+            open_groups: HashSet::from([FOUNDATIONS]),
+            open_examples: HashSet::new(),
+            navigation_open: false,
+            preview_full_screen: false,
+            preview_full_screen_focus: cx.focus_handle(),
+            story_revision: 0,
+            was_compact: false,
+            search_cursor: None,
+            search_committed: false,
+            recent_sections: vec!["overview"],
+            search_scroll: ScrollHandle::new(),
+            search_scrollbar: ScrollContainerState::default(),
+            reveal_selection: false,
+            sidebar_scroll: ScrollHandle::new(),
+            sidebar_scrollbar: ScrollContainerState::default(),
+            sidebar_size: viewport::SidebarSize::default(),
+            sidebar_focus: cx.focus_handle(),
+            show_sidebar_focus: cx.focus_handle(),
+            focused_row: None,
+            content_scroll: ScrollHandle::new(),
+            content_focus: cx.focus_handle(),
+            docs_anchor: None,
+            reveal_docs_anchor: false,
+            content_scrollbar: ScrollContainerState::default(),
+            theme_editor: imported_theme::ThemeEditor::new(options.bare, cx),
+            rust_example_dialog: None,
+            appearance,
+            _keyboard: keyboard,
+            saved_window_bounds: None,
             options,
+        };
+        if let Some(route) = gallery.options.route.take() {
+            route.open(&mut gallery, window, cx);
         }
+        gallery
     }
 
-    /// A custom-drawn titlebar (the native one is transparent): draggable, themed, with the
-    /// window title on the left after the traffic lights and the theme switch on the right.
-    fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let mode = theme.mode;
-        h_flex()
-            .id("gallery-titlebar")
-            .h(px(44.0))
-            .w_full()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .pl(px(84.0))
-            .pr(px(16.0))
-            .bg(theme.color.base_background)
-            .on_mouse_down(MouseButton::Left, |event, window, _cx| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .child(
-                Text::new("Gravity UI for GPUI")
-                    .variant(TextVariant::Body1)
-                    .color(TextColor::Secondary),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("theme-light-top")
-                            .label("Light")
-                            .size(ButtonSize::S)
-                            .view(ButtonView::Flat)
-                            .selected(mode.is_light())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.options.theme = Some(ThemeMode::Light);
-                                Theme::init(cx, ThemeMode::Light);
-                                window
-                                    .set_background_appearance(WindowBackgroundAppearance::Opaque);
-                                cx.refresh_windows();
-                            })),
-                    )
-                    .child(
-                        Button::new("theme-dark-top")
-                            .label("Dark")
-                            .size(ButtonSize::S)
-                            .view(ButtonView::Flat)
-                            .selected(mode.is_dark())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.options.theme = Some(ThemeMode::Dark);
-                                Theme::init(cx, ThemeMode::Dark);
-                                window
-                                    .set_background_appearance(WindowBackgroundAppearance::Opaque);
-                                cx.refresh_windows();
-                            })),
-                    ),
-            )
+    fn set_docs_anchor(&mut self, anchor: Option<String>) {
+        self.reveal_docs_anchor = anchor.is_some();
+        self.docs_anchor = anchor;
     }
 
-    fn select(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected = id;
-        window.refresh();
+    fn storybook_link(
+        &self,
+        mode: ThemeMode,
+        link: component_docs::StorybookLink,
+    ) -> Option<String> {
+        if self.options.bare || self.options.section.is_some() {
+            return None;
+        }
+        let globals =
+            theme_control::storybook_globals(mode, self.options.direction, self.options.mobile);
+        component_docs::storybook_url(
+            self.selected,
+            self.selected_example,
+            self.docs_anchor.as_deref(),
+            &globals,
+            link,
+        )
+    }
+
+    fn bind_window(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        let gallery = cx.weak_entity();
+        let close = gallery.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = close.update(cx, |this, _| this.remember_window_bounds(window));
+            true
+        });
+        let handle = window.window_handle();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == handle {
+                let _ = gallery.update(cx, |this, cx| {
+                    if this.navigate_by_key(&event.keystroke, window, cx) {
+                        cx.stop_propagation();
+                    }
+                });
+            }
+        })
+    }
+
+    fn remember_window_bounds(&mut self, window: &Window) {
+        self.saved_window_bounds = Some(window.window_bounds());
+    }
+
+    fn reload_story(&mut self, cx: &mut Context<Self>) {
+        self.story_revision += 1;
         cx.notify();
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toggle_preview_full_screen(&mut self, cx: &mut Context<Self>) {
+        self.preview_full_screen = !self.preview_full_screen;
+        self.sidebar_size.finish_drag();
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_full_screen || self.sidebar_size.width(window) == px(0.) {
+            self.preview_full_screen = false;
+            self.sidebar_size.reopen();
+            self.sidebar_focus.focus(window);
+        } else {
+            self.sidebar_size.collapse();
+            if self.sidebar_focus.contains_focused(window, cx) {
+                self.show_sidebar_focus.focus(window);
+            }
+        }
+        cx.notify();
+    }
+
+    fn titlebar(
+        &self,
+        desktop: bool,
+        compact: bool,
+        show_sidebar_button: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
-        let mut groups: Vec<(&'static str, Vec<sections::SectionInfo>)> = Vec::new();
-        for section in sections::all() {
-            match groups.iter_mut().find(|(group, _)| *group == section.group) {
-                Some((_, list)) => list.push(section),
-                None => groups.push((section.group, vec![section])),
-            }
-        }
-
-        let mut sidebar = v_flex()
-            .id("gallery-sidebar")
-            .w(px(240.0))
-            .h_full()
+        let mode = theme.mode;
+        let isolation = desktop
+            .then(|| self.storybook_link(mode, component_docs::StorybookLink::Isolation))
+            .flatten();
+        let on_theme_change = cx.listener(|this, preference: &Option<ThemeMode>, window, cx| {
+            this.options.theme = *preference;
+            this.appearance = theme_control::apply(*preference, window, cx);
+            cx.refresh_windows();
+        });
+        let on_direction_change = cx.listener(|this, direction: &Direction, _, cx| {
+            this.options.direction = *direction;
+            cx.notify();
+        });
+        let on_platform_change = cx.listener(|this, mobile: &bool, _, cx| {
+            this.options.mobile = *mobile;
+            cx.notify();
+        });
+        h_flex()
+            .h(px(TITLEBAR_HEIGHT))
             .flex_shrink_0()
-            .gap(px(2.0))
-            .px(px(12.0))
-            .py(px(16.0))
-            .overflow_y_scroll()
-            .border_r_1()
+            .items_center()
+            .gap(spacing::X1)
+            .pr(spacing::X3)
+            .border_b_1()
             .border_color(theme.color.line_generic)
-            .bg(theme.color.base_background);
-
-        for (group, items) in groups {
-            sidebar = sidebar.child(
-                div().px(px(12.0)).pt(px(14.0)).pb(px(6.0)).child(
-                    Text::new(group.to_uppercase())
-                        .variant(TextVariant::Caption2)
-                        .color(TextColor::Hint)
-                        .weight(gpui::FontWeight::SEMIBOLD),
-                ),
-            );
-            for item in items {
-                let active = item.id == self.selected;
-                let is_active = active;
-                sidebar = sidebar.child(
-                    div()
-                        .id(ElementId::Name(item.id.into()))
-                        .h(px(32.0))
-                        .w_full()
-                        .px(px(12.0))
-                        .flex()
-                        .items_center()
-                        .rounded(theme.radius.m)
-                        .cursor_pointer()
-                        .when(is_active, |element| element.bg(theme.color.base_selection))
-                        .text_color(if is_active {
-                            theme.color.text_brand_heavy
-                        } else {
-                            theme.color.text_primary
-                        })
-                        .text_size(theme.typography.body_1.font_size)
-                        .when(!is_active, |element| {
-                            element.hover(|style| style.bg(theme.color.base_simple_hover))
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select(item.id, window, cx);
-                        }))
-                        .child(Text::new(item.title).variant(TextVariant::Body1).color(
-                            if is_active {
-                                TextColor::Brand
+            .when(show_sidebar_button, |toolbar| {
+                toolbar.child(
+                    h_flex().pl(px(84.0)).child(
+                        Button::new("gallery-show-sidebar")
+                            .when(desktop, |button| button.label("Show sidebar"))
+                            .with_focus_handle(if desktop {
+                                self.show_sidebar_focus.clone()
                             } else {
-                                TextColor::Primary
-                            },
-                        )),
-                );
-            }
-        }
-        sidebar
+                                self.preview_full_screen_focus.clone()
+                            })
+                            .start_icon(IconName::LayoutSideContentLeft)
+                            .view(ButtonView::Flat)
+                            .size(ButtonSize::S)
+                            .tooltip(|window, cx| Tooltip::new("Show sidebar").build(window, cx))
+                            .on_click(cx.listener(move |this, event, window, cx| {
+                                this.preview_full_screen = false;
+                                this.sidebar_size.reopen();
+                                if desktop && matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                    this.sidebar_focus.focus(window);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .child(
+                h_flex()
+                    .id("gallery-titlebar")
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .when(!show_sidebar_button, |title| title.pl(px(84.0)))
+                    .on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
+                    .child(
+                        Text::new("Gravity UI for GPUI")
+                            .color(TextColor::Secondary)
+                            .ellipsis(),
+                    ),
+            )
+            .when(!self.options.bare, |toolbar| {
+                toolbar.child(
+                    Button::icon(
+                        "gallery-reload-story",
+                        theme_control::toolbar_icon(IconName::ArrowsRotateRight, theme.mode),
+                    )
+                    .view(ButtonView::Flat)
+                    .size(ButtonSize::M)
+                    .tooltip(|window, cx| Tooltip::new("Reload story").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reload_story(cx);
+                    })),
+                )
+            })
+            .child(theme_control::control(
+                self.options.theme,
+                compact,
+                move |preference, window, cx| on_theme_change(&preference, window, cx),
+                cx,
+            ))
+            .when(!self.options.bare, |toolbar| {
+                toolbar
+                    .child(theme_control::direction_control(
+                        self.options.direction,
+                        compact,
+                        move |direction, window, cx| on_direction_change(&direction, window, cx),
+                        cx,
+                    ))
+                    .child(theme_control::platform_control(
+                        self.options.mobile,
+                        compact,
+                        move |mobile, window, cx| on_platform_change(&mobile, window, cx),
+                        cx,
+                    ))
+                    .child(self.import_theme_button(cx))
+            })
+            .when_some(isolation, |toolbar, url| {
+                toolbar.child(
+                    Button::icon(
+                        "gallery-open-isolation",
+                        theme_control::toolbar_icon(IconName::ArrowUpRightFromSquare, mode),
+                    )
+                    .view(ButtonView::Flat)
+                    .size(ButtonSize::S)
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Open in Storybook isolation mode").build(window, cx)
+                    })
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
+            .when(desktop && !self.options.bare, |toolbar| {
+                toolbar.child(self.rust_example_button(cx))
+            })
+            .when(desktop && !self.options.bare, |toolbar| {
+                let (icon, label, view) = if self.preview_full_screen {
+                    (
+                        IconName::CircleXmark,
+                        "Exit full screen",
+                        ButtonView::FlatInfo,
+                    )
+                } else {
+                    (
+                        IconName::ChevronsExpandUpRight,
+                        "Enter full screen",
+                        ButtonView::Flat,
+                    )
+                };
+                toolbar.child(
+                    Button::icon("gallery-preview-full-screen", icon)
+                        .with_focus_handle(self.preview_full_screen_focus.clone())
+                        .view(view)
+                        .size(ButtonSize::S)
+                        .selected(self.preview_full_screen)
+                        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_preview_full_screen(cx);
+                        })),
+                )
+            })
     }
 
     fn header(
         &self,
-        section: Option<&sections::SectionInfo>,
-        cx: &mut Context<Self>,
+        section: &sections::SectionInfo,
+        example: Option<sections::ExampleInfo>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let title = section
-            .map(|section| section.title.to_string())
-            .unwrap_or_else(|| "Gravity UI for GPUI".to_string());
-        let subtitle = section
-            .map(|section| section.description.to_string())
-            .unwrap_or_else(|| {
-                format!(
-                    "A native Rust/GPUI port of @gravity-ui/uikit {}",
-                    gravity_uikit::GRAVITY_UI_VERSION
+        v_flex()
+            .gap(spacing::X2)
+            .when(self.options.section.is_none(), |header| {
+                header.child(
+                    Text::new({
+                        let mut path = section.group_path();
+                        if let Some(example) = example {
+                            path.push_str(" / ");
+                            path.push_str(section.title);
+                            if let Some(group) = sections::example_group(section.id, example.id) {
+                                path.push_str(" / ");
+                                path.push_str(group);
+                            }
+                        }
+                        path
+                    })
+                    .color(TextColor::Secondary),
                 )
-            });
-        h_flex()
-            .items_center()
-            .justify_between()
-            .px(px(28.0))
-            .py(px(18.0))
-            .border_b_1()
-            .border_color(theme.color.line_generic)
-            .bg(theme.color.base_background)
+            })
             .child(
-                v_flex()
-                    .gap(px(2.0))
-                    .child(Text::new(title).variant(TextVariant::Header2))
-                    .child(
-                        Text::new(subtitle)
-                            .color(TextColor::Secondary)
-                            .variant(TextVariant::Body1),
-                    ),
+                Text::new(example.map_or(section.title, |example| example.title)).variant(
+                    if self.options.section.is_none() {
+                        TextVariant::Display3
+                    } else {
+                        TextVariant::Header2
+                    },
+                ),
             )
+            .when(example.is_none(), |header| {
+                header.child(Text::new(section.description).color(TextColor::Secondary))
+            })
+    }
+
+    fn story(
+        &self,
+        section: &sections::SectionInfo,
+        example: Option<sections::ExampleInfo>,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let docs = (!self.options.bare && self.options.section.is_none() && example.is_none())
+            .then(|| component_docs::page(section.id))
+            .flatten()
+            .map(|blocks| component_docs::Document {
+                blocks,
+                gallery: cx.weak_entity(),
+                scroll: self.content_scroll.clone(),
+                anchor: self
+                    .reveal_docs_anchor
+                    .then(|| self.docs_anchor.clone())
+                    .flatten(),
+            });
+        let is_story_canvas =
+            !self.options.bare && self.options.section.is_none() && example.is_some();
+        let centered =
+            example.is_some_and(|example| sections::example_is_centered(section.id, example.id));
+        let canvas_padding = if centered { px(0.0) } else { spacing::X4 };
+        let gutter = if is_story_canvas {
+            canvas_padding
+        } else if self.options.section.is_some() || self.options.bare {
+            spacing::X7
+        } else if self.compact(window) {
+            spacing::X5
+        } else {
+            spacing::X10
+        };
+        let story = v_flex()
+            .gap(spacing::X5)
+            .when(docs.is_none(), |story| {
+                story.px(gutter).py(if is_story_canvas {
+                    canvas_padding
+                } else {
+                    spacing::X5
+                })
+            })
+            .when(
+                docs.is_none() && !self.options.bare && !is_story_canvas,
+                |story| story.child(self.header(section, example)),
+            );
+        let preview = ThemeProvider::new(self.theme_editor.preview(cx.theme()))
+            .id(format!(
+                "gallery-{}-story-{}",
+                if self.options.mobile {
+                    "mobile"
+                } else {
+                    "desktop"
+                },
+                self.story_revision,
+            ))
+            .direction(self.options.direction)
+            .mobile(self.options.mobile)
+            .child(StoryPreview {
+                section: section.id,
+                build: section.build,
+                example: example.map(|example| example.id),
+                docs,
+            });
+        if centered {
+            let chrome = TITLEBAR_HEIGHT
+                + if self.compact(window) {
+                    COMPACT_TOOLBAR_HEIGHT
+                } else {
+                    0.0
+                };
+            story
+                .min_h((window.viewport_size().height - px(chrome)).max(px(0.0)))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .child(preview),
+                )
+        } else {
+            story.child(preview)
+        }
     }
 }
 
-fn section_block(
-    section: &sections::SectionInfo,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    v_flex()
-        .gap(px(16.0))
-        .px(px(28.0))
-        .py(px(20.0))
-        .child((section.build)(window, cx))
-        .child(
-            div().pt(px(8.0)).child(
-                Text::new(format!(
-                    "Gravity UI {} · section \"{}\" · both themes supported",
-                    gravity_uikit::GRAVITY_UI_VERSION,
-                    section.id
-                ))
-                .variant(TextVariant::Caption2)
-                .color(TextColor::Hint),
-            ),
-        )
+#[derive(IntoElement)]
+struct StoryPreview {
+    section: &'static str,
+    build: fn(&mut Window, &mut App) -> gpui::AnyElement,
+    example: Option<&'static str>,
+    docs: Option<component_docs::Document>,
+}
+
+impl RenderOnce for StoryPreview {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(docs) = self.docs {
+            docs.render(self.section, window, cx).into_any_element()
+        } else if let Some(example) = self.example {
+            sections::example(self.section, example, window, cx)
+        } else {
+            (self.build)(window, cx)
+        }
+    }
 }
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-        let all_sections = sections::all();
-
-        // Capture / single-section mode: render one section, optionally without chrome.
-        if let Some(id) = self.options.section.as_deref() {
-            let section = all_sections
-                .iter()
-                .find(|section| section.id == id)
-                .unwrap_or_else(|| {
-                    eprintln!("unknown section: {id:?}");
-                    std::process::exit(2)
-                });
-            let mut content = v_flex().id("gallery-scroll").flex_1().overflow_y_scroll();
-            if !self.options.bare {
-                content = content.child(self.header(Some(section), cx));
+        let compact = self.compact(window);
+        if !compact {
+            self.navigation_open = false;
+        } else if !self.was_compact {
+            self.sidebar_size.finish_drag();
+            if self.search.read(cx).is_focused(window)
+                || self.focused_row.is_some()
+                || self.sidebar_focus.is_focused(window)
+                || self.show_sidebar_focus.is_focused(window)
+            {
+                window.blur();
             }
-            content = content.child(section_block(section, window, cx));
-            return v_flex()
-                .size_full()
-                .bg(theme.color.base_background)
-                .text_color(theme.color.text_primary)
-                .font_family(theme.font_sans)
-                .text_size(theme.typography.body_1.font_size)
-                .line_height(theme.typography.body_1.line_height)
-                .child(self.titlebar(cx))
-                .child(content);
         }
-
-        // Browse mode: sidebar + selected section.
-        let selected = all_sections
-            .iter()
-            .find(|section| section.id == self.selected)
-            .or_else(|| all_sections.first());
+        self.was_compact = compact;
+        let id = self.options.section.as_deref().unwrap_or(self.selected);
+        let section = sections::all()
+            .into_iter()
+            .find(|section| section.id == id)
+            .unwrap_or_else(|| {
+                eprintln!("unknown section: {id:?}");
+                std::process::exit(2)
+            });
+        let example = self
+            .options
+            .example
+            .as_deref()
+            .or(self.selected_example)
+            .map(|example| {
+                section
+                    .examples()
+                    .iter()
+                    .find(|candidate| candidate.id == example)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        eprintln!("unknown example {example:?} for section {:?}", section.id);
+                        std::process::exit(2);
+                    })
+            });
         let mut content = v_flex()
             .id("gallery-scroll")
             .flex_1()
             .min_w_0()
-            .overflow_y_scroll();
-        if let Some(section) = selected {
-            content = content.child(section_block(section, window, cx));
-        }
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.content_scroll)
+            .child(self.story(&section, example, window, cx))
+            .child(viewport::focus_scroll_marker(
+                &self.content_scroll,
+                gpui::Axis::Vertical,
+            ));
+        content.style().restrict_scroll_to_axis = Some(true);
+        let content = if self.options.bare {
+            content.into_any_element()
+        } else {
+            let scroll = self.content_scroll.clone();
+            let overflow = scroll.max_offset().height > Pixels::ZERO;
+            let focus = self.content_focus.clone().tab_stop(overflow);
+            viewport::scroll_pane(content, &scroll, &self.content_scrollbar, cx)
+                .id("gallery-preview-pane")
+                .track_focus(&focus)
+                .when(overflow, |pane| {
+                    keyboard_focus_ring(
+                        pane.on_key_down(move |event, window, cx| {
+                            scroll_panel_on_key(&scroll, event, window, cx)
+                        }),
+                        &focus,
+                        theme.color.line_focus,
+                        px(-2.0),
+                        window,
+                        cx,
+                    )
+                })
+                .into_any_element()
+        };
+        let desktop = self.options.section.is_none() && !compact;
+        let desktop_navigation = desktop && !self.preview_full_screen;
+        let sidebar_width = self.sidebar_size.width(window);
+        let show_sidebar_button = self.preview_full_screen || (desktop && sidebar_width == px(0.0));
 
         v_flex()
+            .id("gallery")
             .size_full()
             .bg(theme.color.base_background)
             .text_color(theme.color.text_primary)
-            .font_family(theme.font_sans)
-            .text_size(theme.typography.body_1.font_size)
-            .line_height(theme.typography.body_1.line_height)
-            .child(self.titlebar(cx))
-            .child(self.header(selected, cx))
+            .text_variant(TextVariant::Body1, &theme)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if this.preview_full_screen && key.key == "escape" && !key.modifiers.modified() {
+                    this.preview_full_screen = false;
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(self.titlebar(desktop, compact, show_sidebar_button, cx))
+            .when(!self.options.bare, |gallery| {
+                gallery.child(self.theme_editor_dialog(window, cx))
+            })
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(self.sidebar(cx))
-                    .child(content),
+                    .when(desktop_navigation && sidebar_width > px(0.0), |layout| {
+                        layout.child(self.sidebar(false, window, cx))
+                    })
+                    .child(content)
+                    .when(
+                        desktop_navigation && (!show_sidebar_button || self.sidebar_size.dragging),
+                        |layout| layout.child(self.sidebar_divider(sidebar_width, window, cx)),
+                    )
+                    .when(desktop_navigation && self.sidebar_size.dragging, |layout| {
+                        layout.child(
+                            gpui::div()
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .cursor(gpui::CursorStyle::ResizeLeftRight),
+                        )
+                    }),
             )
+            .when(compact, |gallery| {
+                gallery.child(self.compact_toolbar(&section, example, cx))
+            })
+            .when(self.options.section.is_none(), |gallery| {
+                let close = cx.weak_entity();
+                gallery.child(
+                    Drawer::new("gallery-narrow-navigation")
+                        .open(compact && self.navigation_open)
+                        .placement(DrawerPlacement::Left)
+                        .size(px(SIDEBAR_WIDTH))
+                        .initial_focus(self.search.read(cx).focus_handle(cx))
+                        .on_close(move |_, cx| {
+                            let _ = close.update(cx, |this, cx| {
+                                this.navigation_open = false;
+                                cx.notify();
+                            });
+                        })
+                        .when(compact, |drawer| {
+                            drawer.child(self.sidebar(true, window, cx))
+                        }),
+                )
+            })
+            .when_some(self.rust_example_dialog(compact, cx), |gallery, dialog| {
+                gallery.child(dialog)
+            })
     }
 }
 
 fn main() {
     let options = Options::parse();
-    let width = options.width;
-    let height = options.height;
-    let title = options.title.clone();
     let forced_theme = options.theme;
-    let single_section = options.section.is_some();
     let background = launches_in_background();
-    let application = Application::new().with_assets(gravity_uikit::Assets);
+    let application = Application::new().with_assets(GalleryAssets);
+    let gallery = window_lifecycle::GalleryWindow::new(options, background);
+    let reopen = gallery.clone();
+    application.on_reopen(move |cx| reopen.open(cx));
     application.run(move |cx: &mut App| {
         // Must happen before the first window is ordered front.
         set_activation_policy(background);
         gravity_uikit::init_with_mode(cx, forced_theme.unwrap_or(ThemeMode::Light));
-
-        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-        let window_options = WindowOptions {
-            focus: !background,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(520.0), px(360.0))),
-            window_background: WindowBackgroundAppearance::Opaque,
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.clone().into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(14.0), px(14.0))),
-            }),
-            ..Default::default()
-        };
-        let foreground = !background;
-        cx.open_window(window_options, move |window, cx| {
-            if foreground {
-                window.activate_window();
+        gravity_uikit::text_input::init(cx);
+        window_lifecycle::install_commands(cx);
+        window_lifecycle::reopen_on_activation(cx, gallery.clone());
+        cx.intercept_keystrokes(|event, window, cx| {
+            let key = &event.keystroke;
+            let modifiers = key.modifiers;
+            if key.key == "tab"
+                && !(gpui::Modifiers {
+                    shift: false,
+                    ..modifiers
+                })
+                .modified()
+            {
+                gravity_uikit::overlay::traverse_focus(window, cx, modifiers.shift);
+                cx.stop_propagation();
             }
-            match forced_theme {
-                Some(mode) => Theme::init(cx, mode),
-                None => {
-                    // Start from the OS appearance; the in-app switch overrides it.
-                    Theme::init(cx, ThemeMode::for_window(window));
-                }
-            }
-            let mut gallery = Gallery::new(options);
-            if single_section {
-                // In capture mode the CLI picks the section; keep the browse default sane.
-                gallery.selected = "overview";
-            }
-            cx.new(|_cx| gallery)
         })
-        .expect("failed to open the gallery window");
+        .detach();
+
+        gallery.open(cx);
         if !background {
             cx.activate(true);
         }

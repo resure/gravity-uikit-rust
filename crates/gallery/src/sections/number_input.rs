@@ -1,187 +1,180 @@
-//! Gallery section: NumberInput.
-//!
-//! Mirrors the Gravity UI Storybook "NumberInput" showcase: sizes, views, states (disabled,
-//! read-only, error), text hints, min/max, step + shift multiplier, decimal values, hidden
-//! controls and a live value read-out.
+use gpui::{App, Div, IntoElement, Window, prelude::*, px};
 
-use gpui::{App, Context, Div, IntoElement, Render, Window, div, prelude::*, px};
-
-use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    NumberInput, Text, TextColor, TextInputSize, TextInputView, TextVariant, v_flex,
+    Button, IconName, NumberInput, Text, TextInputSize, TextInputView, TextVariant, Tooltip,
+    h_flex, theme::spacing, v_flex,
 };
 
-fn caption(text: impl Into<gpui::SharedString>) -> impl IntoElement {
-    Text::new(text)
-        .variant(TextVariant::Caption2)
-        .color(TextColor::Secondary)
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "behaviour",
+        title: "Behaviour",
+    },
+    ExampleInfo {
+        id: "sizes",
+        title: "Sizes",
+    },
+    ExampleInfo {
+        id: "errors",
+        title: "Errors",
+    },
+    ExampleInfo {
+        id: "view",
+        title: "View",
+    },
+    ExampleInfo {
+        id: "controls",
+        title: "Controls",
+    },
+    ExampleInfo {
+        id: "additional-content",
+        title: "Additional Content",
+    },
+    ExampleInfo {
+        id: "step",
+        title: "Step",
+    },
+    ExampleInfo {
+        id: "min-max",
+        title: "Min Max",
+    },
+    ExampleInfo {
+        id: "text-hints",
+        title: "Text Hints",
+    },
+];
+
+fn field(id: &'static str, placeholder: &'static str) -> NumberInput {
+    NumberInput::new(id).placeholder(placeholder)
 }
 
-fn block(label: &'static str, control: impl IntoElement) -> Div {
-    v_flex()
-        .gap(px(4.0))
-        .child(caption(label))
-        .child(div().w(px(300.0)).child(control))
+fn content_button(id: &'static str) -> Button {
+    Button::icon(id, IconName::ArrowShapeUpToLine)
+        .flat()
+        .tooltip(|window, cx| Tooltip::new("example button").build(window, cx))
 }
 
-fn heading(title: &'static str) -> impl IntoElement {
-    div().pt(px(4.0)).child(
-        Text::new(title)
-            .variant(TextVariant::Subheader1)
-            .color(TextColor::Secondary),
-    )
-}
-
-struct NumberInputDemo {
-    sizes: [Option<f64>; 5],
-    live: Option<f64>,
-    stepped: Option<f64>,
-    bounded: Option<f64>,
-    decimal: Option<f64>,
-    last_change: String,
-    complete: String,
-}
-
-impl NumberInputDemo {
-    fn new() -> Self {
-        Self {
-            sizes: [
-                Some(1.0),
-                Some(12.0),
-                Some(123.0),
-                Some(1234.0),
-                Some(12_345.0),
-            ],
-            live: Some(42.0),
-            stepped: Some(10.0),
-            bounded: Some(50.0),
-            decimal: Some(1.5),
-            last_change: "—".to_string(),
-            complete: "—".to_string(),
-        }
-    }
-}
-
-impl Render for NumberInputDemo {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut sizes = v_flex().gap(px(12.0));
-        for (index, size) in TextInputSize::ALL.into_iter().enumerate() {
-            let control = NumberInput::new(format!("size-{}", size.name()))
-                .size(size)
-                .value(self.sizes[index])
-                .on_change(cx.listener(move |this, value: &Option<f64>, _window, cx| {
-                    this.sizes[index] = *value;
-                    cx.notify();
-                }));
-            sizes = sizes.child(block(size.name(), control));
-        }
-
-        let live = NumberInput::new("live")
-            .value(self.live)
-            .placeholder("type a number…")
-            .on_change(cx.listener(|this, value: &Option<f64>, _window, cx| {
-                this.live = *value;
-                this.last_change = format!("{value:?}");
-                cx.notify();
-            }))
-            .on_submit(cx.listener(|this, value: &Option<f64>, _window, cx| {
-                this.complete = format!("{value:?}");
-                cx.notify();
-            }));
-
-        let stepped = NumberInput::new("stepped")
-            .value(self.stepped)
-            .min(0.0)
-            .max(100.0)
-            .step(5.0)
-            .shift_multiplier(10.0)
-            .on_change(cx.listener(|this, value: &Option<f64>, _window, cx| {
-                this.stepped = *value;
-                cx.notify();
-            }));
-        let bounded = NumberInput::new("bounded")
-            .value(self.bounded)
-            .min(0.0)
-            .max(100.0)
-            .on_change(cx.listener(|this, value: &Option<f64>, _window, cx| {
-                this.bounded = *value;
-                cx.notify();
-            }));
-        let decimal = NumberInput::new("decimal")
-            .value(self.decimal)
+fn step_fields() -> Vec<NumberInput> {
+    vec![
+        field("step-default", "default [step=1]"),
+        field("step-five", "step=5").step(5.0),
+        field("shift-multiplier", "shiftMultiplier=50").shift_multiplier(50.0),
+        field("step-minimum", "step=5 min=2").step(5.0).min(2.0),
+        field("step-decimal", "step=1.25 with allowDecimal")
             .allow_decimal(true)
-            .step(0.5)
-            .min(0.0)
-            .max(10.0)
-            .on_change(cx.listener(|this, value: &Option<f64>, _window, cx| {
-                this.decimal = *value;
-                cx.notify();
-            }));
-        let error = NumberInput::new("error")
-            .value(Some(5.0))
-            .error("Value is out of range");
-        let disabled = NumberInput::new("disabled").value(Some(7.0)).disabled(true);
-        let readonly = NumberInput::new("readonly")
-            .value(Some(3.0))
-            .read_only(true);
-        let hidden_controls = NumberInput::new("hidden-controls")
-            .value(Some(4.0))
-            .hidden_controls(true);
-        let clear_view = NumberInput::new("clear-view")
-            .value(Some(8.0))
-            .view(TextInputView::Clear);
-        let labelled = NumberInput::new("labelled")
-            .value(Some(10.0))
-            .label("Count:")
-            .hint("Additional");
+            .step(1.25),
+    ]
+}
 
-        h_flex()
-            .flex_wrap()
-            .items_start()
-            .gap(px(40.0))
-            .child(
-                v_flex()
-                    .gap(px(16.0))
-                    .w(px(300.0))
-                    .child(heading("Sizes"))
-                    .child(sizes)
-                    .child(heading("States"))
-                    .child(block("error", error))
-                    .child(block("disabled", disabled))
-                    .child(block("read only", readonly)),
-            )
-            .child(
-                v_flex()
-                    .gap(px(16.0))
-                    .w(px(300.0))
-                    .child(heading("Editing"))
-                    .child(block("live value", live))
-                    .child(
-                        Text::new(format!(
-                            "on_change → {} · Enter → {}",
-                            self.last_change, self.complete
-                        ))
-                        .variant(TextVariant::Body1)
-                        .color(TextColor::Secondary),
-                    )
-                    .child(block("step = 5, min 0, max 100", stepped))
-                    .child(block("min 0 / max 100", bounded))
-                    .child(block("decimal step 0.5", decimal)),
-            )
-            .child(
-                v_flex()
-                    .gap(px(16.0))
-                    .w(px(300.0))
-                    .child(heading("Content"))
-                    .child(block("hidden controls", hidden_controls))
-                    .child(block("view: clear", clear_view))
-                    .child(block("label + hint", labelled)),
-            )
+fn fields(id: &str, window: &mut Window, cx: &mut App) -> Vec<NumberInput> {
+    match id {
+        "default" => vec![NumberInput::new("default")],
+        "behaviour" => {
+            let controlled = window.use_keyed_state("number-controlled", cx, |_, _| None);
+            vec![
+                field("controlled", "controlled")
+                    .value(*controlled.read(cx))
+                    .on_change(move |value, _, cx| {
+                        controlled.update(cx, |current, cx| {
+                            *current = *value;
+                            cx.notify();
+                        });
+                    }),
+                field("uncontrolled", "uncontrolled"),
+            ]
+        }
+        "sizes" => vec![
+            field("size-s", "size=s").size(TextInputSize::S),
+            field("size-m", "size=m").size(TextInputSize::M),
+            field("size-l", "size=l").size(TextInputSize::L),
+            field("size-xl", "size=xl").size(TextInputSize::Xl),
+        ],
+        "errors" => vec![
+            field("invalid", "without message").invalid(true),
+            field("error-inside", "inside error placement")
+                .error("A validation error has occurred")
+                .error_inside(true),
+            field("error-outside", "outside error placement")
+                .error("A validation error has occurred"),
+        ],
+        "view" => vec![
+            field("normal", "view=normal"),
+            field("normal-disabled", "view=normal disabled").disabled(true),
+            field("clear", "view=clear").view(TextInputView::Clear),
+            field("clear-disabled", "view=clear disabled")
+                .view(TextInputView::Clear)
+                .disabled(true),
+        ],
+        "controls" => vec![
+            field("with-controls", "with controls"),
+            field("without-controls", "without controls").hidden_controls(true),
+            field("clearable", "has clear")
+                .default_value(Some(123.0))
+                .clearable(true),
+        ],
+        "additional-content" => vec![
+            field("text-start", "without start content").start_content(Text::new("$")),
+            field("text-end", "without end content").end_content(Text::new("$")),
+            field("button-start", "without button start content")
+                .start_content(content_button("example-start")),
+            field("button-end", "without button end content")
+                .end_content(content_button("example-end")),
+        ],
+        "step" => step_fields(),
+        "min-max" => vec![
+            field("min-max", "min=-1000 max=1000")
+                .min(-1000.0)
+                .max(1000.0),
+            field("min-max-decimal", "min=-10.25 max=1000 with allowDecimal")
+                .min(-10.25)
+                .max(1000.0)
+                .allow_decimal(true),
+        ],
+        "text-hints" => vec![
+            field("label", "with label").label("Label:"),
+            field("note", "with note").hint("Additional"),
+        ],
+        _ => unreachable!(),
     }
 }
 
-/// Renders the section content (the gallery wraps it with the section header).
+pub fn example(id: &str, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    gravity_uikit::components::text_input::init(cx);
+    v_flex()
+        .w_full()
+        .gap(spacing::X6)
+        .children(fields(id, window, cx))
+}
+
+fn showcase(ids: &[&str], window: &mut Window, cx: &mut App) -> Div {
+    v_flex().gap(spacing::X6).children(ids.iter().map(|id| {
+        let story = EXAMPLES.iter().find(|story| story.id == *id).unwrap();
+        v_flex()
+            .w(px(304.0))
+            .max_w_full()
+            .gap(spacing::X6)
+            .child(Text::new(story.title).variant(TextVariant::Subheader1))
+            .children(fields(id, window, cx))
+    }))
+}
+
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     gravity_uikit::components::text_input::init(cx);
-    window.use_keyed_state("section-number_input", cx, |_, _cx| NumberInputDemo::new())
+    h_flex()
+        .flex_wrap()
+        .items_start()
+        .gap(spacing::X6)
+        .child(showcase(
+            &["default", "behaviour", "sizes", "additional-content"],
+            window,
+            cx,
+        ))
+        .child(showcase(&["view", "controls", "errors"], window, cx))
+        .child(showcase(&["step", "min-max", "text-hints"], window, cx))
 }

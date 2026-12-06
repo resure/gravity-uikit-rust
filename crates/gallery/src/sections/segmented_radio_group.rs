@@ -3,17 +3,223 @@
 //! Mirrors the Gravity UI Storybook "SegmentedRadioGroup" stories: default, icons, all four sizes,
 //! disabled, widths and a live controlled group.
 
-use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, IntoElement, Render, SharedString, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    SegmentedRadioGroup, SegmentedRadioGroupOption, SegmentedRadioGroupSize,
-    SegmentedRadioGroupWidth, Text, TextColor, TextVariant,
+    Direction, SegmentedRadioGroup, SegmentedRadioGroupOption, SegmentedRadioGroupSize,
+    SegmentedRadioGroupWidth, Text, TextColor, TextVariant, ThemeProvider,
 };
+
+use super::{ExampleInfo, indicator_story_item, indicator_story_row};
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "icons",
+        title: "Icons",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+    ExampleInfo {
+        id: "disabled",
+        title: "Disabled",
+    },
+    ExampleInfo {
+        id: "with-tooltip",
+        title: "With Tooltip",
+    },
+    ExampleInfo {
+        id: "showcase-story",
+        title: "Showcase",
+    },
+];
+
+fn story_options(last_disabled: bool) -> Vec<SegmentedRadioGroupOption> {
+    ["Value 1", "Value 2", "Value 3"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            SegmentedRadioGroupOption::new(value, value).disabled(last_disabled && index == 2)
+        })
+        .collect()
+}
+
+fn story_group(
+    id: impl Into<SharedString>,
+    options: Vec<SegmentedRadioGroupOption>,
+) -> SegmentedRadioGroup {
+    SegmentedRadioGroup::new(id)
+        .options(options)
+        .default_value("Value 1")
+}
+
+fn story_icons() -> Vec<SegmentedRadioGroupOption> {
+    vec![
+        SegmentedRadioGroupOption::new("Value 1", "Warning")
+            .icon(IconName::TriangleExclamationFill),
+        SegmentedRadioGroupOption::icon_only("Value 2", IconName::CircleInfoFill),
+    ]
+}
+
+fn showcase_widths(rtl: bool, cx: &App) -> Div {
+    let group = |id, first, second, width| {
+        SegmentedRadioGroup::new(id)
+            .options(vec![
+                SegmentedRadioGroupOption::new("1", first),
+                SegmentedRadioGroupOption::new("2", second),
+            ])
+            .width(width)
+    };
+    v_flex()
+        .items_start()
+        .gap(px(13.0))
+        .w(px(144.0))
+        .py(px(13.0))
+        .border_2()
+        .border_dashed()
+        .border_color(cx.theme().color.text_secondary)
+        .child(
+            h_flex()
+                .w_full()
+                .when(rtl, Styled::flex_row_reverse)
+                .child(group(
+                    "segment-story-width-none",
+                    "none",
+                    "none********",
+                    SegmentedRadioGroupWidth::Intrinsic,
+                )),
+        )
+        .child(group(
+            "segment-story-width-auto",
+            "auto",
+            "auto********",
+            SegmentedRadioGroupWidth::Auto,
+        ))
+        .child(group(
+            "segment-story-width-max",
+            "max",
+            "max",
+            SegmentedRadioGroupWidth::Max,
+        ))
+}
+
+fn showcase(rtl: bool, cx: &App) -> Div {
+    indicator_story_row(rtl)
+        .child(indicator_story_item(
+            "Default",
+            story_group("segment-story-showcase-default", story_options(true)),
+            rtl,
+        ))
+        .child(indicator_story_item(
+            "Icons",
+            story_group("segment-story-showcase-icons", story_icons()),
+            rtl,
+        ))
+        .child(indicator_story_item(
+            "disabled",
+            story_group("segment-story-showcase-disabled", story_options(true)).disabled(true),
+            rtl,
+        ))
+        .child(indicator_story_item(
+            "size",
+            v_flex()
+                .when_else(
+                    rtl,
+                    |column| column.items_end(),
+                    |column| column.items_start(),
+                )
+                .children(SegmentedRadioGroupSize::ALL.map(|size| {
+                    v_flex()
+                        .when_else(
+                            rtl,
+                            |column| column.items_end(),
+                            |column| column.items_start(),
+                        )
+                        .child(
+                            div()
+                                .pt(px(if size == SegmentedRadioGroupSize::S {
+                                    0.0
+                                } else {
+                                    13.0
+                                }))
+                                .pb(px(13.0))
+                                .child(Text::new(size.name())),
+                        )
+                        .child(
+                            story_group(
+                                format!("segment-story-showcase-{}", size.name()),
+                                story_options(true),
+                            )
+                            .size(size),
+                        )
+                })),
+            rtl,
+        ))
+        .child(indicator_story_item("width", showcase_widths(rtl, cx), rtl))
+}
+
+pub(super) fn example(id: &'static str, _: &mut Window, cx: &mut App) -> Div {
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+    let row = indicator_story_row(rtl);
+    match id {
+        "default" => row.child(story_group("segment-story-default", story_options(false))),
+        "icons" => {
+            let mut icons = story_icons();
+            icons.push(SegmentedRadioGroupOption::new("Value 3", "Value 3"));
+            row.child(story_group("segment-story-icons", icons))
+        }
+        "size" => row.children(SegmentedRadioGroupSize::ALL.map(|size| {
+            indicator_story_item(
+                format!("Size {}", size.name()),
+                story_group(
+                    format!("segment-story-size-{}", size.name()),
+                    story_options(false),
+                )
+                .size(size),
+                rtl,
+            )
+        })),
+        "disabled" => {
+            row.child(story_group("segment-story-disabled", story_options(false)).disabled(true))
+        }
+        "with-tooltip" => row.child(story_group(
+            "segment-story-tooltips",
+            story_options(false)
+                .into_iter()
+                .zip(["First option", "Second option", "Third option"])
+                .map(|(option, tooltip)| option.tooltip(tooltip))
+                .collect(),
+        )),
+        "showcase-story" => showcase(rtl, cx),
+        _ => unreachable!(),
+    }
+}
 
 /// A controlled segmented group demonstrating the `value` + `on_change` loop.
 struct SegmentedDemo {
     value: SharedString,
+}
+
+struct WarningOption;
+
+impl Render for WarningOption {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .when(
+                gravity_uikit::theme::direction(cx).is_rtl(),
+                Styled::flex_row_reverse,
+            )
+            .items_center()
+            .gap(px(8.0))
+            .child(Icon::new(IconName::TriangleExclamationFill).size(px(16.0)))
+            .child("Warning")
+    }
 }
 
 impl SegmentedDemo {
@@ -65,6 +271,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let demo = window.use_keyed_state("section-segmented-radio-group", cx, |_, _| {
         SegmentedDemo::new()
     });
+    let warning = window.use_keyed_state("segmented-warning-option", cx, |_, _| WarningOption);
 
     let mut sizes = v_flex().gap(px(16.0));
     for (size, name) in [
@@ -81,7 +288,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(
                     SegmentedRadioGroup::new(format!("segmented-size-{}", size.name()))
                         .options(options())
-                        .value("value-1")
+                        .default_value("value-1")
                         .size(size),
                 ),
         );
@@ -93,13 +300,66 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(
             SegmentedRadioGroup::new("segmented-default")
                 .options(options())
-                .value("value-1"),
+                .default_value("value-1"),
+        )
+        .child(div().pt(px(8.0)).child(caption("Right to left")))
+        .child(
+            ThemeProvider::new(cx.theme().clone())
+                .id("gallery-segmented-rtl")
+                .direction(Direction::Rtl)
+                .child(
+                    h_flex()
+                        .gap(px(16.0))
+                        .child(
+                            SegmentedRadioGroup::new("segmented-rtl")
+                                .options(vec![
+                                    SegmentedRadioGroupOption::new("value-1", "Value 1"),
+                                    SegmentedRadioGroupOption::new("value-2", "Value 2")
+                                        .disabled(true),
+                                    SegmentedRadioGroupOption::new("value-3", "Value 3"),
+                                ])
+                                .default_value("value-1"),
+                        )
+                        .child(
+                            SegmentedRadioGroup::new("segmented-rtl-icons")
+                                .options(icon_options())
+                                .default_value("value-1"),
+                        ),
+                ),
         )
         .child(div().pt(px(8.0)).child(caption("Icons")))
         .child(
-            SegmentedRadioGroup::new("segmented-icons")
-                .options(icon_options())
-                .value("value-1"),
+            h_flex()
+                .gap(px(16.0))
+                .child(
+                    SegmentedRadioGroup::new("segmented-icons")
+                        .options(icon_options())
+                        .default_value("value-1"),
+                )
+                .child(
+                    SegmentedRadioGroup::new("segmented-icon-only")
+                        .options(vec![
+                            SegmentedRadioGroupOption::icon_only(
+                                "warning",
+                                IconName::TriangleExclamationFill,
+                            ),
+                            SegmentedRadioGroupOption::icon_only("info", IconName::CircleInfoFill),
+                        ])
+                        .default_value("warning"),
+                ),
+        )
+        .child(div().pt(px(8.0)).child(caption("With tooltips")))
+        .child(
+            SegmentedRadioGroup::new("segmented-tooltips")
+                .options(vec![
+                    SegmentedRadioGroupOption::new("warning", "Warning")
+                        .content_view(warning)
+                        .tooltip("Warning"),
+                    SegmentedRadioGroupOption::icon_only("info", IconName::CircleInfoFill)
+                        .tooltip("Information"),
+                    SegmentedRadioGroupOption::new("all", "All").tooltip("Show all messages"),
+                ])
+                .default_value("warning"),
         )
         .child(div().pt(px(8.0)).child(caption("Size")))
         .child(sizes)

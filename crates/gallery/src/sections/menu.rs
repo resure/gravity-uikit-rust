@@ -4,26 +4,217 @@
 //! dividers, item themes, disabled and selected rows, groups, and the `DropdownMenu` presentation
 //! (a trigger with an anchored popup). Selection is controlled by this section's demo entity.
 
-use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Bounds, Context, IntoElement, MouseButton, Pixels, Render, SharedString,
+    Window, div, prelude::*, px, size,
+};
 
 use gravity_uikit::popup::PopupPlacement;
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    Button, ButtonView, DropdownMenu, IconName, Menu, MenuGroup, MenuItem, MenuItemTheme, MenuSize,
-    MenuTrigger,
+    Button, ButtonView, DropdownMenu, Hotkey, IconName, Label, Menu, MenuGroup, MenuItem,
+    MenuItemTheme, MenuSize, MenuTrigger, Modal, Popup, Sheet, Switch,
 };
+
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "icon-story",
+        title: "Icon",
+    },
+    ExampleInfo {
+        id: "full-featured",
+        title: "Full Featured",
+    },
+    ExampleInfo {
+        id: "context",
+        title: "Context",
+    },
+    ExampleInfo {
+        id: "inside-sheet",
+        title: "Inside Sheet",
+    },
+    ExampleInfo {
+        id: "selection",
+        title: "Selection",
+    },
+    ExampleInfo {
+        id: "links",
+        title: "Links",
+    },
+    ExampleInfo {
+        id: "inside-popup",
+        title: "Inside Popup",
+    },
+    ExampleInfo {
+        id: "inside-modal",
+        title: "Inside Modal",
+    },
+];
+
+pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> AnyElement {
+    match id {
+        "default" | "icon-story" => story_dropdown(id)
+            .items(simple_items(id == "icon-story"))
+            .into_any_element(),
+        "full-featured" => story_dropdown(id)
+            .menu(story_full_menu("featured-menu", true))
+            .into_any_element(),
+        "context" => window
+            .use_keyed_state("menu-context-story", cx, |_, _| ContextStory::default())
+            .into_any_element(),
+        "inside-sheet" => {
+            let open = window.use_keyed_state("menu-sheet-open", cx, |_, _| true);
+            Sheet::new("menu-sheet")
+                .open(*open.read(cx))
+                .on_close(move |_, cx| {
+                    open.update(cx, |open, cx| {
+                        *open = false;
+                        cx.notify();
+                    })
+                })
+                .child(story_full_menu("menu-sheet-inline", false))
+                .into_any_element()
+        }
+        "selection" => {
+            let selected = window
+                .use_keyed_state("menu-selection-story", cx, |_, _| SharedString::from("row"));
+            let value = selected.read(cx).clone();
+            DropdownMenu::new("menu-selection")
+                .trigger_outline(cx.theme().radius.xs)
+                .trigger(
+                    Label::new("menu-direction-label")
+                        .content("Direction")
+                        .value(if value == "row" { "Row" } else { "Column" }),
+                )
+                .items(direction_items(&value))
+                .on_select(move |value, _, cx| {
+                    selected.update(cx, |selection, cx| {
+                        *selection = value;
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+        }
+        "links" => story_dropdown(id)
+            .items([
+                MenuItem::new("mail", "Mail").icon(IconName::Envelope),
+                MenuItem::new("sms", "SMS")
+                    .icon(IconName::Smartphone)
+                    .disabled(true),
+                MenuItem::new("telegram", "Telegram").icon(IconName::LogoTelegram),
+            ])
+            .into_any_element(),
+        "inside-popup" => Popup::new("menu-parent-popup")
+            .trigger(Text::new("\u{a0}"))
+            .open(true)
+            .focus_on_open(false)
+            .child(nested_dropdown(id))
+            .into_any_element(),
+        "inside-modal" => Modal::new("menu-parent-modal")
+            .open(true)
+            .child(nested_dropdown(id))
+            .into_any_element(),
+        _ => unreachable!(),
+    }
+}
+
+fn story_dropdown(id: &'static str) -> DropdownMenu {
+    DropdownMenu::new(id).trigger(MenuTrigger::new(format!("{id}-action-trigger")))
+}
+
+fn story_full_menu(id: &'static str, submenus: bool) -> Menu {
+    let menu = Menu::new(id).items(full_featured_items()).divider().item(
+        MenuItem::new("delete", "Delete")
+            .icon(IconName::TrashBin)
+            .theme(MenuItemTheme::Danger),
+    );
+    if submenus {
+        menu.divider().items(submenu_items())
+    } else {
+        menu
+    }
+}
+
+fn nested_dropdown(id: &'static str) -> gpui::Div {
+    div()
+        .p(px(10.0))
+        .child(story_dropdown(id).items(simple_items(false)))
+}
+
+#[derive(Default)]
+struct ContextStory {
+    anchor: Option<Bounds<Pixels>>,
+    open: bool,
+}
+
+impl Render for ContextStory {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().color.line_focus;
+        div()
+            .child(
+                h_flex()
+                    .id("menu-context-story-area")
+                    .w(px(304.0))
+                    .h(px(304.0))
+                    .items_center()
+                    .justify_center()
+                    .border_2()
+                    .border_dashed()
+                    .border_color(border)
+                    .rounded(px(12.0))
+                    .child(Text::new("Right click in the area to open the menu"))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.anchor = Some(Bounds::new(
+                                event.position,
+                                size(Pixels::ZERO, Pixels::ZERO),
+                            ));
+                            this.open = true;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .when_some(self.anchor, |story, anchor| {
+                story.child(
+                    DropdownMenu::new("menu-context-story-dropdown")
+                        .anchor_to(anchor)
+                        .open(self.open)
+                        .menu(story_full_menu("menu-context-items", true))
+                        .on_open_change(cx.processor(|this: &mut ContextStory, open, _, cx| {
+                            this.open = open;
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+}
 
 /// The state of the section: which menu row is selected, and the last activated row.
 struct MenuDemo {
     selected: SharedString,
     last_action: SharedString,
+    direction_open: bool,
+    keep_direction_open: bool,
+    context_anchor: Option<Bounds<Pixels>>,
+    context_open: bool,
 }
 
 impl MenuDemo {
     fn new() -> Self {
         Self {
-            selected: "column".into(),
+            selected: "row".into(),
             last_action: "—".into(),
+            direction_open: false,
+            keep_direction_open: false,
+            context_anchor: None,
+            context_open: false,
         }
     }
 }
@@ -35,30 +226,66 @@ fn caption(text: &'static str) -> Text {
 }
 
 /// The three-row menu of the simple stories (`getSimpleMenuItems`).
-fn simple_items() -> Vec<MenuItem> {
-    vec![
-        MenuItem::new("copy", "Copy").icon(IconName::Copy),
-        MenuItem::new("move", "Move").icon(IconName::ArrowsExpand),
-        MenuItem::new("delete", "Delete")
-            .icon(IconName::TrashBin)
-            .theme(MenuItemTheme::Danger),
+fn simple_items(icons: bool) -> [MenuItem; 3] {
+    [
+        ("copy", "Copy", IconName::Copy, MenuItemTheme::Normal),
+        (
+            "move",
+            "Move",
+            IconName::ArrowsExpand,
+            MenuItemTheme::Normal,
+        ),
+        (
+            "delete",
+            "Delete",
+            IconName::TrashBin,
+            MenuItemTheme::Danger,
+        ),
     ]
+    .map(|(id, label, icon, theme)| {
+        let item = MenuItem::new(id, label).theme(theme);
+        if icons { item.icon(icon) } else { item }
+    })
 }
 
-/// The full-featured story's items, without the nested submenus (see the module docs of
-/// `components/menu.rs` for that deviation).
 fn full_featured_items() -> Vec<MenuItem> {
     vec![
         MenuItem::new("undo", "Undo")
             .icon(IconName::ArrowRotateLeft)
-            .arrow(Text::new("⌘ Z").color(TextColor::Secondary)),
+            .arrow(Hotkey::new("mod z")),
         MenuItem::new("redo", "Redo")
             .icon(IconName::ArrowRotateRight)
-            .arrow(Text::new("⌘ Y").color(TextColor::Secondary))
+            .arrow(Hotkey::new("mod y"))
             .disabled(true),
         MenuItem::new("cut", "Cut")
             .icon(IconName::Scissors)
-            .arrow(Text::new("⌘ X").color(TextColor::Secondary)),
+            .arrow(Hotkey::new("mod x")),
+    ]
+}
+
+fn submenu_items() -> [MenuItem; 2] {
+    [
+        MenuItem::new("copy-as", "Copy as").submenu(
+            Menu::new("copy-formats").items([
+                MenuItem::new("text", "Text").icon(IconName::Text),
+                MenuItem::new("video", "Video").icon(IconName::Video),
+                MenuItem::new("image", "Image")
+                    .icon(IconName::Picture)
+                    .submenu(Menu::new("image-formats").items([
+                        MenuItem::new("png", ".png"),
+                        MenuItem::new("jpg", ".jpg"),
+                        MenuItem::new("svg", ".svg"),
+                        MenuItem::new("gif", ".gif"),
+                    ])),
+                MenuItem::new("audio", "Audio").icon(IconName::MusicNote),
+            ]),
+        ),
+        MenuItem::new("share", "Share")
+            .icon(IconName::ArrowShapeTurnUpRight)
+            .submenu(Menu::new("share-options").items([
+                MenuItem::new("mail", "Mail").icon(IconName::Envelope),
+                MenuItem::new("telegram", "Telegram").icon(IconName::LogoTelegram),
+            ])),
     ]
 }
 
@@ -90,7 +317,7 @@ impl Render for MenuDemo {
         };
 
         // -- Sizes -------------------------------------------------------------------------
-        let mut sizes_row = h_flex().items_start().gap(px(28.0));
+        let mut sizes_row = h_flex().items_start().flex_wrap().gap(px(28.0));
         for size in MenuSize::ALL {
             sizes_row = sizes_row.child(
                 v_flex()
@@ -100,7 +327,7 @@ impl Render for MenuDemo {
                         div().w(px(170.0)).child(
                             Menu::new(format!("menu-size-{}", size.name()))
                                 .size(size)
-                                .items(simple_items())
+                                .items(simple_items(true))
                                 .on_select(cx.processor(
                                     move |this: &mut MenuDemo, id: SharedString, _window, cx| {
                                         this.last_action =
@@ -176,7 +403,7 @@ impl Render for MenuDemo {
         // -- DropdownMenu: closed + open ----------------------------------------------------
         let dropdown_closed = DropdownMenu::new("menu-dropdown-closed")
             .trigger(MenuTrigger::new("menu-dropdown-closed-trigger"))
-            .items(simple_items())
+            .items(simple_items(true))
             .on_select(
                 cx.processor(|this: &mut MenuDemo, id: SharedString, _window, cx| {
                     this.last_action = id.clone();
@@ -193,8 +420,8 @@ impl Render for MenuDemo {
                     .icon(IconName::TrashBin)
                     .theme(MenuItemTheme::Danger),
             )
-            .width(px(220.0))
-            .placement(PopupPlacement::BottomEnd)
+            .divider()
+            .items(submenu_items())
             .default_open(true)
             .on_select(
                 cx.processor(|this: &mut MenuDemo, id: SharedString, _window, cx| {
@@ -207,11 +434,19 @@ impl Render for MenuDemo {
             .trigger(
                 Button::new("menu-dropdown-label-trigger")
                     .label("Direction")
-                    .view(ButtonView::Outlined),
+                    .view(ButtonView::Outlined)
+                    .focusable(false),
             )
             .items(direction_items(&selected))
             .selected(Some(selected.clone()))
             .placement(PopupPlacement::BottomStart)
+            .open(self.direction_open)
+            .on_open_change(cx.processor(|this: &mut MenuDemo, open, _, cx| {
+                if open || !this.keep_direction_open {
+                    this.direction_open = open;
+                    cx.notify();
+                }
+            }))
             .on_select(
                 cx.processor(|this: &mut MenuDemo, id: SharedString, _window, cx| {
                     this.selected = id.clone();
@@ -220,27 +455,128 @@ impl Render for MenuDemo {
                 }),
             );
 
-        // Keep room for the open popup below its trigger.
-        let dropdown_column = v_flex()
-            .gap(px(16.0))
-            .child(caption("DropdownMenu"))
+        let keep_direction_open = Switch::new("keep-direction-menu-open")
+            .label("Keep Direction menu open")
+            .checked(self.keep_direction_open)
+            .on_update(cx.processor(|this: &mut MenuDemo, checked, _, cx| {
+                this.keep_direction_open = checked;
+                if !checked {
+                    this.direction_open = false;
+                }
+                cx.notify();
+            }));
+
+        let rtl_dropdown = ThemeProvider::new(theme.clone())
+            .id("menu-rtl-provider")
+            .direction(Direction::Rtl)
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(6.0))
+            .w(px(260.0))
+            .max_w_full()
+            .child(caption("Right-to-left menus"))
             .child(
-                h_flex()
-                    .gap(px(20.0))
-                    .items_center()
-                    .child(dropdown_closed)
-                    .child(dropdown_label),
+                DropdownMenu::new("menu-dropdown-rtl")
+                    .trigger(MenuTrigger::new("menu-dropdown-rtl-trigger").label("Actions"))
+                    .items(full_featured_items())
+                    .divider()
+                    .items(submenu_items())
+                    .on_select(
+                        cx.processor(|this: &mut MenuDemo, id: SharedString, _, cx| {
+                            this.last_action = id;
+                            cx.notify();
+                        }),
+                    ),
+            );
+
+        let dropdowns = h_flex()
+            .items_start()
+            .flex_wrap()
+            .gap(px(24.0))
+            .child(
+                v_flex()
+                    .w(px(440.0))
+                    .max_w_full()
+                    .gap(px(6.0))
+                    .child(caption("Nested menus"))
+                    .child(dropdown_open)
+                    .child(div().h(px(216.0))),
             )
             .child(
                 v_flex()
                     .gap(px(6.0))
-                    .child(caption("Open (full featured)"))
-                    .child(dropdown_open),
+                    .child(caption("DropdownMenu"))
+                    .child(
+                        h_flex()
+                            .gap(px(20.0))
+                            .items_center()
+                            .child(dropdown_closed)
+                            .child(dropdown_label),
+                    )
+                    .child(keep_direction_open),
             )
-            .child(div().h(px(230.0)));
+            .child(rtl_dropdown);
+
+        let context = v_flex()
+            .gap(px(6.0))
+            .child(caption("Context menu"))
+            .child(
+                h_flex()
+                    .id("menu-context-area")
+                    .w(px(300.0))
+                    .max_w_full()
+                    .h(px(300.0))
+                    .items_center()
+                    .justify_center()
+                    .border_2()
+                    .border_dashed()
+                    .border_color(theme.color.line_focus)
+                    .rounded(px(12.0))
+                    .child(Text::new("Right click in the area to open the menu"))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.context_anchor = Some(Bounds::new(
+                                event.position,
+                                size(Pixels::ZERO, Pixels::ZERO),
+                            ));
+                            this.context_open = true;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .when_some(self.context_anchor, |context, anchor| {
+                context.child(
+                    DropdownMenu::new("menu-context")
+                        .anchor_to(anchor)
+                        .open(self.context_open)
+                        .items(full_featured_items())
+                        .divider()
+                        .item(
+                            MenuItem::new("delete", "Delete")
+                                .icon(IconName::TrashBin)
+                                .theme(MenuItemTheme::Danger),
+                        )
+                        .divider()
+                        .items(submenu_items())
+                        .on_open_change(cx.processor(|this: &mut MenuDemo, open, _, cx| {
+                            this.context_open = open;
+                            cx.notify();
+                        }))
+                        .on_select(
+                            cx.processor(|this: &mut MenuDemo, id: SharedString, _, cx| {
+                                this.last_action = id;
+                                cx.notify();
+                            }),
+                        ),
+                )
+            });
 
         v_flex()
             .gap(px(24.0))
+            .child(dropdowns)
+            .child(context)
             .child(
                 v_flex()
                     .gap(px(6.0))
@@ -268,26 +604,44 @@ impl Render for MenuDemo {
                             .gap(px(6.0))
                             .child(caption("Groups · dividers · selection"))
                             .child(groups),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(48.0))
-                    .child(dropdown_column)
+                    )
                     .child(
                         v_flex()
                             .gap(px(6.0))
-                            .child(caption("Separated rows"))
+                            .child(caption("Scrollable menu"))
                             .child(card(
-                                div().w(px(220.0)).child(
-                                    Menu::new("menu-divider-only")
-                                        .item(MenuItem::new("one", "First action"))
-                                        .divider()
-                                        .item(MenuItem::new("two", "Second action")),
+                                div().w(px(240.0)).child(
+                                    Menu::new("menu-scrollable")
+                                        .max_height(px(144.0))
+                                        .items((1..=16).map(|index| {
+                                            MenuItem::new(
+                                                format!("action-{index}"),
+                                                format!("Action {index}"),
+                                            )
+                                            .disabled(index == 2)
+                                        }))
+                                        .on_select(cx.processor(
+                                            |this: &mut MenuDemo, id: SharedString, _, cx| {
+                                                this.last_action = id;
+                                                cx.notify();
+                                            },
+                                        )),
                                 ),
                             )),
                     ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(6.0))
+                    .child(caption("Separated rows"))
+                    .child(card(
+                        div().w(px(220.0)).child(
+                            Menu::new("menu-divider-only")
+                                .item(MenuItem::new("one", "First action"))
+                                .divider()
+                                .item(MenuItem::new("two", "Second action")),
+                        ),
+                    )),
             )
             .child(
                 Text::new(format!("Last activated row: {last_action}"))

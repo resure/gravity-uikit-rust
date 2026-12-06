@@ -7,10 +7,8 @@
 //! block: `.g-placeholder-container`.
 //!
 //! Deviations from the web component:
-//! * Gravity accepts an image `src` (rendered as `<img>`) or any React node. GPUI has no URL
-//!   images inside the component, so the image is any [`IntoElement`] (image/*element*). The
-//!   container reserves Gravity's image width (row) / max height (column), but the element
-//!   itself must choose its own intrinsic size — the gallery draws a simple placeholder block.
+//! * Use [`PlaceholderContainer::from_image`] for a GPUI image source or
+//!   [`PlaceholderContainer::new`] for a custom image element.
 //! * The optional container `id` does not exist in Gravity; it is only used to build stable
 //!   element ids for focus tracking of the action buttons when an action has no id.
 //! * Actions are constructed with [`PlaceholderAction`] so they render as Gravity [`Button`]s;
@@ -32,12 +30,15 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    Styled, TextAlign, Window, div, px,
+    StyleRefinement, Styled, TextAlign, Window, div, img, px,
 };
 
-use crate::components::button::{Button, ButtonPin, ButtonSize, ButtonView};
-use crate::theme::{ActiveTheme, spacing};
-use crate::typography::{Text, TextStyled, TextVariant};
+use crate::components::button::{
+    Button, ButtonIcon, ButtonPin, ButtonSize, ButtonView, ButtonWidth,
+};
+use crate::styling::StyledExt as _;
+use crate::theme::{ActiveTheme, direction, spacing};
+use crate::typography::{TextStyled, TextVariant};
 
 /// The size of a placeholder, mirroring Gravity's `size` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -182,6 +183,9 @@ pub struct PlaceholderAction {
     text: SharedString,
     view: ButtonView,
     size: ButtonSize,
+    width: ButtonWidth,
+    start_icon: Option<ButtonIcon>,
+    end_icon: Option<ButtonIcon>,
     pin: ButtonPin,
     disabled: bool,
     loading: bool,
@@ -196,6 +200,9 @@ impl PlaceholderAction {
             text: text.into(),
             view: ButtonView::Normal,
             size: ButtonSize::M,
+            width: ButtonWidth::Auto,
+            start_icon: None,
+            end_icon: None,
             pin: ButtonPin::RoundRound,
             disabled: false,
             loading: false,
@@ -218,6 +225,24 @@ impl PlaceholderAction {
     /// The button size (`ButtonProps['size']`).
     pub fn size(mut self, size: ButtonSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// The action button width.
+    pub fn width(mut self, width: ButtonWidth) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// An icon before the action text.
+    pub fn start_icon(mut self, icon: impl Into<ButtonIcon>) -> Self {
+        self.start_icon = Some(icon.into());
+        self
+    }
+
+    /// An icon after the action text.
+    pub fn end_icon(mut self, icon: impl Into<ButtonIcon>) -> Self {
+        self.end_icon = Some(icon.into());
         self
     }
 
@@ -257,9 +282,12 @@ impl PlaceholderAction {
             .label(self.text)
             .view(self.view)
             .size(self.size)
+            .width(self.width)
             .pin(self.pin)
             .disabled(self.disabled)
-            .loading(self.loading);
+            .loading(self.loading)
+            .when_some(self.start_icon, Button::start_icon)
+            .when_some(self.end_icon, Button::end_icon);
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
@@ -267,13 +295,18 @@ impl PlaceholderAction {
     }
 }
 
+enum PlaceholderImage {
+    Element(AnyElement),
+    Source(gpui::ImageSource),
+}
+
 /// A Gravity placeholder container (empty state).
 #[derive(IntoElement)]
 pub struct PlaceholderContainer {
     id: Option<SharedString>,
-    image: Option<AnyElement>,
-    title: Option<SharedString>,
-    description: Option<SharedString>,
+    image: PlaceholderImage,
+    title: Option<AnyElement>,
+    description: Option<AnyElement>,
     content: Option<AnyElement>,
     actions: Vec<PlaceholderAction>,
     custom_actions: Option<AnyElement>,
@@ -281,14 +314,24 @@ pub struct PlaceholderContainer {
     direction: PlaceholderDirection,
     align: PlaceholderAlign,
     max_width: Option<Pixels>,
+    body_style: Option<Box<StyleRefinement>>,
 }
 
 impl PlaceholderContainer {
     /// A placeholder showing `image` (Gravity's required `image` prop).
     pub fn new(image: impl IntoElement) -> Self {
+        Self::with_image(PlaceholderImage::Element(image.into_any_element()))
+    }
+
+    /// A placeholder displaying a GPUI image source in Gravity's image slot.
+    pub fn from_image(source: impl Into<gpui::ImageSource>) -> Self {
+        Self::with_image(PlaceholderImage::Source(source.into()))
+    }
+
+    fn with_image(image: PlaceholderImage) -> Self {
         Self {
             id: None,
-            image: Some(image.into_any_element()),
+            image,
             title: None,
             description: None,
             content: None,
@@ -298,6 +341,7 @@ impl PlaceholderContainer {
             direction: PlaceholderDirection::Row,
             align: PlaceholderAlign::Center,
             max_width: None,
+            body_style: None,
         }
     }
 
@@ -310,13 +354,27 @@ impl PlaceholderContainer {
 
     /// The title above the description (`title`).
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
+        let title = title.into();
+        self.title = (!title.is_empty()).then(|| title.into_any_element());
+        self
+    }
+
+    /// A custom title node with the placeholder size's inherited heading style.
+    pub fn title_element(mut self, title: impl IntoElement) -> Self {
+        self.title = Some(title.into_any_element());
         self
     }
 
     /// The description text (`description`).
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
+        let description = description.into();
+        self.description = (!description.is_empty()).then(|| description.into_any_element());
+        self
+    }
+
+    /// A custom description node.
+    pub fn description_element(mut self, description: impl IntoElement) -> Self {
+        self.description = Some(description.into_any_element());
         self
     }
 
@@ -361,6 +419,12 @@ impl PlaceholderContainer {
         self.max_width = Some(max_width.into());
         self
     }
+
+    /// Applies styles to the body that holds the image and content.
+    pub fn body_style(mut self, style: StyleRefinement) -> Self {
+        self.body_style = Some(Box::new(style));
+        self
+    }
 }
 
 impl RenderOnce for PlaceholderContainer {
@@ -368,32 +432,28 @@ impl RenderOnce for PlaceholderContainer {
         let theme = cx.theme().clone();
         let theme = &theme;
         let row = self.direction == PlaceholderDirection::Row;
+        let rtl = direction(cx).is_rtl();
         let padding = self.size.padding(self.direction);
         let prefix: SharedString = self.id.clone().unwrap_or_else(|| "placeholder".into());
 
-        let mut root = div()
+        let root = div()
             .flex()
+            .when(rtl, Styled::flex_row_reverse)
             .w_full()
             .items_center()
             .p(padding)
-            .text_metrics(theme.typography.body_1, theme)
-            .text_color(theme.color.text_primary);
-        if row {
-            root = root.flex_row();
-        } else {
-            root = root.flex_col();
-        }
-        match self.align {
-            PlaceholderAlign::Center => root = root.justify_center(),
-            PlaceholderAlign::Left => root = root.justify_start(),
-        }
+            .text_variant(TextVariant::Body1, theme)
+            .text_color(theme.color.text_primary)
+            .when(self.align == PlaceholderAlign::Center, |root| {
+                root.justify_center()
+            });
 
         let body_max_width = self
             .max_width
             .unwrap_or_else(|| self.size.body_max_width(self.direction));
-        let mut body = div().flex().items_center().max_w(body_max_width);
+        let mut body = div().flex().items_center().min_w_0().max_w(body_max_width);
         if row {
-            body = body.flex_row();
+            body = body.when(rtl, Styled::flex_row_reverse);
         } else {
             body = body.flex_col();
         }
@@ -408,10 +468,16 @@ impl RenderOnce for PlaceholderContainer {
         } else {
             image = image.max_h(self.size.image_size());
         }
-        if let Some(image_element) = self.image {
-            image = image.child(image_element);
-        }
-        body = body.child(image);
+        let image_element = match self.image {
+            PlaceholderImage::Element(element) => element,
+            PlaceholderImage::Source(source) => img(source)
+                .when(row, |image| image.max_w(self.size.image_size()))
+                .when(!row, |image| image.max_h(self.size.image_size()))
+                .into_any_element(),
+        };
+        body = body
+            .when_some(self.body_style, |body, style| body.refine_style(&style))
+            .child(image.child(image_element));
 
         // The content column.
         let mut content = div()
@@ -419,21 +485,28 @@ impl RenderOnce for PlaceholderContainer {
             .flex_col()
             .justify_center()
             .flex_grow()
-            // A zero flex basis makes the content column exactly fill the body's remaining
-            // inline space (CSS `flex-grow` with the body's max-width applied), so its
-            // full-width children can wrap inside the body instead of overflowing it.
-            .flex_basis(px(0.0))
-            .min_w(px(0.0));
+            .flex_basis(Pixels::ZERO)
+            .min_w_0();
         if row {
             content = content
-                .items_start()
-                .ml(self.size.content_offset())
+                .when_else(
+                    rtl,
+                    |content| {
+                        content
+                            .items_end()
+                            .text_right()
+                            .mr(self.size.content_offset())
+                    },
+                    |content| content.items_start().ml(self.size.content_offset()),
+                )
                 .when_some(self.size.content_min_height(), |content, height| {
                     content.min_h(height)
                 });
         } else {
             content = content
                 .items_center()
+                .max_w_full()
+                .flex_shrink_0()
                 .text_align(TextAlign::Center)
                 .mt(spacing::X5);
         }
@@ -441,41 +514,38 @@ impl RenderOnce for PlaceholderContainer {
         if let Some(custom_content) = self.content {
             content = content.child(custom_content);
         } else {
-            // `align-items: flex-start` (row) / `center` (column) makes the children
-            // fit-content sized; the full-width wrappers reproduce CSS's fit-content cap at the
-            // content column width, so long titles and descriptions wrap instead of overflowing
-            // the content column.
-            if let Some(title) = self.title {
-                content = content.child(
-                    div()
-                        .w_full()
-                        .child(Text::new(title).variant(self.size.title_variant())),
-                );
-            }
-            if let Some(description) = self.description {
-                content = content.child(
-                    div().w_full().mt(self.size.description_gap()).child(
-                        Text::new(description)
-                            .variant(TextVariant::Body1)
-                            .align(if row {
-                                TextAlign::Left
-                            } else {
-                                TextAlign::Center
-                            }),
-                    ),
-                );
-            }
+            content = content
+                .when_some(self.title, |content, title| {
+                    content.child(
+                        div()
+                            .w_full()
+                            .text_variant(self.size.title_variant(), theme)
+                            .child(title),
+                    )
+                })
+                .when_some(self.description, |content, description| {
+                    content.child(
+                        div()
+                            .w_full()
+                            .mt(self.size.description_gap())
+                            .child(description),
+                    )
+                });
         }
 
         // The actions row.
-        if !self.actions.is_empty() {
-            let mut actions = div().flex().flex_row().mt(spacing::X5).gap(spacing::X5);
+        if let Some(custom_actions) = self.custom_actions {
+            content = content.child(custom_actions);
+        } else if !self.actions.is_empty() {
+            let mut actions = div()
+                .flex()
+                .when(rtl, Styled::flex_row_reverse)
+                .mt(spacing::X5)
+                .gap(spacing::X5);
             for (index, action) in self.actions.into_iter().enumerate() {
                 actions = actions.child(action.render(prefix.as_ref(), index));
             }
             content = content.child(actions);
-        } else if let Some(custom_actions) = self.custom_actions {
-            content = content.child(div().mt(spacing::X5).child(custom_actions));
         }
 
         root.child(body.child(content))

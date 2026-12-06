@@ -21,38 +21,51 @@
 //! # }
 //! ```
 //!
-//! The drawer is painted by a deferred window-level draw, so it covers the whole window and is
-//! not clipped by scroll containers, no matter where in the tree it is rendered.
+//! The default drawer covers the window. Use [`Drawer::container`] for Gravity's inline variant.
 //!
 //! # Deviations from the web component
 //!
-//! * Pointer resizing (`resizable`/`minSize`/`maxSize`/`onResize*`) and the resizer handle are
-//!   not implemented; pick the size with [`Drawer::size`].
-//! * The slide-in transition is omitted (no CSS transitions in GPUI overlays).
-//! * `hideVeil`, `disableModal`, `disablePortal`, `container` and the ARIA props have no GPUI
-//!   equivalent; the veil is always rendered and the panel is always focus-managed.
+//! * Browser ARIA attributes have no GPUI equivalent.
 //! * `disableLayer` is irrelevant (there is no layer manager).
 
-use std::{fmt, rc::Rc};
-
-use gpui::{
-    AnyElement, App, ElementId, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, RenderOnce, Window, div, prelude::*, px,
+use std::{
+    fmt,
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
-use crate::components::overlay::{is_escape, layer, sync_overlay_focus, window_layer};
-use crate::theme::ActiveTheme;
+use gpui::{
+    AnyElement, App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, Entity,
+    FocusHandle, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce,
+    ScrollHandle, Size, Style, Window, canvas, div, point, prelude::*, px,
+};
+
+use crate::components::overlay::{
+    FloatingMotion, InlineLayer, LayerFocus, OverlayEasing, OverlayFocusOptions, OverlayScope,
+    OverlayTransition, TransitionHandler, is_escape, layer, overlay_is_hidden, sync_overlay_focus,
+    window_layer, with_hidden_overlay,
+};
+use crate::components::scrollbar::{
+    horizontal_scroll_origin, overlay_scroll, scroll_panel_on_key, two_axis_scroll_region,
+};
+use crate::theme::{ActiveTheme, Direction, direction};
 
 /// Gravity's default drawer size (`DRAWER_ITEM_INITIAL_SIZE`).
 pub const DRAWER_DEFAULT_SIZE: Pixels = px(400.0);
 
+const MIN_SIZE: Pixels = px(200.0);
+const MAX_SIZE: Pixels = px(800.0);
+const RESIZER_SIZE: Pixels = px(8.0);
+const SLIDE_DURATION: Duration = Duration::from_millis(300);
+
 /// The edge a [`Drawer`] is attached to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DrawerPlacement {
-    /// Slide in from the left (Gravity default).
+    /// Anchor to the inline start (Gravity `left`, the default).
     #[default]
     Left,
-    /// Slide in from the right.
+    /// Anchor to the inline end (Gravity `right`).
     Right,
     /// Drop down from the top.
     Top,
@@ -74,9 +87,131 @@ impl DrawerPlacement {
     fn is_horizontal(self) -> bool {
         matches!(self, Self::Left | Self::Right)
     }
+
+    fn physical_edge(self, direction: Direction) -> Self {
+        match self {
+            Self::Left if direction.is_rtl() => Self::Right,
+            Self::Right if direction.is_rtl() => Self::Left,
+            _ => self,
+        }
+    }
+
+    fn coordinate(self, point: Point<Pixels>) -> Pixels {
+        if self.is_horizontal() {
+            point.x
+        } else {
+            point.y
+        }
+    }
+
+    fn resize_delta(self, start: Pixels, current: Pixels) -> Pixels {
+        match self {
+            Self::Left | Self::Top => current - start,
+            Self::Right | Self::Bottom => start - current,
+        }
+    }
 }
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+type ResizeHandler = Rc<dyn Fn(Pixels, &mut Window, &mut App) + 'static>;
+
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    placement: DrawerPlacement,
+    edge: DrawerPlacement,
+    pointer: Pixels,
+    initial_size: Pixels,
+    size: Pixels,
+}
+
+#[derive(Default)]
+struct DrawerResizeState {
+    size: Option<Pixels>,
+    controlled_size: Option<Pixels>,
+    drag: Option<ResizeDrag>,
+    viewport: Option<Size<Pixels>>,
+}
+
+#[derive(Clone)]
+struct DrawerResizer {
+    state: Entity<DrawerResizeState>,
+    range: (Pixels, Pixels),
+    viewport_extent: Pixels,
+    controlled_size: Option<Pixels>,
+    on_resize: Option<ResizeHandler>,
+    on_end: Option<ResizeHandler>,
+}
+
+impl DrawerResizer {
+    fn update(
+        &self,
+        position: Option<Point<Pixels>>,
+        finish: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(drag) = self.state.read(cx).drag else {
+            return false;
+        };
+        let (min, max) = self.range;
+        let size = position.map_or(drag.size, |position| {
+            let delta = drag
+                .placement
+                .resize_delta(drag.pointer, drag.placement.coordinate(position));
+            (drag.initial_size + delta)
+                .min(self.viewport_extent)
+                .clamp(min, max)
+        });
+        if finish || size != drag.size {
+            self.state.update(cx, |state, _| {
+                if finish {
+                    state.size = Some(self.controlled_size.unwrap_or(size));
+                    state.drag = None;
+                } else if let Some(drag) = &mut state.drag {
+                    drag.size = size;
+                }
+            });
+            if size != drag.size
+                && let Some(handler) = &self.on_resize
+            {
+                handler(size, window, cx);
+            }
+            if finish && let Some(handler) = &self.on_end {
+                handler(size, window, cx);
+            }
+            window.refresh();
+        }
+        true
+    }
+
+    fn listen(self) -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let movement = self.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    let pressed = event.pressed_button == Some(MouseButton::Left);
+                    if phase == DispatchPhase::Capture
+                        && movement.update(pressed.then_some(event.position), !pressed, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                });
+                let release = self.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.button == MouseButton::Left
+                        && release.update(Some(event.position), true, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+}
 
 /// A Gravity drawer (side panel).
 #[derive(IntoElement)]
@@ -85,7 +220,20 @@ pub struct Drawer {
     open: bool,
     on_close: Option<CloseHandler>,
     placement: DrawerPlacement,
-    size: Pixels,
+    container: Option<Bounds<Pixels>>,
+    size: Option<Pixels>,
+    resizable: bool,
+    min_size: Pixels,
+    max_size: Pixels,
+    on_resize_start: Option<ResizeHandler>,
+    on_resize: Option<ResizeHandler>,
+    on_resize_end: Option<ResizeHandler>,
+    hide_veil: bool,
+    trap_focus: bool,
+    initial_focus: Option<FocusHandle>,
+    keep_mounted: bool,
+    disable_transition: bool,
+    on_transition: Option<TransitionHandler>,
     dismissible: bool,
     close_on_escape: bool,
     scrollable: bool,
@@ -111,7 +259,20 @@ impl Drawer {
             open: false,
             on_close: None,
             placement: DrawerPlacement::Left,
-            size: DRAWER_DEFAULT_SIZE,
+            container: None,
+            size: None,
+            resizable: false,
+            min_size: MIN_SIZE,
+            max_size: MAX_SIZE,
+            on_resize_start: None,
+            on_resize: None,
+            on_resize_end: None,
+            hide_veil: false,
+            trap_focus: true,
+            initial_focus: None,
+            keep_mounted: false,
+            disable_transition: false,
+            on_transition: None,
             dismissible: true,
             close_on_escape: true,
             scrollable: false,
@@ -138,9 +299,96 @@ impl Drawer {
         self
     }
 
+    /// Positions the drawer and veil within measured window-space bounds (Gravity `disablePortal`).
+    pub fn container(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.container = Some(bounds);
+        self
+    }
+
     /// The panel width (left/right) or height (top/bottom) in pixels.
     pub fn size(mut self, size: impl Into<Pixels>) -> Self {
-        self.size = size.into();
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Shows the drag handle on the exposed edge (Gravity `resizable`).
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+
+    /// Minimum content size while resizable (Gravity `minSize`).
+    pub fn min_size(mut self, size: impl Into<Pixels>) -> Self {
+        self.min_size = size.into();
+        self
+    }
+
+    /// Maximum content size while resizable (Gravity `maxSize`).
+    pub fn max_size(mut self, size: impl Into<Pixels>) -> Self {
+        self.max_size = size.into();
+        self
+    }
+
+    /// Reports the content size at the start of a pointer resize.
+    pub fn on_resize_start(
+        mut self,
+        handler: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_resize_start = Some(Rc::new(handler));
+        self
+    }
+
+    /// Reports size changes during a drag or when the viewport becomes smaller than the drawer.
+    pub fn on_resize(mut self, handler: impl Fn(Pixels, &mut Window, &mut App) + 'static) -> Self {
+        self.on_resize = Some(Rc::new(handler));
+        self
+    }
+
+    /// Reports the final size after a drag or a viewport resize that constrains the drawer.
+    pub fn on_resize_end(
+        mut self,
+        handler: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_resize_end = Some(Rc::new(handler));
+        self
+    }
+
+    /// Hide the veil and leave controls outside the drawer interactive (Gravity `hideVeil`).
+    pub fn hide_veil(mut self, hide_veil: bool) -> Self {
+        self.hide_veil = hide_veil;
+        self
+    }
+
+    /// Keep Tab inside the drawer (the inverse of Gravity `disableModal`).
+    pub fn trap_focus(mut self, trap: bool) -> Self {
+        self.trap_focus = trap;
+        self
+    }
+
+    /// Focus a control inside the drawer when it opens.
+    pub fn initial_focus(mut self, handle: FocusHandle) -> Self {
+        self.initial_focus = Some(handle);
+        self
+    }
+
+    /// Retain the drawer content and its state while closed (Gravity `keepMounted`).
+    pub fn keep_mounted(mut self, keep_mounted: bool) -> Self {
+        self.keep_mounted = keep_mounted;
+        self
+    }
+
+    /// Skip the slide and veil transition (Gravity `disableTransition`).
+    pub fn disable_transition(mut self, disable_transition: bool) -> Self {
+        self.disable_transition = disable_transition;
+        self
+    }
+
+    /// Receives opening, opened, closing, and closed notifications.
+    pub fn on_transition(
+        mut self,
+        handler: impl Fn(OverlayTransition, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_transition = Some(Rc::new(handler));
         self
     }
 
@@ -156,7 +404,7 @@ impl Drawer {
         self
     }
 
-    /// Make the panel content scrollable (Gravity `contentOverflow: 'auto'`).
+    /// Scroll overflowing content in both axes (Gravity `contentOverflow: 'auto'`).
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
         self
@@ -176,50 +424,306 @@ impl RenderOnce for Drawer {
             open,
             on_close,
             placement,
+            container,
             size,
+            resizable,
+            min_size,
+            max_size,
+            on_resize_start,
+            on_resize,
+            on_resize_end,
+            hide_veil,
+            trap_focus,
+            initial_focus,
+            keep_mounted,
+            disable_transition,
+            on_transition,
             dismissible,
             close_on_escape,
             scrollable,
             children,
         } = self;
 
-        let focus_handle = sync_overlay_focus(
+        let hidden_by_ancestor = overlay_is_hidden();
+        let keep_mounted = keep_mounted || (hidden_by_ancestor && open);
+        let open = open && !hidden_by_ancestor;
+        let focus = sync_overlay_focus(
             ElementId::Name(format!("{id}-focus").into()),
             open,
+            OverlayFocusOptions {
+                trap: trap_focus,
+                initial: initial_focus,
+                ..OverlayFocusOptions::default()
+            },
             window,
             cx,
         );
 
-        if !open {
-            return div().into_any_element();
-        }
+        let motion =
+            window.use_keyed_state(ElementId::Name(format!("{id}-slide").into()), cx, |_, _| {
+                FloatingMotion::default()
+            });
+        let frame = motion.update(cx, |motion, _| {
+            motion.update(
+                open,
+                !hidden_by_ancestor && !disable_transition && (open || !children.is_empty()),
+                Instant::now(),
+                SLIDE_DURATION,
+                OverlayEasing::Ease,
+            )
+        });
+        frame.schedule(window, move |cx| {
+            motion.update(cx, |motion, _| motion.ready_to_open())
+        });
+        let progress = frame.progress;
+        let visible = open || progress > 0.0;
+        let keep_mounted = keep_mounted || frame.moving;
+        frame.notify(on_transition, window, cx);
 
-        let theme = cx.theme();
-
-        let mut panel = div()
-            .id(ElementId::Name(format!("{id}-panel").into()))
-            .absolute()
-            .bg(theme.color.base_background)
-            .occlude()
-            .track_focus(&focus_handle)
-            .flex()
-            .flex_col();
-
-        panel = match placement {
-            DrawerPlacement::Left => panel.left_0().top_0().bottom_0().w(size),
-            DrawerPlacement::Right => panel.right_0().top_0().bottom_0().w(size),
-            DrawerPlacement::Top => panel.left_0().right_0().top_0().h(size),
-            DrawerPlacement::Bottom => panel.left_0().right_0().bottom_0().h(size),
-        };
-
-        if let Some(handler) = on_close.clone() {
-            if close_on_escape {
-                panel = panel.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if is_escape(event) {
-                        handler(window, cx);
+        let direction = direction(cx);
+        let edge = placement.physical_edge(direction);
+        let resize_state = if resizable {
+            let state = window.use_keyed_state(
+                ElementId::Name(format!("{id}-resize").into()),
+                cx,
+                |_, _| DrawerResizeState::default(),
+            );
+            let current = state.read(cx);
+            let drag_changed = current
+                .drag
+                .is_some_and(|drag| !open || drag.placement != placement || drag.edge != edge);
+            if drag_changed || (!visible && current.viewport.is_some()) {
+                state.update(cx, |state, _| {
+                    if drag_changed {
+                        state.drag = None;
+                    }
+                    if !visible {
+                        state.viewport = None;
                     }
                 });
             }
+            Some(state)
+        } else {
+            None
+        };
+        if !visible && !keep_mounted {
+            return div().into_any_element();
+        }
+
+        let mut content_size = size.unwrap_or(DRAWER_DEFAULT_SIZE);
+        let mut resizer = None;
+        let gutter = if resizable { RESIZER_SIZE } else { px(0.0) };
+        let theme = cx.theme();
+        let veil = Hsla::from(theme.color.sfx_veil).opacity(progress);
+        let rail_color = theme.color.base_generic;
+        let handle_color = theme.color.line_generic;
+        let handle_hover = theme.color.line_generic_hover;
+        let panel_background = theme.color.base_background;
+        let shadow = theme.shadows.float.clone();
+
+        if let Some(state) = resize_state {
+            let viewport = container.map_or_else(|| window.viewport_size(), |bounds| bounds.size);
+            let space = if placement.is_horizontal() {
+                viewport.width
+            } else {
+                viewport.height
+            };
+            let max = max_size.max(px(0.0));
+            let min = min_size.clamp(px(0.0), max);
+            let current = state.read(cx);
+            let controlled_size_changed = current.drag.is_none() && current.controlled_size != size;
+            let internal_size = if controlled_size_changed {
+                size.or(current.size)
+            } else {
+                current.size
+            }
+            .unwrap_or(DRAWER_DEFAULT_SIZE);
+            let viewport_changed = visible && current.viewport != Some(viewport);
+            let constrained =
+                viewport_changed && current.viewport.is_some() && space < internal_size;
+            let internal_size = if constrained {
+                space.max(min)
+            } else {
+                internal_size
+            };
+            if viewport_changed || controlled_size_changed {
+                state.update(cx, |state, _| {
+                    state.viewport = visible.then_some(viewport);
+                    state.size = Some(internal_size);
+                    if controlled_size_changed {
+                        state.controlled_size = size;
+                    }
+                });
+            }
+            if constrained && (on_resize.is_some() || on_resize_end.is_some()) {
+                let resize = on_resize.clone();
+                let end = on_resize_end.clone();
+                window.defer(cx, move |window, cx| {
+                    if let Some(resize) = resize {
+                        resize(space, window, cx);
+                    }
+                    if let Some(end) = end {
+                        end(space, window, cx);
+                    }
+                });
+            }
+            let started_size = internal_size.min(space).clamp(min, max);
+            content_size = state
+                .read(cx)
+                .drag
+                .map_or_else(|| size.unwrap_or(internal_size), |drag| drag.size)
+                .clamp(min, max)
+                .min((space - gutter).max(px(0.0)));
+
+            let mut rail = div()
+                .id(ElementId::Name(format!("{id}-resize-handle").into()))
+                .absolute()
+                .group(format!("{id}-resize-group"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rail_color)
+                .cursor(if placement.is_horizontal() {
+                    CursorStyle::ResizeLeftRight
+                } else {
+                    CursorStyle::ResizeUpDown
+                })
+                .child(
+                    div()
+                        .w(if placement.is_horizontal() {
+                            px(2.0)
+                        } else {
+                            px(28.0)
+                        })
+                        .h(if placement.is_horizontal() {
+                            px(28.0)
+                        } else {
+                            px(2.0)
+                        })
+                        .rounded(px(2.0))
+                        .bg(handle_color)
+                        .group_hover(format!("{id}-resize-group"), |style| style.bg(handle_hover)),
+                );
+            rail = match edge {
+                DrawerPlacement::Left => rail.top_0().bottom_0().right_0().w(gutter),
+                DrawerPlacement::Right => rail.top_0().bottom_0().left_0().w(gutter),
+                DrawerPlacement::Top => rail.left_0().right_0().bottom_0().h(gutter),
+                DrawerPlacement::Bottom => rail.left_0().right_0().top_0().h(gutter),
+            };
+            if open {
+                let drag_state = state.clone();
+                rail = rail
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        drag_state.update(cx, |state, _| {
+                            state.drag = Some(ResizeDrag {
+                                placement,
+                                edge,
+                                pointer: placement.coordinate(event.position),
+                                initial_size: internal_size,
+                                size: started_size,
+                            });
+                        });
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if let Some(handler) = &on_resize_start {
+                            handler(started_size, window, cx);
+                        }
+                        window.refresh();
+                    })
+                    .child(
+                        DrawerResizer {
+                            state,
+                            range: (min, max),
+                            viewport_extent: space,
+                            controlled_size: size,
+                            on_resize,
+                            on_end: on_resize_end,
+                        }
+                        .listen(),
+                    );
+            }
+            resizer = Some(rail);
+        }
+
+        if let Some(bounds) = container {
+            let extent = if placement.is_horizontal() {
+                bounds.size.width
+            } else {
+                bounds.size.height
+            };
+            content_size = content_size.min((extent - gutter).max(px(0.0)));
+        }
+        let panel_size = content_size + gutter;
+        // Drawer.scss uses the placement class for the translation sign in both directions.
+        let offset = if edge == placement {
+            panel_size * (progress - 1.0)
+        } else {
+            panel_size * (1.0 - progress)
+        };
+        let mut panel = div()
+            .id(ElementId::Name(format!("{id}-panel").into()))
+            .absolute()
+            .bg(panel_background)
+            .occlude()
+            .flex()
+            .flex_col()
+            .when(hide_veil, |panel| panel.shadow(shadow))
+            .when(open, |panel| panel.track_focus(&focus.surface))
+            .when(!open, |panel| {
+                panel
+                    .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
+            });
+
+        panel = match edge {
+            DrawerPlacement::Left => panel
+                .left(offset)
+                .top_0()
+                .bottom_0()
+                .w(panel_size)
+                .pr(gutter),
+            DrawerPlacement::Right => panel
+                .right(offset)
+                .top_0()
+                .bottom_0()
+                .w(panel_size)
+                .pl(gutter),
+            DrawerPlacement::Top => panel
+                .left_0()
+                .right_0()
+                .top(offset)
+                .h(panel_size)
+                .pb(gutter),
+            DrawerPlacement::Bottom => panel
+                .left_0()
+                .right_0()
+                .bottom(offset)
+                .h(panel_size)
+                .pt(gutter),
+        };
+
+        if open
+            && close_on_escape
+            && let Some(handler) = on_close.clone()
+        {
+            panel = panel.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if is_escape(event) {
+                    cx.stop_propagation();
+                    handler(window, cx);
+                }
+            });
+        }
+
+        if open
+            && hide_veil
+            && dismissible
+            && let Some(handler) = on_close.clone()
+        {
+            panel = panel.on_mouse_down_out(move |event, window, cx| {
+                if event.button == MouseButton::Left {
+                    handler(window, cx);
+                }
+            });
         }
 
         let mut content = div()
@@ -229,29 +733,207 @@ impl RenderOnce for Drawer {
             .flex_col()
             .children(children);
         if scrollable {
-            content = if placement.is_horizontal() {
-                content.overflow_y_scroll()
-            } else {
-                content.overflow_scroll()
-            };
+            let (scroll, scrollbar) = overlay_scroll(&id, window, cx);
+            let scroll_direction = window.use_keyed_state(
+                ElementId::Name(format!("{id}-scroll-direction").into()),
+                cx,
+                |_, _| None,
+            );
+            let previous_direction = *scroll_direction.read(cx);
+            if previous_direction != Some(direction) {
+                scroll_direction.update(cx, |previous, _| *previous = Some(direction));
+            }
+            let key_scroll = scroll.clone();
+            let key_focus = focus.surface.clone();
+            content = content.overflow_scroll().track_scroll(&scroll);
+            content.style().allow_concurrent_scroll = Some(true);
+            panel = panel
+                .on_key_down(move |event, window, cx| {
+                    scroll_panel_on_key(&key_scroll, event, window, cx);
+                    if key_focus.is_focused(window) {
+                        scroll_drawer_horizontally(&key_scroll, event, window, cx);
+                    }
+                })
+                .child(
+                    two_axis_scroll_region(
+                        content,
+                        scroll.clone(),
+                        scrollbar,
+                        cx.theme(),
+                        direction,
+                        Pixels::ZERO,
+                    )
+                    .size_full()
+                    .child(horizontal_scroll_origin(
+                        &scroll,
+                        previous_direction,
+                        direction,
+                    )),
+                );
+        } else {
+            panel = panel.child(content);
         }
-        panel = panel.child(content);
+        panel = panel.children(resizer);
 
-        let veil: Hsla = theme.color.sfx_veil.into();
-        let mut backdrop = div()
-            .id(ElementId::Name(format!("{id}-backdrop").into()))
-            .size_full()
-            .bg(veil);
-        if dismissible {
-            if let Some(handler) = on_close {
-                backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        let mut backdrop = div().size_full();
+        if !hide_veil {
+            let mut veil = div()
+                .id(ElementId::Name(format!("{id}-backdrop").into()))
+                .absolute()
+                .inset_0()
+                .bg(veil)
+                .occlude();
+            if open
+                && dismissible
+                && let Some(handler) = on_close
+            {
+                veil = veil.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
                     handler(window, cx);
                 });
             }
+            backdrop = backdrop.child(veil);
         }
-        backdrop = backdrop.child(panel);
 
-        window_layer(window, layer::DRAWER, backdrop).into_any_element()
+        let backdrop = backdrop.child(panel);
+        let focus = open.then_some(focus);
+        if let Some(bounds) = container {
+            ContainedDrawer {
+                id: ElementId::Name(id.into()),
+                bounds,
+                hidden: !visible,
+                focus,
+                surface: Some(
+                    backdrop
+                        .w(bounds.size.width)
+                        .h(bounds.size.height)
+                        .into_any_element(),
+                ),
+            }
+            .into_any_element()
+        } else {
+            window_layer(id, layer::DRAWER, focus, backdrop)
+                .hide(!visible)
+                .into_any_element()
+        }
+    }
+}
+
+struct ContainedDrawer {
+    id: ElementId,
+    bounds: Bounds<Pixels>,
+    hidden: bool,
+    focus: Option<OverlayScope>,
+    surface: Option<AnyElement>,
+}
+
+impl IntoElement for ContainedDrawer {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for ContainedDrawer {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = Option<InlineLayer>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let layout = with_hidden_overlay(self.hidden, || {
+            self.surface.as_mut().unwrap().request_layout(window, cx)
+        });
+        (window.request_layout(Style::default(), [], cx), layout)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        layout: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        if self.hidden {
+            return None;
+        }
+        window.compute_layout(*layout, self.bounds.size.into(), cx);
+        let focus = self.focus.take().map(|scope| LayerFocus {
+            handle: scope.surface,
+            guards: scope.guards,
+            tab_order: None,
+        });
+        let bounds = self.bounds;
+        let offset = bounds.origin - window.layout_bounds(*layout).origin + window.element_offset();
+        let surface = self.surface.take().unwrap();
+        Some(
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                InlineLayer::prepaint(surface, bounds, offset, focus, window, cx)
+            }),
+        )
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        layer: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(layer) = layer {
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: self.bounds,
+                }),
+                |window| {
+                    layer.paint(window, cx);
+                },
+            );
+        }
+    }
+}
+
+fn scroll_drawer_horizontally(
+    scroll: &ScrollHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = &event.keystroke;
+    let max = scroll.max_offset().width;
+    if key.modifiers.modified() || max == Pixels::ZERO {
+        return;
+    }
+    let step = match key.key.as_str() {
+        "left" => px(40.0),
+        "right" => px(-40.0),
+        _ => return,
+    };
+    let current = scroll.offset();
+    let target = (current.x + step).clamp(-max, Pixels::ZERO);
+    if target != current.x {
+        scroll.set_offset(point(target, current.y));
+        window.refresh();
+        window.prevent_default();
+        cx.stop_propagation();
     }
 }
 
@@ -267,5 +949,39 @@ mod tests {
         assert_eq!(DrawerPlacement::Top.name(), "top");
         assert_eq!(DrawerPlacement::Bottom.name(), "bottom");
         assert_eq!(DRAWER_DEFAULT_SIZE, px(400.0));
+    }
+
+    #[test]
+    fn resize_delta_follows_the_placement_sign() {
+        let start = px(300.0);
+        let end = px(340.0);
+        assert_eq!(DrawerPlacement::Left.resize_delta(start, end), px(40.0));
+        assert_eq!(DrawerPlacement::Top.resize_delta(start, end), px(40.0));
+        assert_eq!(DrawerPlacement::Right.resize_delta(end, start), px(40.0));
+        assert_eq!(DrawerPlacement::Bottom.resize_delta(end, start), px(40.0));
+    }
+
+    #[test]
+    fn only_horizontal_edges_mirror_in_rtl() {
+        assert_eq!(
+            DrawerPlacement::Left.physical_edge(Direction::Rtl),
+            DrawerPlacement::Right
+        );
+        assert_eq!(
+            DrawerPlacement::Right.physical_edge(Direction::Rtl),
+            DrawerPlacement::Left
+        );
+        assert_eq!(
+            DrawerPlacement::Top.physical_edge(Direction::Rtl),
+            DrawerPlacement::Top
+        );
+        assert_eq!(
+            DrawerPlacement::Bottom.physical_edge(Direction::Rtl),
+            DrawerPlacement::Bottom
+        );
+        assert_eq!(
+            DrawerPlacement::Left.physical_edge(Direction::Ltr),
+            DrawerPlacement::Left
+        );
     }
 }

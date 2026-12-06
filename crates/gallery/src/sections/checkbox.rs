@@ -3,22 +3,158 @@
 //! Mirrors the Gravity UI Storybook "Checkbox" stories: the three sizes in unchecked/checked/
 //! indeterminate states, the disabled states and a live controlled example.
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, IntoElement, Pixels, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
+use gravity_uikit::theme::{direction, spacing};
 use gravity_uikit::{Checkbox, CheckboxSize, Text, TextColor, TextVariant};
+
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "checked",
+        title: "Checked",
+    },
+    ExampleInfo {
+        id: "indeterminate",
+        title: "Indeterminate",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+    ExampleInfo {
+        id: "disabled",
+        title: "Disabled",
+    },
+    ExampleInfo {
+        id: "showcase-story",
+        title: "Showcase",
+    },
+];
+
+pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    let rtl = direction(cx).is_rtl();
+    let row = inline_row(rtl).w_full();
+    match id {
+        "default" => row.child(Checkbox::new(id).label("Label")),
+        "checked" => row.child(Checkbox::new(id).label("Label").checked(true)),
+        "indeterminate" => row.child(Checkbox::new(id).label("Label").indeterminate(true)),
+        "size" => row
+            .items_center()
+            .gap(spacing::X4)
+            .children(CheckboxSize::ALL.map(|size| {
+                Checkbox::new(size.name())
+                    .label(format!("Size {}", size.name()))
+                    .size(size)
+            })),
+        "disabled" => row.flex_wrap().gap(spacing::X6).children(
+            ["Unchecked", "Checked", "Indeterminate"].map(|label| {
+                Checkbox::new(label)
+                    .label(label)
+                    .checked(label == "Checked")
+                    .indeterminate(label == "Indeterminate")
+                    .disabled(true)
+            }),
+        ),
+        "showcase-story" => showcase(row, rtl, cx),
+        _ => unreachable!(),
+    }
+}
+
+fn inline_row(rtl: bool) -> Div {
+    h_flex().when(rtl, |row| row.flex_row_reverse())
+}
+
+fn showcase(row: Div, rtl: bool, cx: &App) -> Div {
+    let margin = cx.theme().typography.body_1.font_size;
+    let disabled = ["unchecked", "indeterminate", "checked"].map(|label| {
+        Checkbox::new(format!("disabled-{label}"))
+            .label(label)
+            .checked(label == "checked")
+            .indeterminate(label == "indeterminate")
+            .disabled(true)
+    });
+    let controlled = [
+        Checkbox::new("controlled-off")
+            .label("unchecked")
+            .checked(false),
+        Checkbox::new("controlled-mixed")
+            .label("indeterminate")
+            .indeterminate(true),
+        Checkbox::new("controlled-on")
+            .label("checked")
+            .checked(true),
+    ];
+    row.flex_wrap()
+        .items_start()
+        .gap(spacing::X6)
+        .child(
+            showcase_column("Size", margin, rtl).children(CheckboxSize::ALL.map(|size| {
+                inline_row(rtl)
+                    .gap(if size == CheckboxSize::Xl {
+                        spacing::X4
+                    } else {
+                        spacing::X8
+                    })
+                    .children(checkbox_sizes(size))
+            })),
+        )
+        .child(showcase_column("Disabled", margin, rtl).children(disabled))
+        .child(
+            showcase_column("Uncontrolled", margin, rtl)
+                .child(Checkbox::new("uncontrolled-off").label("unchecked"))
+                .child(
+                    Checkbox::new("uncontrolled-on")
+                        .default_checked(true)
+                        .label("checked"),
+                ),
+        )
+        .child(showcase_column("Controlled", margin, rtl).children(controlled))
+}
+
+fn showcase_column(title: &'static str, margin: Pixels, rtl: bool) -> Div {
+    v_flex()
+        .when_else(rtl, |col| col.items_end(), |col| col.items_start())
+        .gap(margin)
+        .pb(margin)
+        .flex_shrink_0()
+        .child(Text::new(title).variant(TextVariant::Subheader3))
+}
+
+fn checkbox_sizes(size: CheckboxSize) -> [Checkbox; 3] {
+    let label = format!("size {}", size.name());
+    [
+        Checkbox::new(format!("{}-unchecked", size.name()))
+            .label(label.clone())
+            .size(size),
+        Checkbox::new(format!("{}-checked", size.name()))
+            .label(label.clone())
+            .size(size)
+            .checked(true),
+        Checkbox::new(format!("{}-indeterminate", size.name()))
+            .label(label)
+            .size(size)
+            .indeterminate(true),
+    ]
+}
 
 /// A controlled checkbox, demonstrating the `checked` + `on_change` loop.
 struct CheckboxDemo {
     checked: bool,
-    indeterminate: bool,
+    mixed_checked: Option<bool>,
 }
 
 impl CheckboxDemo {
     fn new() -> Self {
         Self {
             checked: true,
-            indeterminate: false,
+            mixed_checked: None,
         }
     }
 }
@@ -42,13 +178,12 @@ impl Render for CheckboxDemo {
             )
             .child(
                 Checkbox::new("controlled-indeterminate")
-                    .label("Indeterminate")
-                    .checked(self.indeterminate)
-                    .indeterminate(self.indeterminate)
+                    .label("Mixed selection")
+                    .checked(self.mixed_checked.unwrap_or(false))
+                    .indeterminate(self.mixed_checked.is_none())
                     .on_change(move |checked, _window, cx| {
                         indeterminate_demo.update(cx, |this, cx| {
-                            this.indeterminate = checked;
-                            this.checked = checked;
+                            this.mixed_checked = Some(checked);
                             cx.notify();
                         });
                     }),

@@ -64,8 +64,8 @@ lose that language unless the design system itself moves with them. This crate i
 translation where GPUI allows it:
 
 * **Design tokens are generated, not retyped.** `scripts/generate_theme.py` reads Gravity's
-  generated theme CSS (`assets/gravity/theme-default.generated.css`) and emits
-  `crates/uikit/src/theme/tokens.rs`: all 449 colour tokens for light and dark, the 21-variant
+  default and high-contrast CSS in `assets/gravity` and emits
+  `crates/uikit/src/theme/tokens.rs`: 449 colour tokens across four themes, the 21-variant
   typography scale, radii, fonts and accent weights.
 * **Component styling is ported from the original SCSS**, including sizes, paddings, states,
   borders, shadows and per-view tokens. Each module documents which Gravity files it ports.
@@ -77,7 +77,7 @@ translation where GPUI allows it:
 ## Gallery
 
 `crates/gallery` is a live showcase and visual-regression harness for every ported component, with
-both themes:
+component search and controls for preview theme, reading direction, and desktop or mobile behavior.
 
 ![Gallery, light theme](docs/screenshots/gallery-light.png)
 
@@ -85,9 +85,24 @@ both themes:
 
 ```bash
 cargo run -p gravity-uikit-gallery                             # all sections, follows OS theme
-cargo run -p gravity-uikit-gallery -- --section button --theme dark
+cargo run -p gravity-uikit-gallery -- --section button --theme dark-hc
+cargo run -p gravity-uikit-gallery -- --section select --direction rtl
+cargo run -p gravity-uikit-gallery -- --section select --platform mobile
+cargo run -p gravity-uikit-gallery -- --path /story/components-inputs-button--loading
 cargo run -p gravity-uikit-gallery -- --list                   # list section ids
 ```
+
+`--path` opens a Storybook story or docs page in the native explorer. It also accepts
+shared Storybook URLs and docs heading fragments. URL theme, direction, and platform settings
+apply unless overridden by the corresponding command-line flags.
+
+Use **File → Copy Storybook Link** to share the current example or docs heading with its
+preview settings. The link icon beside a docs heading copies that heading directly. The
+isolation button opens the matching Storybook story preview in your browser.
+
+Choose **File → View Rust Example** or the code icon to see the Rust code for the current demo.
+Use **View Rust** beside a live preview on a docs page to open that specific example.
+**Full source** includes imports and helper code, and **Copy Rust** copies the view you have open.
 
 For automated screenshots on macOS (uses `screencapture`):
 
@@ -132,8 +147,9 @@ cx.set_global(theme);
 ```
 
 `Theme` exposes `color` (all Gravity colour tokens), `typography`, `radius`, `shadows`,
-`font_sans`/`font_mono`, and `mode`. Both Gravity themes are implemented; high-contrast themes are
-not yet ported.
+`font_sans`/`font_mono`, and `mode`. The built-in modes are `Light`, `Dark`,
+`LightHighContrast`, and `DarkHighContrast`. The gallery accepts `--theme system`, `light`,
+`dark`, `light-hc`, or `dark-hc`.
 
 ## Components
 
@@ -152,7 +168,7 @@ source each one mirrors, and documented deviations. The port covers the complete
 * **Overlays**: Popup, Popover, Tooltip, Modal, Dialog, Drawer, Sheet, Toaster, ColorPicker,
   Palette.
 * **Utilities**: Link, Divider, ControlLabel, CopyToClipboard.
-* **Foundations**: Text/typography scale, Icon (809 icons), design tokens, light/dark themes.
+* **Foundations**: Text/typography scale, Icon (809 icons), design tokens, and all four built-in themes.
 
 The TextInput family contains a real text-editing state machine (cursor, selection, clipboard, IME,
 key bindings) so inputs behave like native desktop fields rather than rendered placeholders.

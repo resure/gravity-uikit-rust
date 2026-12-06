@@ -16,14 +16,18 @@
 //! * Gravity detects the platform in the browser (`navigator.platform`); here
 //!   [`HotkeyPlatform::current`] uses the compiled target OS, and the `platform` builder setter
 //!   allows overriding it (the gallery shows both).
-//! * The web component renders inline `<kbd>` elements with nested text runs; GPUI has no inline
-//!   layout, so a row of small boxes is used. Their glyphs and the hard spaces between keys are
-//!   identical to the web version.
+//! * The shortcut uses one styled text run with the web component's hard spaces and tinted plus
+//!   signs. The pill is sized to its contents.
 //! * `title`/`aria-label` DOM props have no GPUI equivalent.
 
-use gpui::{App, Hsla, IntoElement, RenderOnce, SharedString, Styled, Window, div, prelude::*, px};
+use std::ops::Range;
 
-use crate::theme::{ActiveTheme, Theme};
+use gpui::{
+    App, HighlightStyle, Hsla, IntoElement, RenderOnce, SharedString, Styled, StyledText, Window,
+    div, prelude::*, px,
+};
+
+use crate::theme::{ActiveTheme, Direction, Theme, direction};
 use crate::typography::{TextStyled, TextVariant};
 
 /// The keyboard layout a [`Hotkey`] is rendered for (Gravity `platform`).
@@ -36,9 +40,9 @@ pub enum HotkeyPlatform {
 }
 
 impl HotkeyPlatform {
-    /// The platform of the running desktop: [`HotkeyPlatform::Mac`] on macOS, PC elsewhere.
+    /// Use Mac shortcuts on macOS and iOS, and PC shortcuts elsewhere.
     pub fn current() -> Self {
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
             Self::Mac
         } else {
             Self::Pc
@@ -180,7 +184,7 @@ fn capitalize(value: &str) -> String {
 /// ```
 pub fn parse_hotkeys(value: &str, platform: HotkeyPlatform) -> Vec<Vec<SharedString>> {
     value
-        .split_whitespace()
+        .split(|character: char| character.is_whitespace() || character == '\u{feff}')
         .map(|group| {
             let mut keys: Vec<(String, u32)> = group
                 .split('+')
@@ -267,6 +271,7 @@ pub struct Hotkey {
     value: SharedString,
     view: HotkeyView,
     platform: HotkeyPlatform,
+    vertical_padding: gpui::Pixels,
 }
 
 impl Hotkey {
@@ -276,6 +281,7 @@ impl Hotkey {
             value: value.into(),
             view: HotkeyView::Light,
             platform: HotkeyPlatform::current(),
+            vertical_padding: px(1.0),
         }
     }
 
@@ -288,6 +294,11 @@ impl Hotkey {
     /// The platform layout to render (Gravity `platform`, default = current OS).
     pub fn platform(mut self, platform: HotkeyPlatform) -> Self {
         self.platform = platform;
+        self
+    }
+
+    pub(crate) fn vertical_padding(mut self, padding: gpui::Pixels) -> Self {
+        self.vertical_padding = padding;
         self
     }
 
@@ -306,35 +317,62 @@ impl RenderOnce for Hotkey {
         }
 
         let (text_color, background, separator_color) = self.view.colors(theme);
-        let mut root = div()
+        let (text, separators) = shortcut_text(groups, direction(cx));
+        let separator_style = HighlightStyle {
+            color: Some(separator_color),
+            ..Default::default()
+        };
+        let label = StyledText::new(text)
+            .with_highlights(separators.into_iter().map(|range| (range, separator_style)));
+        let pill = div()
             .flex()
-            .flex_row()
             .items_center()
             .flex_shrink_0()
+            .whitespace_nowrap()
             .px(px(5.0))
-            .py(px(1.0))
+            .py(self.vertical_padding)
             .rounded(theme.radius.xs)
             .text_variant(TextVariant::Body1, theme)
             .text_color(text_color)
-            .bg(background);
+            .bg(background)
+            .child(label);
 
-        let mut has_groups = false;
-        for group in groups {
-            if has_groups {
-                // Gravity separates groups with a no-break space.
-                root = root.child(div().child("\u{00a0}"));
-            }
-            has_groups = true;
-            for (index, key) in group.into_iter().enumerate() {
-                if index > 0 {
-                    // Gravity wraps the `+` in narrow no-break spaces and tints it hint.
-                    root = root.child(div().text_color(separator_color).child("\u{202f}+\u{202f}"));
-                }
-                root = root.child(div().child(key));
-            }
-        }
-        root.into_any_element()
+        div()
+            .flex()
+            .items_start()
+            .flex_shrink_0()
+            .child(pill)
+            .into_any_element()
     }
+}
+
+fn shortcut_text(
+    groups: Vec<Vec<SharedString>>,
+    direction: Direction,
+) -> (String, Vec<Range<usize>>) {
+    // Core Text needs an explicit bidi base when a shortcut begins with a neutral modifier glyph.
+    let mut text = if direction.is_rtl() {
+        String::from("\u{200f}")
+    } else {
+        String::new()
+    };
+    let mut separators = Vec::new();
+    for (group_index, group) in groups.into_iter().enumerate() {
+        if group_index > 0 {
+            text.push('\u{a0}');
+        }
+        for (key_index, key) in group.into_iter().enumerate() {
+            if key_index > 0 {
+                text.push('\u{202f}');
+                let start = text.len();
+                text.push('+');
+                separators.push(start..text.len());
+                text.push('\u{202f}');
+            }
+            text.push_str(&key);
+        }
+    }
+    (text, separators)
 }
 
 #[cfg(test)]
@@ -439,5 +477,39 @@ mod tests {
         assert_eq!(HotkeyView::Dark.name(), "dark");
         assert_eq!(HotkeyPlatform::Pc.name(), "pc");
         assert_eq!(HotkeyPlatform::Mac.name(), "mac");
+    }
+
+    #[test]
+    fn handles_web_whitespace_and_deduplicates_normalized_aliases() {
+        assert_eq!(
+            parse(
+                "\u{feff}opt+ALT+mod+CMD\u{feff}enter+return",
+                HotkeyPlatform::Mac
+            ),
+            strings(vec![vec!["⌥", "⌘"], vec!["⏎"]])
+        );
+        assert_eq!(
+            parse("control+Ctrl+mod+cmd\u{a0}ARROWLEFT", HotkeyPlatform::Pc),
+            strings(vec![vec!["Ctrl"], vec!["←"]])
+        );
+    }
+
+    #[test]
+    fn styles_only_delimiters_across_multibyte_shortcuts() {
+        let expected = "⌘\u{202f}+\u{202f}▲\u{a0}⌘\u{202f}+\u{202f}＋";
+        for (direction, prefix) in [(Direction::Ltr, ""), (Direction::Rtl, "\u{200f}")] {
+            let (text, separators) = shortcut_text(
+                parse_hotkeys("mod+up mod+plus", HotkeyPlatform::Mac),
+                direction,
+            );
+            assert_eq!(text, format!("{prefix}{expected}"));
+            assert_eq!(
+                separators
+                    .into_iter()
+                    .map(|range| &text[range])
+                    .collect::<Vec<_>>(),
+                vec!["+", "+"]
+            );
+        }
     }
 }

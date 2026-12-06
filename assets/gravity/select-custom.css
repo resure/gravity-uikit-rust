@@ -1,0 +1,12 @@
+/* Option and counter colors from UIKit 8.3.0 Select.stories.tsx. */
+.g-root {
+    --g-color-text-positive: #008000;
+    --g-color-text-danger: #ff0000;
+    --g-color-text-warning: #ffa500;
+    --g-color-text-utility: #800080;
+    --g-color-text-secondary: #808080;
+    --g-color-text-hint: #999999;
+    --g-color-text-misc: #ffc0cb;
+    --g-color-text-info: #027bf3;
+    --g-color-text-brand: #ffff00;
+}

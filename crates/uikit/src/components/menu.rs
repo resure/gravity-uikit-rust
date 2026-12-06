@@ -8,8 +8,8 @@
 //! * [`MenuItem`] is one row: `s`/`m`/`l`/`xl` sizes with the metrics of `MenuItem.scss`
 //!   (`padding-block` 3/5/9/12px, `padding-inline` 8/12/12/16px, icon box 14/16/16/20px, icon
 //!   shift 4/6/6/6px, submenu-arrow shift 7/8/8/10px), the `ListItemView` row background and
-//!   radius (`base-selection` when selected, `base-simple-hover` on hover, `base-generic-medium`
-//!   as the active/highlighted state, `text-hint` when disabled) and `body-1` / `body-2` (xl)
+//!   radius (`base-selection` when selected, `base-simple-hover` for pointer hover,
+//!   `base-generic-medium` for keyboard highlight and `text-hint` when disabled) and `body-1` / `body-2` (xl)
 //!   typography. Rows are exactly as tall as the matching `ListItemView` row.
 //! * [`MenuDivider`] is Gravity's `Menu.Divider` (a `Divider` with 4px block margins).
 //! * [`MenuItemTheme`] is `normal | info | success | warning | danger | utility`, mapping to the
@@ -33,24 +33,20 @@
 //!
 //! # Keyboard
 //!
-//! * Inline menus render rows as individual tab stops (deviation: the web menu uses a single
-//!   roving tab stop): ArrowUp/Down move the focus between rows, Home/End jump to the first/last
-//!   row, and Enter/Space activate the focused row, with the Gravity focus ring on it.
+//! * Inline menus use one roving tab stop. ArrowUp/Down and Home/End move focus, and Enter/Space
+//!   activate the focused row.
 //! * [`DropdownMenu`] keeps the focus on its trigger (like a native desktop menu button):
 //!   ArrowDown/ArrowUp open the menu and move the highlight, Home/End jump, Enter activates the
 //!   highlighted item, Escape closes. Pointer hover moves the highlight too, so Enter always
 //!   activates what the mouse points at.
-//! * The menu panel takes no focus (`Popup::focus_on_open(false)`), so a click never leaves a
-//!   hidden focus owner behind; Escape and outside clicks are handled by [`Popup`], which also
-//!   restores the previous focus.
+//! * The dropdown keeps its trigger as the keyboard focus owner while open. Escape, outside
+//!   clicks and focus leaving the trigger dismiss the popup.
 //!
 //! # Deviations from the web component
 //!
-//! * **No nested submenus.** `MenuItem` renders an `arrow` slot (the chevron or a hotkey), but a
-//!   child `<Menu>` does not open a nested floating panel: GPUI 0.2.2 cannot start a deferred
-//!   draw inside a deferred draw, which is what a submenu of a popup menu would need.
-//! * **No hover-open menus.** The web `Menu` opens nested menus on hover; the port only toggles a
-//!   [`DropdownMenu`] on click.
+//! * Submenus are supported in [`DropdownMenu`]. Pointer hover opens a submenu after 100 ms.
+//!   Right opens it from the keyboard and Left returns to its parent. The trigger retains
+//!   keyboard focus while the highlighted item moves between panels.
 //! * [`MenuGroup`] is an extension: Gravity's `Menu` has no groups; the header follows the
 //!   `List.SectionHeader` block that Gravity's `Select` uses for its group headers.
 //! * No `href`/navigation semantics; rows call `on_select` (and a `MenuItem`'s own `on_click`).
@@ -60,19 +56,25 @@
 //!   [`MenuItem::content`], icons through [`MenuItem::icon`] (an `IconName`) or
 //!   [`MenuItem::icon_element`], and the trailing slot through [`MenuItem::arrow`].
 
-use std::fmt;
-use std::rc::Rc;
+use std::{cell::Cell, fmt, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, DispatchPhase, Element, ElementId, Entity, FocusHandle,
+    FontWeight, GlobalElementId, Hsla, IntoElement, KeyDownEvent, KeyboardButton,
+    KeyboardClickEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    Pixels, Point, RenderOnce, ScrollHandle, SharedString, Styled, Task, Window, canvas, div,
+    prelude::*, px,
 };
 
 use crate::components::button::{Button, ButtonSize, ButtonView};
-use crate::components::popup::{Popup, PopupPlacement};
+use crate::components::overlay::{OverlayEasing, overlay_progress, viewport_bounds};
+use crate::components::popup::{
+    PlacementStrategy, Popup, PopupPlacement, TRANSITION_DURATION, submenu_origin,
+};
+use crate::components::scrollbar::{ScrollbarState, vertical_scrollbar_with_direction};
+use crate::components::virtualizer::reveal_measured_row;
 use crate::icons::{Icon, IconName};
-use crate::styling::{h_flex, keyed_focus_handle, v_flex};
+use crate::styling::{h_flex, keyboard_focus_ring, keyed_focus_handle, v_flex};
 use crate::theme::{ActiveTheme, Theme, spacing};
 use crate::typography::TextVariant;
 
@@ -80,6 +82,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type SelectHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
 type HighlightHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App) + 'static>;
 type OpenChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+type CloseHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// The size of a menu row, mirroring Gravity's `MenuSize` (`s`/`m`/`l`/`xl`).
 ///
@@ -251,6 +254,11 @@ impl MenuItemTheme {
     }
 }
 
+enum MenuItemContent {
+    Static(AnyElement),
+    Highlighted(Box<dyn FnOnce(bool) -> AnyElement>),
+}
+
 /// One row of a [`Menu`] (Gravity `Menu.Item`).
 ///
 /// ```no_run
@@ -262,12 +270,15 @@ impl MenuItemTheme {
 pub struct MenuItem {
     id: SharedString,
     label: Option<SharedString>,
-    content: Option<AnyElement>,
+    content: Option<MenuItemContent>,
     icon: Option<IconName>,
     icon_element: Option<AnyElement>,
     arrow: Option<AnyElement>,
+    submenu: Option<Box<Menu>>,
+    departing_child: Option<Option<SharedString>>,
     theme: MenuItemTheme,
     selected: bool,
+    active: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
 }
@@ -297,8 +308,11 @@ impl MenuItem {
             icon: None,
             icon_element: None,
             arrow: None,
+            submenu: None,
+            departing_child: None,
             theme: MenuItemTheme::Normal,
             selected: false,
+            active: false,
             disabled: false,
             on_click: None,
         }
@@ -306,7 +320,17 @@ impl MenuItem {
 
     /// A row with a custom label (the equivalent of JSX children).
     pub fn content(mut self, content: impl IntoElement) -> Self {
-        self.content = Some(content.into_any_element());
+        self.content = Some(MenuItemContent::Static(content.into_any_element()));
+        self
+    }
+
+    pub(crate) fn content_with_highlight<E: IntoElement>(
+        mut self,
+        render: impl FnOnce(bool) -> E + 'static,
+    ) -> Self {
+        self.content = Some(MenuItemContent::Highlighted(Box::new(move |highlighted| {
+            render(highlighted).into_any_element()
+        })));
         self
     }
 
@@ -334,6 +358,12 @@ impl MenuItem {
         self
     }
 
+    /// A submenu for this row in a [`DropdownMenu`]. The parent menu supplies its row size.
+    pub fn submenu(mut self, submenu: Menu) -> Self {
+        self.submenu = Some(Box::new(submenu));
+        self
+    }
+
     /// The row theme (text colour).
     pub fn theme(mut self, theme: MenuItemTheme) -> Self {
         self.theme = theme;
@@ -343,6 +373,12 @@ impl MenuItem {
     /// Selected state: the `base-selection` row background.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Marks the current item with the legacy menu's selection fill.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
         self
     }
 
@@ -489,6 +525,7 @@ impl From<MenuDivider> for MenuEntry {
 pub struct Menu {
     id: SharedString,
     entries: Vec<MenuEntry>,
+    legacy_style: bool,
     size: MenuSize,
     selected: Option<SharedString>,
     highlighted: Option<SharedString>,
@@ -505,6 +542,7 @@ impl Menu {
         Self {
             id: id.into(),
             entries: Vec::new(),
+            legacy_style: false,
             size: MenuSize::M,
             selected: None,
             highlighted: None,
@@ -514,6 +552,12 @@ impl Menu {
             width: None,
             max_height: None,
         }
+    }
+
+    /// Uses the padding, colors, and grouping of Gravity's legacy Menu.
+    pub fn legacy_style(mut self) -> Self {
+        self.legacy_style = true;
+        self
     }
 
     /// The row size (Gravity `size`, default `m`).
@@ -624,24 +668,110 @@ impl Menu {
         })
     }
 
-    /// Whether any row carries a trailing slot.
-    fn any_arrow(&self) -> bool {
-        self.entries.iter().any(|entry| match entry {
-            MenuEntry::Item(item) => item.arrow.is_some(),
-            MenuEntry::Group(group) => group.items.iter().any(|item| item.arrow.is_some()),
-            MenuEntry::Divider(_) => false,
+    fn indexed_items(&self) -> impl Iterator<Item = (usize, &MenuItem)> {
+        let mut end = 0;
+        let mut first_row = true;
+        let mut previous_group = false;
+        let legacy = self.legacy_style;
+        self.entries.iter().flat_map(move |entry| {
+            let (prefix, items) = match entry {
+                MenuEntry::Item(item) => (
+                    usize::from(legacy && previous_group),
+                    std::slice::from_ref(item),
+                ),
+                MenuEntry::Group(group) => (
+                    1 + usize::from(legacy && !first_row),
+                    group.items.as_slice(),
+                ),
+                MenuEntry::Divider(_) => (1, &[][..]),
+            };
+            first_row &= matches!(entry, MenuEntry::Divider(_));
+            previous_group = matches!(entry, MenuEntry::Group(_));
+            let start = end + prefix;
+            end = start + items.len();
+            (start..end).zip(items)
         })
     }
 
-    /// Renders the menu list. [`RenderOnce`] delegates here; [`DropdownMenu`] adds the result as
-    /// the content of its [`Popup`].
-    fn render_menu(self, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn items_ref(&self) -> impl Iterator<Item = &MenuItem> {
+        self.indexed_items().map(|(_, item)| item)
+    }
+
+    fn submenu_item(&mut self, id: &SharedString) -> Option<&mut MenuItem> {
+        self.entries
+            .iter_mut()
+            .flat_map(|entry| match entry {
+                MenuEntry::Item(item) => std::slice::from_mut(item),
+                MenuEntry::Group(group) => group.items.as_mut_slice(),
+                MenuEntry::Divider(_) => &mut [],
+            })
+            .find(|item| &item.id == id && !item.disabled)
+    }
+
+    fn take_submenu(&mut self, id: &SharedString) -> Option<Menu> {
+        self.submenu_item(id)?
+            .submenu
+            .take()
+            .map(|submenu| *submenu)
+    }
+
+    fn take_departed_submenu(&mut self, path: &[SharedString]) -> Option<Menu> {
+        let (branch, tail) = path.split_first()?;
+        let item = self.submenu_item(branch)?;
+        if tail.is_empty() {
+            let child = item.submenu.take()?;
+            item.departing_child = Some(
+                child
+                    .items_ref()
+                    .find(|row| !row.disabled)
+                    .map(|row| row.id.clone()),
+            );
+            Some(*child)
+        } else {
+            item.submenu.as_mut()?.take_departed_submenu(tail)
+        }
+    }
+
+    fn render_menu(
+        self,
+        level: Option<&MenuLevel>,
+        departing_scroll: Option<&ScrollHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let closing = departing_scroll.is_some();
         let theme = cx.theme().clone();
+        let direction = crate::theme::direction(cx);
+        let rtl = direction.is_rtl();
         let any_icon = self.any_icon();
-        let any_arrow = self.any_arrow();
+        let any_arrow = self.items_ref().any(|item| {
+            item.arrow.is_some()
+                || item.departing_child.is_some()
+                || (closing && item.submenu.is_some())
+                || level.is_some_and(|level| {
+                    item.submenu.is_some() || level.branch.as_ref() == Some(&item.id)
+                })
+        });
+        let inline_rows = if self.focusable {
+            self.indexed_items()
+                .filter(|(_, row)| !row.disabled)
+                .map(|(index, row)| {
+                    let id = item_id(&self.id, &row.id);
+                    (index, keyed_focus_handle(id, window, cx).0)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let tab_stop = inline_rows
+            .iter()
+            .find(|(_, handle)| handle.is_focused(window))
+            .or_else(|| inline_rows.first())
+            .map(|(index, _)| *index);
         let Self {
             id,
             entries,
+            legacy_style,
             size,
             selected,
             highlighted,
@@ -652,107 +782,162 @@ impl Menu {
             max_height,
         } = self;
 
-        let mut children: Vec<AnyElement> = Vec::new();
-        // Focus handles of the focusable rows, in visual order (for the roving ArrowUp/Down).
-        let mut row_handles: Vec<FocusHandle> = Vec::new();
-        let mut first_row = true;
+        let scrolling = max_height.filter(|_| !closing).map(|height| {
+            let (inline_scroll, scrollbar) = window
+                .use_keyed_state(
+                    ElementId::Name(format!("{id}-menu-scrollbar").into()),
+                    cx,
+                    |_, _| (ScrollHandle::new(), Rc::new(ScrollbarState::default())),
+                )
+                .read(cx)
+                .clone();
+            let scroll = level.map_or(inline_scroll, |level| level.scroll.clone());
+            (height, scroll, scrollbar)
+        });
 
+        let mut list = v_flex()
+            .id(ElementId::Name(id.clone()))
+            .flex_shrink_0()
+            .py(spacing::X1)
+            .when(!legacy_style, |list| list.px(spacing::X1))
+            .when(legacy_style && level.is_none() && !closing, |list| {
+                list.bg(theme.color.base_float)
+            })
+            .when_some(width, |list, width| list.w(width))
+            .when_some(max_height.filter(|_| closing), |list, height| {
+                list.max_h(height).overflow_hidden()
+            });
+
+        if let Some(scroll) = departing_scroll {
+            list = list.track_scroll(scroll);
+        }
+
+        if let Some((height, scroll, scrollbar)) = &scrolling {
+            let inline_padding = if legacy_style {
+                Pixels::ZERO
+            } else {
+                spacing::X1
+            };
+            list = list
+                .max_h(*height)
+                .when(rtl, |list| list.pl(inline_padding + scrollbar.gutter()))
+                .when(!rtl, |list| list.pr(inline_padding + scrollbar.gutter()))
+                .overflow_y_scroll()
+                .track_scroll(scroll);
+        }
+
+        let mut first_row = true;
+        let mut previous_group = false;
+        let mut row_focus = inline_rows.iter();
+        let mut render_row = |item: MenuItem| {
+            let focus = if focusable && !item.disabled {
+                row_focus
+                    .next()
+                    .map(|(index, handle)| handle.clone().tab_stop(tab_stop == Some(*index)))
+            } else {
+                None
+            };
+            render_menu_item(
+                item,
+                size,
+                &selected,
+                &highlighted,
+                any_icon,
+                any_arrow,
+                focus,
+                &id,
+                on_select.clone(),
+                on_highlight.clone(),
+                level,
+                &theme,
+                rtl,
+                closing,
+                legacy_style,
+            )
+        };
         for entry in entries {
             match entry {
                 MenuEntry::Item(item) => {
-                    let (row, focus_handle) = render_menu_item(
-                        item,
-                        size,
-                        &selected,
-                        &highlighted,
-                        any_icon,
-                        any_arrow,
-                        focusable,
-                        id.as_ref(),
-                        on_select.clone(),
-                        on_highlight.clone(),
-                        &theme,
-                        window,
-                        cx,
-                    );
-                    if let Some(handle) = focus_handle {
-                        row_handles.push(handle);
+                    if legacy_style && previous_group {
+                        list = list.child(legacy_separator(&theme, spacing::X1));
                     }
-                    children.push(row);
+                    list = list.child(render_row(item));
                     first_row = false;
+                    previous_group = false;
                 }
                 MenuEntry::Divider(_) => {
-                    children.push(render_divider(&theme, first_row));
+                    if legacy_style && !first_row {
+                        list = list.child(legacy_separator(&theme, px(6.5)));
+                    } else {
+                        list = list.child(render_divider(&theme, first_row));
+                    }
+                    previous_group = false;
                 }
                 MenuEntry::Group(group) => {
-                    children.push(render_group_header(&group.title, size, first_row, &theme));
+                    if legacy_style && !first_row {
+                        list = list.child(legacy_separator(&theme, spacing::X1));
+                    }
+                    list = list.child(render_group_header(
+                        &group.title,
+                        size,
+                        first_row,
+                        &theme,
+                        rtl,
+                        legacy_style,
+                    ));
                     first_row = false;
+                    previous_group = true;
                     for item in group.items {
-                        let (row, focus_handle) = render_menu_item(
-                            item,
-                            size,
-                            &selected,
-                            &highlighted,
-                            any_icon,
-                            any_arrow,
-                            focusable,
-                            id.as_ref(),
-                            on_select.clone(),
-                            on_highlight.clone(),
-                            &theme,
-                            window,
-                            cx,
-                        );
-                        if let Some(handle) = focus_handle {
-                            row_handles.push(handle);
-                        }
-                        children.push(row);
+                        list = list.child(render_row(item));
                     }
                 }
             }
         }
 
-        let mut list = v_flex()
-            .id(ElementId::Name(id.clone()))
-            .flex_shrink_0()
-            .p(spacing::X1)
-            .bg(Hsla::transparent_black());
-
-        if let Some(width) = width {
-            list = list.w(width);
-        }
-        if let Some(max_height) = max_height {
-            list = list.max_h(max_height).overflow_y_scroll();
-        }
-
-        // Roving keyboard navigation over the focusable rows (ArrowUp/Down/Home/End).
-        if !row_handles.is_empty() {
-            let handles = Rc::new(row_handles);
+        if !inline_rows.is_empty() {
+            let scroll = scrolling.as_ref().map(|(_, handle, _)| handle.clone());
             list = list.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                let current = handles.iter().position(|handle| handle.is_focused(window));
-                let target = match (key, current) {
-                    ("down", Some(index)) if index + 1 < handles.len() => Some(index + 1),
-                    ("down", None) => Some(0),
-                    ("up", Some(index)) if index > 0 => Some(index - 1),
-                    ("up", None) => Some(handles.len() - 1),
-                    ("home", _) => Some(0),
-                    ("end", _) => Some(handles.len() - 1),
-                    _ => None,
-                };
-                if let Some(target) = target {
-                    window.focus(&handles[target]);
-                    cx.stop_propagation();
+                if event.keystroke.modifiers.modified() {
+                    return;
                 }
+                let current = inline_rows
+                    .iter()
+                    .position(|(_, handle)| handle.is_focused(window));
+                let Some(next) = menu_row_target(
+                    event.keystroke.key.as_str(),
+                    current,
+                    inline_rows.len(),
+                    false,
+                ) else {
+                    return;
+                };
+                let (index, handle) = &inline_rows[next];
+                if let Some(scroll) = &scroll {
+                    reveal_measured_row(scroll.clone(), *index, window, cx);
+                }
+                window.focus(handle);
+                window.refresh();
+                window.prevent_default();
+                cx.stop_propagation();
             });
         }
 
-        for child in children {
-            list = list.child(child);
+        if let Some((_, scroll, scrollbar)) = scrolling {
+            v_flex()
+                .relative()
+                .child(list)
+                .child(vertical_scrollbar_with_direction(
+                    scroll, scrollbar, &theme, direction,
+                ))
+                .into_any_element()
+        } else {
+            list.into_any_element()
         }
-
-        list.into_any_element()
     }
+}
+
+fn item_id(menu: &SharedString, row: &SharedString) -> ElementId {
+    ElementId::Name(format!("{menu}-item-{row}").into())
 }
 
 impl fmt::Debug for Menu {
@@ -769,7 +954,7 @@ impl fmt::Debug for Menu {
 
 impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.render_menu(window, cx)
+        self.render_menu(None, None, window, cx)
     }
 }
 
@@ -784,14 +969,16 @@ fn render_menu_item(
     highlighted: &Option<SharedString>,
     any_icon: bool,
     any_arrow: bool,
-    focusable: bool,
-    menu_id: &str,
+    focus: Option<FocusHandle>,
+    menu_id: &SharedString,
     on_select: Option<SelectHandler>,
     on_highlight: Option<HighlightHandler>,
+    level: Option<&MenuLevel>,
     theme: &Theme,
-    window: &mut Window,
-    cx: &mut App,
-) -> (AnyElement, Option<FocusHandle>) {
+    rtl: bool,
+    closing: bool,
+    legacy: bool,
+) -> AnyElement {
     let MenuItem {
         id: item_id,
         label,
@@ -799,17 +986,25 @@ fn render_menu_item(
         icon,
         icon_element,
         arrow,
+        submenu,
+        departing_child,
         theme: item_theme,
         selected: item_selected,
+        active: item_active,
         disabled,
         on_click,
     } = item;
 
     let enabled = !disabled;
+    let branch_open = level.is_some_and(|level| level.branch.as_ref() == Some(&item_id));
+    let has_submenu = (level.is_some() || closing)
+        && (submenu.is_some() || departing_child.is_some() || branch_open);
     let selected = item_selected || selected.as_ref() == Some(&item_id);
     let highlighted = highlighted.as_ref() == Some(&item_id);
     let themed = item_theme.color(theme);
-    let text_color: Hsla = if !enabled {
+    let text_color: Hsla = if !enabled && legacy {
+        theme.color.text_secondary.into()
+    } else if !enabled {
         // `--_--text-color-disabled: var(--g-list-item-view-text-color, --g-color-text-hint)`:
         // the themed colour wins over the hint colour when the item sets one.
         themed.unwrap_or_else(|| theme.color.text_hint.into())
@@ -817,68 +1012,89 @@ fn render_menu_item(
         themed.unwrap_or_else(|| theme.color.text_primary.into())
     };
 
-    // `ListItemView.scss`: a selected row uses `base-selection` (`base-selection-hover` while
-    // hovered/active); the active row uses `base-simple-hover` (and `base-generic-medium` while
-    // hovered); everything else uses `base-simple-hover` on hover.
+    let brand_fill = item_active || (selected && !legacy);
     let background: Hsla = if !enabled {
         Hsla::transparent_black()
-    } else if selected && highlighted {
+    } else if brand_fill && highlighted {
         theme.color.base_selection_hover.into()
-    } else if selected {
+    } else if brand_fill {
         theme.color.base_selection.into()
-    } else if highlighted {
+    } else if legacy && selected {
+        theme.color.base_simple_hover.into()
+    } else if highlighted && !legacy && !level.is_some_and(|level| level.pointer_highlighted) {
         theme.color.base_generic_medium.into()
+    } else if highlighted || branch_open {
+        theme.color.base_simple_hover.into()
     } else {
         Hsla::transparent_black()
     };
     let hover_background: Hsla = if !enabled {
         Hsla::transparent_black()
-    } else if selected {
+    } else if brand_fill {
         theme.color.base_selection_hover.into()
-    } else if highlighted {
-        // `ListItemView &_active` sets the hover colour to the active one, so hovering the
-        // keyboard cursor keeps the active colour.
-        theme.color.base_generic_medium.into()
     } else {
         theme.color.base_simple_hover.into()
     };
 
     let metrics = size.text_variant().metrics(theme);
-    let element_id = ElementId::Name(format!("{menu_id}-item-{item_id}").into());
+    let row_height = if legacy {
+        legacy_row_height(size)
+    } else {
+        size.min_height()
+    };
+    let padding = if legacy {
+        legacy_inline_padding(size)
+    } else {
+        size.padding_inline()
+    };
+    let gap = if size == MenuSize::Xl {
+        spacing::X3
+    } else {
+        spacing::X2
+    };
     let mut row = h_flex()
-        .id(element_id.clone())
+        .id(self::item_id(menu_id, &item_id))
+        .when(rtl, Styled::flex_row_reverse)
         .flex_shrink_0()
         .items_center()
-        .w_full()
-        .min_h(size.min_height())
-        .py(size.padding_block())
-        .px(size.padding_inline())
-        .rounded(size.radius(theme))
+        .min_h(row_height)
+        .when(!legacy, |row| {
+            row.py(size.padding_block()).rounded(size.radius(theme))
+        })
+        .px(padding)
         .bg(background)
-        .font_family(theme.font_sans)
+        .font_family(theme.body_font())
         .text_size(metrics.font_size)
         .line_height(size.line_height())
         .text_color(text_color);
 
-    // Focusable rows: keyed focus handle + the Gravity focus ring.
-    let focus_handle = if focusable && enabled {
-        let (handle, _) = keyed_focus_handle(element_id, window, cx);
-        let focus_ring = theme.shadows.focus_ring.clone();
-        row = row
-            .track_focus(&handle)
-            .focus(move |row| row.shadow(focus_ring.clone()));
-        Some(handle)
-    } else {
-        None
-    };
+    if let Some(handle) = &focus {
+        let active = if legacy || brand_fill {
+            hover_background
+        } else {
+            theme.color.base_generic_medium.into()
+        };
+        row = row.track_focus(handle).focus(move |row| row.bg(active));
+    }
 
     // Leading icon column. Gravity gives every row a spacer of the icon width when any sibling
     // has an icon (`::before`), and shifts the icon by `--_--icon-offset` into the padding.
-    if any_icon {
+    if if legacy {
+        icon.is_some() || icon_element.is_some()
+    } else {
+        any_icon
+    } {
         let mut icon_box = h_flex()
             .flex_shrink_0()
             .relative()
-            .left(px(0.0) - size.icon_offset())
+            .when(!legacy, |icon| {
+                icon.left(if rtl {
+                    size.icon_offset()
+                } else {
+                    -size.icon_offset()
+                })
+            })
+            .when(legacy, |icon| if rtl { icon.ml(gap) } else { icon.mr(gap) })
             .items_center()
             .justify_center()
             .w(size.icon_size())
@@ -892,6 +1108,10 @@ fn render_menu_item(
     }
 
     // Content: custom children or the text label (ellipsised, like `ListItemView__slot_content`).
+    let content = content.map(|content| match content {
+        MenuItemContent::Static(element) => element,
+        MenuItemContent::Highlighted(render) => render(enabled && highlighted),
+    });
     let content = match (content, label) {
         (Some(content), _) => div()
             .flex_1()
@@ -904,6 +1124,7 @@ fn render_menu_item(
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
+            .when(rtl, |label| label.text_align(gpui::TextAlign::Right))
             .child(label),
         (None, None) => div().flex_1(),
     };
@@ -911,35 +1132,70 @@ fn render_menu_item(
 
     // Trailing slot (`__arrow`): `margin-inline-start: auto`, shifted by
     // `--_--submenu-icon-shift` into the padding, secondary colour.
-    if any_arrow {
+    if if legacy {
+        arrow.is_some() || has_submenu
+    } else {
+        any_arrow
+    } {
         let mut arrow_box = h_flex()
             .flex_shrink_0()
             .relative()
-            .left(size.submenu_icon_shift())
+            .when(!legacy, |arrow| {
+                arrow.left(if rtl {
+                    -size.submenu_icon_shift()
+                } else {
+                    size.submenu_icon_shift()
+                })
+            })
             .items_center()
             .justify_center()
-            .ml(gpui::auto())
+            .when(rtl, |arrow| {
+                arrow.mr(if legacy { gap.into() } else { gpui::auto() })
+            })
+            .when(!rtl, |arrow| {
+                arrow.ml(if legacy { gap.into() } else { gpui::auto() })
+            })
             .min_w(size.icon_size())
             .h(size.icon_size())
-            .text_color(theme.color.text_secondary);
+            .text_color(if legacy {
+                text_color
+            } else {
+                theme.color.text_secondary.into()
+            });
         if let Some(arrow) = arrow {
             arrow_box = arrow_box.child(arrow);
+        } else if has_submenu {
+            arrow_box = arrow_box.child(Icon::new(submenu_chevron(rtl)).size(size.icon_size()));
         }
         row = row.child(arrow_box);
     }
 
-    if enabled {
+    if enabled && !closing {
         row = row.cursor_pointer();
         if let Some(handler) = on_click {
-            row = row.on_click(move |event, window, cx| handler(event, window, cx));
+            let owner = level.map(|level| level.pointer.state.clone());
+            row = row.on_click(move |event, window, cx| {
+                if owner.as_ref().is_none_or(|state| state.read(cx).open) {
+                    handler(event, window, cx);
+                }
+            });
         }
-        if let Some(on_select) = on_select {
+        if let Some(on_select) = on_select.filter(|_| !has_submenu) {
             let selected_id = item_id.clone();
             row = row.on_click(move |_event, window, cx| {
                 on_select(selected_id.clone(), window, cx);
             });
         }
-        if let Some(on_highlight) = on_highlight {
+        if let Some(handle) = focus {
+            row = row.on_mouse_move(move |_, window, _| {
+                if !handle.is_focused(window) {
+                    handle.focus(window);
+                }
+            });
+        }
+        if level.is_none()
+            && let Some(on_highlight) = on_highlight.clone()
+        {
             let highlighted_id = item_id.clone();
             row = row.on_hover(move |hovered, window, cx| {
                 on_highlight(hovered.then(|| highlighted_id.clone()), window, cx);
@@ -951,7 +1207,41 @@ fn render_menu_item(
         row = row.cursor_default();
     }
 
-    (row.into_any_element(), focus_handle)
+    if let Some(level) = level {
+        let row_id = item_id.clone();
+        let bounds = level
+            .rows
+            .iter()
+            .find(|row| row.id == row_id)
+            .map(|row| row.bounds.clone());
+        if let Some(bounds) = bounds {
+            row = row.relative().child(
+                canvas(
+                    move |frame, window, _| {
+                        bounds.set(
+                            frame
+                                .intersects(&window.content_mask().bounds)
+                                .then_some(frame),
+                        );
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+            if enabled {
+                let level = level.pointer.clone();
+                row = row.on_hover(move |hovered, window, cx| {
+                    level.hover(&row_id, has_submenu, *hovered, window, cx);
+                    if let Some(handler) = &on_highlight {
+                        handler(hovered.then(|| row_id.clone()), window, cx);
+                    }
+                });
+            }
+        }
+    }
+
+    row.into_any_element()
 }
 
 /// A [`MenuDivider`]: the Gravity `Divider` with 4px block margins.
@@ -972,13 +1262,63 @@ fn render_divider(theme: &Theme, first_row: bool) -> AnyElement {
 }
 
 /// A group header, following `List.SectionHeader.scss` (the block Gravity's `Select` uses).
+fn submenu_chevron(rtl: bool) -> IconName {
+    if rtl {
+        IconName::ChevronLeft
+    } else {
+        IconName::ChevronRight
+    }
+}
+
+fn legacy_row_height(size: MenuSize) -> Pixels {
+    match size {
+        MenuSize::L => px(32.0),
+        MenuSize::Xl => px(36.0),
+        _ => size.min_height(),
+    }
+}
+
+fn legacy_inline_padding(size: MenuSize) -> Pixels {
+    match size {
+        MenuSize::S | MenuSize::M => spacing::X3,
+        MenuSize::L | MenuSize::Xl => spacing::X4,
+    }
+}
+
+fn legacy_separator(theme: &Theme, margin: Pixels) -> gpui::Div {
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .my(margin)
+        .h(px(1.0))
+        .bg(theme.color.line_generic)
+}
+
 fn render_group_header(
     title: &SharedString,
     size: MenuSize,
     first_row: bool,
     theme: &Theme,
+    rtl: bool,
+    legacy: bool,
 ) -> AnyElement {
     let metrics = size.text_variant().metrics(theme);
+    if legacy {
+        return h_flex()
+            .w_full()
+            .items_center()
+            .min_h(legacy_row_height(size))
+            .flex_shrink_0()
+            .when(rtl, Styled::flex_row_reverse)
+            .px(legacy_inline_padding(size))
+            .font_family(theme.body_font())
+            .font_weight(theme.accent_weights.body)
+            .text_size(metrics.font_size)
+            .line_height(size.line_height())
+            .text_color(theme.color.text_hint)
+            .child(title.clone())
+            .into_any_element();
+    }
     let block = size.padding_block();
     let extra = if first_row { px(0.0) } else { spacing::X2 };
     let mut header = div()
@@ -991,7 +1331,7 @@ fn render_group_header(
         .pt(block + extra)
         .pb(block)
         .px(size.padding_inline())
-        .font_family(theme.font_sans)
+        .font_family(theme.body_font())
         .text_size(metrics.font_size)
         .line_height(size.line_height())
         .font_weight(FontWeight::SEMIBOLD)
@@ -1008,7 +1348,10 @@ fn render_group_header(
                 .bg(theme.color.line_generic),
         );
     }
-    header.child(title.clone()).into_any_element()
+    header
+        .when(rtl, |header| header.text_align(gpui::TextAlign::Right))
+        .child(title.clone())
+        .into_any_element()
 }
 
 /// Gravity's `Menu.Trigger`: a [`Button`] that shows the horizontal (or vertical) ellipsis icon.
@@ -1100,25 +1443,420 @@ pub fn button_size(size: MenuSize) -> ButtonSize {
     }
 }
 
+const SUBMENU_HOVER_DELAY: Duration = Duration::from_millis(100);
+type MenuBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+#[derive(Clone)]
+struct PaintedSubmenu {
+    path: Vec<SharedString>,
+    anchor: Bounds<Pixels>,
+    width: Pixels,
+    scroll: ScrollHandle,
+}
+
+fn submenu_motion_id(menu: &SharedString, path: &[SharedString]) -> ElementId {
+    ElementId::Name(format!("{menu}-submenu-motion-{path:?}").into())
+}
+
 #[derive(Default)]
 struct DropdownMenuState {
     open: bool,
+    owned_open: bool,
+    requested_highlight: Option<SharedString>,
     highlighted: Option<SharedString>,
+    depth: usize,
+    path: Vec<SharedString>,
+    painted: Vec<PaintedSubmenu>,
+    departing: Vec<PaintedSubmenu>,
+    pending_hover: Option<(usize, SharedString, Task<()>)>,
+    scrolls: Vec<ScrollHandle>,
+    reveal: bool,
+    pointer_highlight: bool,
 }
 
 impl DropdownMenuState {
-    fn close(&mut self) {
-        self.open = false;
-        self.highlighted = None;
+    fn sync_open(&mut self, controlled: Option<bool>, disabled: bool) {
+        let open = controlled.unwrap_or(self.owned_open) && !disabled;
+        if open == self.open {
+            return;
+        }
+        if open {
+            let highlighted = self.requested_highlight.take();
+            *self = Self {
+                open: true,
+                owned_open: self.owned_open,
+                reveal: highlighted.is_some(),
+                highlighted,
+                ..Default::default()
+            };
+        } else {
+            self.open = false;
+            self.pending_hover = None;
+        }
+    }
+
+    fn request_open(
+        &mut self,
+        open: bool,
+        controlled: Option<bool>,
+        disabled: bool,
+        highlighted: Option<SharedString>,
+    ) -> bool {
+        if disabled || open == controlled.unwrap_or(self.owned_open) {
+            return false;
+        }
+        self.requested_highlight = highlighted;
+        if controlled.is_none() {
+            self.owned_open = open;
+            self.sync_open(None, disabled);
+        }
+        true
+    }
+
+    fn trim_to(&mut self, depth: usize) {
+        if self.depth > depth {
+            self.highlighted = self.path.get(depth).cloned();
+            self.depth = depth;
+            self.reveal = false;
+            self.pointer_highlight = false;
+        }
+        if self.open && depth < self.path.len() {
+            self.departing.extend(
+                self.painted
+                    .extract_if(.., |panel| panel.path.len() > depth),
+            );
+        }
+        self.path.truncate(depth);
+        self.scrolls.truncate(depth + 1);
+        if self
+            .pending_hover
+            .as_ref()
+            .is_some_and(|(pending, _, _)| *pending > depth)
+        {
+            self.pending_hover = None;
+        }
+    }
+
+    fn highlight(&mut self, depth: usize, item: Option<SharedString>, reveal: bool) {
+        self.depth = depth;
+        self.highlighted = item;
+        self.reveal = reveal;
+        self.pointer_highlight = !reveal;
+    }
+
+    fn open_branch(&mut self, depth: usize, id: SharedString) {
+        self.trim_to(depth);
+        self.path.push(id);
+    }
+}
+
+struct KeyboardRow {
+    id: SharedString,
+    bounds: MenuBounds,
+    on_click: Option<ClickHandler>,
+    child: Option<Option<SharedString>>,
+    scroll_index: usize,
+}
+
+struct SubmenuLayer {
+    anchor: MenuBounds,
+    bounds: Cell<Option<Bounds<Pixels>>>,
+}
+
+impl SubmenuLayer {
+    fn contains(&self, position: Point<Pixels>) -> bool {
+        self.bounds
+            .get()
+            .is_some_and(|bounds| bounds.contains(&position))
+    }
+
+    fn keeps_open(&self, position: Point<Pixels>) -> bool {
+        match (self.anchor.get(), self.bounds.get()) {
+            (Some(anchor), Some(panel)) => {
+                anchor.contains(&position)
+                    || panel.contains(&position)
+                    || in_submenu_bridge(anchor, panel, position)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn in_submenu_bridge(
+    anchor: Bounds<Pixels>,
+    panel: Bounds<Pixels>,
+    position: Point<Pixels>,
+) -> bool {
+    let (start, end) = if panel.origin.x > anchor.origin.x {
+        (anchor.right(), panel.left())
+    } else {
+        (anchor.left(), panel.right())
+    };
+    let distance = end - start;
+    if distance == px(0.0) {
+        return false;
+    }
+    let progress = (position.x - start) / distance;
+    let top = anchor.top() + (panel.top() - anchor.top()) * progress;
+    let bottom = anchor.bottom() + (panel.bottom() - anchor.bottom()) * progress;
+    (0.0..=1.0).contains(&progress) && position.y >= top && position.y <= bottom
+}
+
+#[derive(Clone)]
+struct MenuPointer {
+    state: Entity<DropdownMenuState>,
+    depth: usize,
+    layer: Option<Rc<SubmenuLayer>>,
+}
+
+impl MenuPointer {
+    fn hover(
+        &self,
+        id: &SharedString,
+        has_submenu: bool,
+        entered: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let depth = self.depth;
+        let state = self.state.read(cx);
+        if !state.open {
+            return;
+        }
+        if !entered {
+            let cancel =
+                state
+                    .pending_hover
+                    .as_ref()
+                    .is_some_and(|(pending_depth, pending_id, _)| {
+                        *pending_depth == depth && pending_id == id
+                    });
+            let clear = state.pointer_highlight
+                && state.depth == depth
+                && state.highlighted.as_ref() == Some(id)
+                && state.path.get(depth) != Some(id);
+            if cancel || clear {
+                self.state.update(cx, |state, cx| {
+                    if cancel {
+                        state.pending_hover = None;
+                    }
+                    if clear {
+                        state.highlighted = None;
+                        cx.notify();
+                    }
+                });
+            }
+            return;
+        }
+
+        let is_open = state.path.get(depth) == Some(id);
+        if !is_open
+            && self
+                .layer
+                .as_ref()
+                .is_some_and(|layer| layer.keeps_open(window.mouse_position()))
+        {
+            return;
+        }
+        self.state.update(cx, |state, cx| {
+            state.pending_hover = None;
+            if !is_open {
+                state.trim_to(depth);
+            }
+            state.highlight(depth, Some(id.clone()), false);
+            cx.notify();
+        });
+        if has_submenu && !is_open {
+            let weak = self.state.downgrade();
+            let branch = id.clone();
+            let task = window.spawn(cx, async move |cx| {
+                cx.background_executor().timer(SUBMENU_HOVER_DELAY).await;
+                let _ = weak.update(cx, |state, cx| {
+                    state.open_branch(depth, branch);
+                    cx.notify();
+                });
+            });
+            self.state.update(cx, |state, _| {
+                state.pending_hover = Some((depth, id.clone(), task))
+            });
+        }
+    }
+}
+
+struct MenuLevel {
+    pointer: MenuPointer,
+    rows: Rc<Vec<KeyboardRow>>,
+    branch: Option<SharedString>,
+    pointer_highlighted: bool,
+    scroll: ScrollHandle,
+}
+
+struct MenuKeyLevel {
+    rows: Rc<Vec<KeyboardRow>>,
+    select: SelectHandler,
+}
+
+struct SubmenuPanel {
+    path: Vec<SharedString>,
+    layer: Rc<SubmenuLayer>,
+    element: AnyElement,
+    scroll: ScrollHandle,
+    progress: f32,
+}
+
+struct MenuCascade {
+    root: AnyElement,
+    panels: Vec<SubmenuPanel>,
+    departing: Vec<SubmenuPanel>,
+    state: Entity<DropdownMenuState>,
+    context_close: Option<CloseHandler>,
+}
+
+impl IntoElement for MenuCascade {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for MenuCascade {
+    type RequestLayoutState = ();
+    type PrepaintState = Bounds<Pixels>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.root.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.root.prepaint(window, cx);
+        let viewport = viewport_bounds(window);
+        let direction = crate::theme::direction(cx);
+        let reduced = crate::prefers_reduced_motion(cx);
+        let mut painted = Vec::with_capacity(self.panels.len());
+        for (panel, closing) in self
+            .departing
+            .iter_mut()
+            .map(|panel| (panel, true))
+            .chain(self.panels.iter_mut().map(|panel| (panel, false)))
+        {
+            let Some(anchor) = panel.layer.anchor.get() else {
+                continue;
+            };
+            let size = panel
+                .element
+                .layout_as_root(viewport.size.into(), window, cx);
+            let travel = if reduced { 1.0 } else { panel.progress };
+            let origin = submenu_origin(anchor, size, viewport, travel, direction);
+            panel.element.prepaint_at(origin, window, cx);
+            let bounds = Bounds { origin, size };
+            panel.layer.bounds.set(Some(bounds));
+            if closing {
+                window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse);
+            } else {
+                painted.push(PaintedSubmenu {
+                    path: panel.path.clone(),
+                    anchor,
+                    width: size.width,
+                    scroll: panel.scroll.clone(),
+                });
+            }
+        }
+        self.state.update(cx, |state, _| state.painted = painted);
+        bounds
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        bounds: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.root.paint(window, cx);
+        for panel in self
+            .departing
+            .iter_mut()
+            .chain(&mut self.panels)
+            .filter(|panel| panel.layer.bounds.get().is_some())
+        {
+            panel.element.paint(window, cx);
+        }
+        if let Some(close) = self.context_close.clone() {
+            let bounds = *bounds;
+            let layers: Vec<_> = self
+                .panels
+                .iter()
+                .chain(&self.departing)
+                .map(|panel| panel.layer.clone())
+                .collect();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && event.button == MouseButton::Right
+                    && !bounds.contains(&event.position)
+                    && !layers.iter().any(|layer| layer.contains(event.position))
+                {
+                    close(window, cx);
+                }
+            });
+        }
+        if self.panels.is_empty() {
+            return;
+        }
+        let layers: Vec<_> = self
+            .panels
+            .iter()
+            .map(|panel| panel.layer.clone())
+            .collect();
+        let state = self.state.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase != DispatchPhase::Bubble || !state.read(cx).open {
+                return;
+            }
+            let keep = layers
+                .iter()
+                .rposition(|layer| layer.keeps_open(event.position))
+                .map_or(0, |i| i + 1);
+            if keep < state.read(cx).path.len() {
+                state.update(cx, |state, cx| {
+                    state.trim_to(keep);
+                    cx.notify();
+                });
+            }
+        });
     }
 }
 
 /// A menu anchored to a trigger: Gravity's `Menu` with a trigger, composed from [`Popup`] and
 /// [`Menu`].
 ///
-/// The open state lives in window keyed state (like [`crate::Popover`]): the component stays a
-/// stateless builder, the trigger toggles it, a click outside or Escape dismisses it, and
-/// activating a row closes it after calling `on_select`.
+/// Menus can own their open state or let the caller control it through [`DropdownMenu::open`].
+/// The trigger, Escape, outside clicks, and item activation report visibility changes.
 ///
 /// ```no_run
 /// # use gpui::prelude::*;
@@ -1137,11 +1875,18 @@ impl DropdownMenuState {
 pub struct DropdownMenu {
     id: SharedString,
     trigger: Option<AnyElement>,
+    trigger_focus: Option<FocusHandle>,
+    anchor: Option<Bounds<Pixels>>,
     menu: Menu,
-    placement: PopupPlacement,
+    placement: PlacementStrategy,
     offset: gpui::Point<Pixels>,
     default_open: bool,
+    open: Option<bool>,
+    disabled: bool,
     width: Option<Pixels>,
+    max_width: Option<Pixels>,
+    wrap_navigation: bool,
+    trigger_outline: Option<Pixels>,
     on_open_change: Option<OpenChangeHandler>,
 }
 
@@ -1153,10 +1898,17 @@ impl DropdownMenu {
             menu: Menu::new(format!("{id}-menu")),
             id,
             trigger: None,
-            placement: PopupPlacement::BottomStart,
+            trigger_focus: None,
+            anchor: None,
+            placement: PlacementStrategy::Preferred(PopupPlacement::BottomStart),
             offset: gpui::Point::default(),
             default_open: false,
+            open: None,
+            disabled: false,
             width: None,
+            max_width: None,
+            wrap_navigation: false,
+            trigger_outline: None,
             on_open_change: None,
         }
     }
@@ -1165,6 +1917,20 @@ impl DropdownMenu {
     /// default.
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
         self.trigger = Some(trigger.into_any_element());
+        self.anchor = None;
+        self
+    }
+
+    /// Anchors a context menu to window-space bounds. Use `open` to show it.
+    pub fn anchor_to(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.anchor = Some(bounds);
+        self.trigger = None;
+        self.trigger_focus = None;
+        self
+    }
+
+    pub(crate) fn trigger_focus(mut self, focus: FocusHandle) -> Self {
+        self.trigger_focus = Some(focus);
         self
     }
 
@@ -1225,9 +1991,30 @@ impl DropdownMenu {
         self
     }
 
+    /// Controls whether the menu is open. User actions report requests through `on_open_change`.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    /// Hides the menu and suppresses open requests while preserving its open state.
+    /// When supplying a custom trigger, apply its disabled styling separately.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// A floating placement (default [`PopupPlacement::BottomStart`], Gravity's `bottom-start`).
     pub fn placement(mut self, placement: PopupPlacement) -> Self {
-        self.placement = placement;
+        self.placement = PlacementStrategy::Preferred(placement);
+        self
+    }
+
+    pub(crate) fn placements(
+        mut self,
+        placements: impl IntoIterator<Item = PopupPlacement>,
+    ) -> Self {
+        self.placement = PlacementStrategy::ordered(placements, PopupPlacement::BottomStart);
         self
     }
 
@@ -1243,13 +2030,29 @@ impl DropdownMenu {
         self
     }
 
+    pub(crate) fn max_width(mut self, width: Pixels) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    pub(crate) fn wrap_navigation(mut self) -> Self {
+        self.wrap_navigation = true;
+        self
+    }
+
+    /// Keeps a custom trigger’s outline visible only for keyboard focus.
+    pub fn trigger_outline(mut self, radius: Pixels) -> Self {
+        self.trigger_outline = Some(radius);
+        self
+    }
+
     /// The maximum height of the menu content.
     pub fn max_height(mut self, max_height: impl Into<Pixels>) -> Self {
         self.menu = self.menu.max_height(max_height);
         self
     }
 
-    /// Called whenever the open state changes (the component owns the state).
+    /// Called when a user action changes owned state or requests a controlled state change.
     pub fn on_open_change(
         mut self,
         handler: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -1258,23 +2061,25 @@ impl DropdownMenu {
         self
     }
 
-    /// The ids of the enabled rows, in visual order (for keyboard navigation).
-    fn selectable_ids(menu: &Menu) -> Vec<SharedString> {
-        let mut ids = Vec::new();
-        for entry in menu.entries.iter() {
-            match entry {
-                MenuEntry::Item(item) if !item.disabled => ids.push(item.id.clone()),
-                MenuEntry::Group(group) => {
-                    for item in &group.items {
-                        if !item.disabled {
-                            ids.push(item.id.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        ids
+    fn keyboard_rows(menu: &Menu) -> Vec<KeyboardRow> {
+        menu.indexed_items()
+            .filter(|(_, item)| !item.disabled)
+            .map(|(scroll_index, item)| KeyboardRow {
+                id: item.id.clone(),
+                bounds: Rc::default(),
+                on_click: item.on_click.clone(),
+                child: item
+                    .submenu
+                    .as_ref()
+                    .map(|menu| {
+                        menu.items_ref()
+                            .find(|item| !item.disabled)
+                            .map(|item| item.id.clone())
+                    })
+                    .or_else(|| item.departing_child.clone()),
+                scroll_index,
+            })
+            .collect()
     }
 }
 
@@ -1284,6 +2089,8 @@ impl fmt::Debug for DropdownMenu {
             .field("id", &self.id)
             .field("placement", &self.placement)
             .field("default_open", &self.default_open)
+            .field("open", &self.open)
+            .field("disabled", &self.disabled)
             .finish_non_exhaustive()
     }
 }
@@ -1292,226 +2099,471 @@ impl RenderOnce for DropdownMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
-            trigger,
+            mut trigger,
+            trigger_focus,
+            anchor,
             menu,
             placement,
             offset,
             default_open,
+            open: controlled_open,
+            disabled,
             width,
+            max_width,
+            wrap_navigation,
+            trigger_outline,
             on_open_change,
         } = self;
 
-        let state: gpui::Entity<DropdownMenuState> = window.use_keyed_state(
+        let state = window.use_keyed_state(
             ElementId::Name(format!("{id}-dropdown-state").into()),
             cx,
             |_, _| DropdownMenuState {
-                open: default_open,
-                highlighted: None,
+                owned_open: default_open,
+                ..Default::default()
             },
         );
-        let state_for_read = state.clone();
-        let open = state_for_read.read(cx).open;
-        let highlighted = state_for_read.read(cx).highlighted.clone();
-
-        let selectable_ids = Rc::new(Self::selectable_ids(&menu));
-        let first_id = selectable_ids.first().cloned();
-        let last_id = selectable_ids.last().cloned();
-
-        // Closes the menu (and clears the highlight), reporting the change to the owner.
-        let close = {
+        let open = state.update(cx, |state, _| {
+            state.sync_open(controlled_open, disabled);
+            state.open
+        });
+        let request = {
             let state = state.clone();
-            let on_open_change = on_open_change.clone();
-            Rc::new(move |window: &mut Window, cx: &mut App| {
-                let was_open = state.read(cx).open;
-                state.update(cx, |state, cx| {
-                    state.close();
-                    cx.notify();
-                });
-                if was_open {
-                    if let Some(handler) = on_open_change.as_ref() {
-                        handler(false, window, cx);
-                    }
-                }
-            })
-        };
-        // Opens the menu (the highlight starts empty).
-        let open_menu = {
-            let state = state.clone();
-            let on_open_change = on_open_change.clone();
-            Rc::new(move |window: &mut Window, cx: &mut App| {
-                let was_open = state.read(cx).open;
-                state.update(cx, |state, cx| {
-                    state.open = true;
-                    state.highlighted = None;
-                    cx.notify();
-                });
-                if !was_open {
-                    if let Some(handler) = on_open_change.as_ref() {
-                        handler(true, window, cx);
-                    }
-                }
-            })
-        };
-        // Selecting a row: run the user callback, then close (the web menu closes on item click).
-        let user_select = menu.on_select.clone();
-        let select = {
-            let close = close.clone();
-            Rc::new(move |id: SharedString, window: &mut Window, cx: &mut App| {
-                if let Some(handler) = user_select.as_ref() {
-                    handler(id, window, cx);
-                }
-                close(window, cx);
-            })
-        };
-
-        // The trigger: toggles on click, and owns the keyboard while the menu is open (the popup
-        // panel deliberately does not take focus).
-        let mut trigger_container = div()
-            .id(ElementId::Name(format!("{id}-trigger").into()))
-            .flex()
-            .flex_shrink_0()
-            .on_mouse_down(MouseButton::Left, {
-                let state = state.clone();
-                let open_menu = open_menu.clone();
-                let close = close.clone();
-                move |_event, window, cx| {
-                    if state.read(cx).open {
-                        close(window, cx);
-                    } else {
-                        open_menu(window, cx);
-                    }
-                }
-            })
-            .on_key_down({
-                let state = state.clone();
-                let open_menu = open_menu.clone();
-                let close = close.clone();
-                let select = select.clone();
-                let selectable_ids = selectable_ids.clone();
-                let first_id = first_id.clone();
-                let last_id = last_id.clone();
-                move |event: &KeyDownEvent, window, cx| {
-                    let key = event.keystroke.key.as_str();
-                    let is_open = state.read(cx).open;
-                    let current = state.read(cx).highlighted.clone();
-                    let move_highlight = |cx: &mut App, target: Option<SharedString>| {
-                        state.update(cx, |state, cx| {
-                            state.highlighted = target;
+            Rc::new(
+                move |open, highlighted, window: &mut Window, cx: &mut App| {
+                    let changed = state.update(cx, |state, cx| {
+                        let changed =
+                            state.request_open(open, controlled_open, disabled, highlighted);
+                        if changed {
                             cx.notify();
-                        });
-                    };
-                    let next_after = |current: &Option<SharedString>| -> Option<SharedString> {
-                        match current {
-                            Some(id) => selectable_ids
-                                .iter()
-                                .position(|item| item == id)
-                                .and_then(|index| selectable_ids.get(index + 1).cloned())
-                                .or_else(|| first_id.clone()),
-                            None => first_id.clone(),
                         }
-                    };
-                    let previous_before = |current: &Option<SharedString>| -> Option<SharedString> {
-                        match current {
-                            Some(id) => selectable_ids
-                                .iter()
-                                .position(|item| item == id)
-                                .and_then(|index| {
-                                    index
-                                        .checked_sub(1)
-                                        .map(|index| selectable_ids[index].clone())
-                                })
-                                .or_else(|| last_id.clone()),
-                            None => last_id.clone(),
-                        }
-                    };
-                    match key {
-                        "down" if is_open => {
-                            let target = next_after(&current);
-                            move_highlight(cx, target);
-                            cx.stop_propagation();
-                        }
-                        "down" => {
-                            open_menu(window, cx);
-                            move_highlight(cx, first_id.clone());
-                            cx.stop_propagation();
-                        }
-                        "up" if is_open => {
-                            let target = previous_before(&current);
-                            move_highlight(cx, target);
-                            cx.stop_propagation();
-                        }
-                        "up" => {
-                            open_menu(window, cx);
-                            move_highlight(cx, last_id.clone());
-                            cx.stop_propagation();
-                        }
-                        "home" if is_open => {
-                            move_highlight(cx, first_id.clone());
-                            cx.stop_propagation();
-                        }
-                        "end" if is_open => {
-                            move_highlight(cx, last_id.clone());
-                            cx.stop_propagation();
-                        }
-                        "enter" => {
-                            if is_open {
-                                if let Some(id) = current {
-                                    select(id, window, cx);
-                                } else {
-                                    move_highlight(cx, first_id.clone());
-                                }
-                            } else {
-                                open_menu(window, cx);
-                                move_highlight(cx, first_id.clone());
-                            }
-                            cx.stop_propagation();
-                        }
-                        "escape" if is_open => {
-                            close(window, cx);
-                            cx.stop_propagation();
-                        }
-                        _ => {}
-                    }
-                }
-            });
-        if let Some(trigger) = trigger {
-            trigger_container = trigger_container.child(trigger);
-        }
-
-        // Popup content: the menu wired to the internal highlight/selection state.
-        let menu = menu
-            .focusable(false)
-            .highlighted(highlighted)
-            .on_select({
-                let select = select.clone();
-                move |id, window, cx| select(id, window, cx)
-            })
-            .on_highlight({
-                let state = state.clone();
-                move |id, _window, cx| {
-                    state.update(cx, |state, cx| {
-                        state.highlighted = id;
-                        cx.notify();
+                        changed
                     });
-                }
+                    if changed && let Some(handler) = &on_open_change {
+                        handler(open, window, cx);
+                    }
+                },
+            )
+        };
+        let close = {
+            let request = request.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| request(false, None, window, cx))
+        };
+
+        let user_select = menu.on_select.clone();
+        let size = menu.size;
+        let path = state.read(cx).path.clone();
+        let rtl = crate::theme::direction(cx).is_rtl();
+        let theme = cx.theme().clone();
+        let max_panel_size = window
+            .viewport_size()
+            .map(|side| (side - spacing::X2).max(px(0.0)));
+        let mut current = menu;
+        let mut departing = Vec::new();
+        let mut exits = state.update(cx, |state, _| std::mem::take(&mut state.departing));
+        exits.sort_by_key(|panel| std::cmp::Reverse(panel.path.len()));
+        let mut remaining = Vec::new();
+        for panel in exits {
+            if path.starts_with(&panel.path) {
+                continue;
+            }
+            let progress = overlay_progress(
+                submenu_motion_id(&id, &panel.path),
+                false,
+                true,
+                TRANSITION_DURATION,
+                OverlayEasing::EaseOut,
+                window,
+                cx,
+            );
+            let Some(mut child) = (progress > 0.0)
+                .then(|| current.take_departed_submenu(&panel.path))
+                .flatten()
+            else {
+                continue;
+            };
+            child.width = Some(panel.width.min(max_panel_size.width));
+            child.max_height = Some(
+                child
+                    .max_height
+                    .unwrap_or(max_panel_size.height)
+                    .min(max_panel_size.height),
+            );
+            child.size = size;
+            child.focusable = false;
+            departing.push(SubmenuPanel {
+                path: panel.path.clone(),
+                layer: Rc::new(SubmenuLayer {
+                    anchor: Rc::new(Cell::new(Some(panel.anchor))),
+                    bounds: Cell::default(),
+                }),
+                progress,
+                scroll: panel.scroll.clone(),
+                element: v_flex()
+                    .max_w(max_panel_size.width)
+                    .bg(theme.popup_background())
+                    .rounded(theme.popup.border_radius)
+                    .shadow(theme.popup_shadows())
+                    .opacity(progress)
+                    .child(child.render_menu(None, Some(&panel.scroll), window, cx))
+                    .into_any_element(),
             });
+            remaining.push(panel);
+        }
+        state.update(cx, |state, _| state.departing = remaining);
+        departing.reverse();
+        let mut root = None;
+        let mut panels = Vec::new();
+        let mut key_levels = Vec::new();
+        let mut incoming = None;
+        loop {
+            let depth = key_levels.len();
+            let rows = Rc::new(Self::keyboard_rows(&current));
+            let next = path.get(depth).and_then(|branch| {
+                let row = rows.iter().find(|row| &row.id == branch)?;
+                let child = current.take_submenu(branch)?;
+                let layer = Rc::new(SubmenuLayer {
+                    anchor: row.bounds.clone(),
+                    bounds: Cell::default(),
+                });
+                Some((branch.clone(), child, layer))
+            });
+            let (highlighted, pointer_highlighted, scroll, reveal) =
+                state.update(cx, |state, _| {
+                    if next.is_none() && depth < state.path.len() {
+                        state.trim_to(depth);
+                    }
+                    if depth == state.scrolls.len() {
+                        state.scrolls.push(ScrollHandle::new());
+                    }
+                    let scroll = state.scrolls[depth].clone();
+                    let highlighted = if depth == state.depth {
+                        state.highlighted.clone()
+                    } else {
+                        None
+                    };
+                    let reveal = depth == state.depth && std::mem::take(&mut state.reveal);
+                    let pointer_highlighted = depth == state.depth && state.pointer_highlight;
+                    (highlighted, pointer_highlighted, scroll, reveal)
+                });
+            if reveal
+                && let Some(row) = rows
+                    .iter()
+                    .find(|row| Some(&row.id) == highlighted.as_ref())
+            {
+                reveal_measured_row(scroll.clone(), row.scroll_index, window, cx);
+            }
+            let local_select = (depth > 0).then(|| current.on_select.clone()).flatten();
+            let select: SelectHandler = {
+                let user_select = user_select.clone();
+                let close = close.clone();
+                let state = state.clone();
+                Rc::new(move |id, window, cx| {
+                    if !state.read(cx).open {
+                        return;
+                    }
+                    if let Some(handler) = &local_select {
+                        handler(id.clone(), window, cx);
+                    }
+                    if let Some(handler) = &user_select {
+                        handler(id, window, cx);
+                    }
+                    close(window, cx);
+                })
+            };
+            let level = MenuLevel {
+                pointer: MenuPointer {
+                    state: state.clone(),
+                    depth,
+                    layer: next.as_ref().map(|(_, _, layer)| layer.clone()),
+                },
+                rows: rows.clone(),
+                branch: next.as_ref().map(|(id, _, _)| id.clone()),
+                pointer_highlighted,
+                scroll,
+            };
+            key_levels.push(MenuKeyLevel {
+                rows,
+                select: select.clone(),
+            });
+            current = current.size(size).focusable(false).highlighted(highlighted);
+            current.on_select = Some(select);
+            current.width = current.width.map(|width| width.min(max_panel_size.width));
+            let limit = current.max_height.unwrap_or(max_panel_size.height);
+            current.max_height = Some(limit.min(max_panel_size.height));
+            let list = current.render_menu(Some(&level), None, window, cx);
+            if let Some(layer) = incoming.take() {
+                let active_path = path[..depth].to_vec();
+                let progress = overlay_progress(
+                    submenu_motion_id(&id, &active_path),
+                    true,
+                    open,
+                    TRANSITION_DURATION,
+                    OverlayEasing::EaseOut,
+                    window,
+                    cx,
+                );
+                panels.push(SubmenuPanel {
+                    path: active_path,
+                    layer,
+                    scroll: level.scroll.clone(),
+                    progress,
+                    element: v_flex()
+                        .id(ElementId::Name(format!("{id}-submenu-{depth}").into()))
+                        .occlude()
+                        .max_w(max_panel_size.width)
+                        .bg(theme.popup_background())
+                        .rounded(theme.popup.border_radius)
+                        .shadow(theme.popup_shadows())
+                        .opacity(progress)
+                        .child(list)
+                        .into_any_element(),
+                });
+            } else {
+                root = Some(list);
+            }
+            let Some((_, child, layer)) = next else {
+                break;
+            };
+            current = child;
+            incoming = Some(layer);
+        }
+        let owned_layers: Vec<_> = panels
+            .iter()
+            .chain(&departing)
+            .map(|panel| panel.layer.clone())
+            .collect();
+        let on_key_down = {
+            let close = close.clone();
+            let state = state.clone();
+            let request = request.clone();
+            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                if disabled || event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                if !state.read(cx).open {
+                    if !matches!(key, "down" | "up" | "enter" | "space") || event.is_held {
+                        return;
+                    }
+                    let rows = &key_levels[0].rows;
+                    let first = if key == "up" {
+                        rows.last()
+                    } else {
+                        rows.first()
+                    };
+                    request(true, first.map(|row| row.id.clone()), window, cx);
+                } else if key == "escape" {
+                    close(window, cx);
+                } else if !handle_menu_key(
+                    event,
+                    &state,
+                    &key_levels,
+                    wrap_navigation,
+                    rtl,
+                    window,
+                    cx,
+                ) {
+                    return;
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        };
+        let mut root = root.unwrap();
+        let panel_focus = anchor.is_some().then(|| {
+            let id = ElementId::Name(format!("{id}-context-focus").into());
+            keyed_focus_handle(id, window, cx).0.tab_stop(false)
+        });
+        let on_trigger_key_down = if let Some(focus) = &panel_focus {
+            root = div()
+                .track_focus(focus)
+                .child(root)
+                .on_key_down(on_key_down)
+                .into_any_element();
+            None
+        } else {
+            Some(on_key_down)
+        };
+        let menu = MenuCascade {
+            root,
+            panels,
+            departing,
+            state: state.clone(),
+            context_close: (open && anchor.is_some()).then(|| close.clone() as CloseHandler),
+        };
+        let shift_after_flip = matches!(placement, PlacementStrategy::Ordered(_));
         let mut popup = Popup::new(format!("{id}-popup"))
             .open(open)
-            .placement(placement)
+            .placement_strategy(placement)
             .offset(offset)
-            .trigger(trigger_container)
             .focus_on_open(false)
-            .on_dismiss({
-                let close = close.clone();
-                move |window, cx| close(window, cx)
-            });
-        if open {
-            popup = popup.child(menu);
+            .dismiss_on_focus_out(true)
+            .contains_owned_panel(move |position| {
+                owned_layers.iter().any(|layer| layer.contains(position))
+            })
+            .on_dismiss(move |window, cx| close(window, cx))
+            .child(menu);
+        if shift_after_flip {
+            popup = popup.shift_inside_viewport(spacing::X1, px(0.0));
         }
         if let Some(width) = width {
             popup = popup.width(width);
         }
-        popup
+        if let Some(width) = max_width {
+            popup = popup.max_width(width);
+        }
+        if let (Some(anchor), Some(focus)) = (anchor, panel_focus) {
+            return popup.anchor_to(anchor).initial_focus(focus);
+        }
+
+        let trigger_id = ElementId::Name(format!("{id}-trigger").into());
+        let manages_trigger_focus = trigger.as_mut().is_some_and(|trigger| {
+            trigger
+                .downcast_mut::<gpui::Component<MenuTrigger>>()
+                .is_some()
+        });
+        let draw_focus =
+            !manages_trigger_focus && (trigger_focus.is_none() || trigger_outline.is_some());
+        let trigger_tab_stop = trigger_focus.is_some() || !manages_trigger_focus;
+        let focus = trigger_focus
+            .unwrap_or_else(|| keyed_focus_handle(trigger_id.clone(), window, cx).0)
+            .tab_stop(trigger_tab_stop && !disabled);
+        let focus_ring = theme.shadows.focus_ring.clone();
+        let mut trigger_container = div()
+            .id(trigger_id)
+            .flex()
+            .flex_shrink_0()
+            .track_focus(&focus)
+            .on_click(move |event, window, cx| {
+                if matches!(event, ClickEvent::Mouse(_)) {
+                    request(!state.read(cx).open, None, window, cx);
+                }
+            })
+            .on_key_down(on_trigger_key_down.unwrap());
+        if draw_focus {
+            if let Some(radius) = trigger_outline {
+                trigger_container = trigger_container.rounded(radius);
+                if open {
+                    trigger_container = trigger_container.bg(theme.color.base_simple_hover);
+                } else {
+                    trigger_container = keyboard_focus_ring(
+                        trigger_container,
+                        &focus,
+                        theme.color.line_focus,
+                        px(0.0),
+                        window,
+                        cx,
+                    );
+                }
+            } else {
+                trigger_container =
+                    trigger_container.focus(move |style| style.shadow(focus_ring.clone()));
+            }
+        }
+        if let Some(trigger) = trigger {
+            trigger_container = trigger_container.child(trigger);
+        }
+
+        popup.trigger(trigger_container)
+    }
+}
+
+fn handle_menu_key(
+    event: &KeyDownEvent,
+    state: &Entity<DropdownMenuState>,
+    levels: &[MenuKeyLevel],
+    wrap_navigation: bool,
+    rtl: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let view = state.read(cx);
+    let depth = view.depth;
+    let Some(level) = levels.get(depth) else {
+        return false;
+    };
+    let current = level
+        .rows
+        .iter()
+        .position(|row| Some(&row.id) == view.highlighted.as_ref());
+    let current_row = current.and_then(|index| level.rows.get(index));
+    let key = event.keystroke.key.as_str();
+    let activate = matches!(key, "enter" | "space") && !event.is_held;
+    let (enter_branch, leave_branch) = if rtl {
+        ("left", "right")
+    } else {
+        ("right", "left")
+    };
+    if key == leave_branch && depth > 0 {
+        state.update(cx, |state, cx| {
+            state.pending_hover = None;
+            state.trim_to(depth - 1);
+            state.reveal = true;
+            cx.notify();
+        });
+        return true;
+    }
+
+    if key == enter_branch || activate {
+        if let Some(row) = current_row {
+            if let Some(first) = &row.child {
+                state.update(cx, |state, cx| {
+                    state.pending_hover = None;
+                    state.open_branch(depth, row.id.clone());
+                    state.highlight(depth + 1, first.clone(), true);
+                    cx.notify();
+                });
+                return true;
+            }
+            if activate {
+                if let Some(handler) = &row.on_click {
+                    let button = if key == "space" {
+                        KeyboardButton::Space
+                    } else {
+                        KeyboardButton::Enter
+                    };
+                    let event = ClickEvent::Keyboard(KeyboardClickEvent {
+                        button,
+                        bounds: row.bounds.get().unwrap_or_default(),
+                    });
+                    handler(&event, window, cx);
+                }
+                (level.select)(row.id.clone(), window, cx);
+                return true;
+            }
+        }
+    }
+
+    let target = if activate {
+        Some(0)
+    } else {
+        menu_row_target(key, current, level.rows.len(), wrap_navigation)
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    if let Some(row) = level.rows.get(target) {
+        state.update(cx, |state, cx| {
+            state.pending_hover = None;
+            state.trim_to(depth);
+            state.highlight(depth, Some(row.id.clone()), true);
+            cx.notify();
+        });
+    }
+    true
+}
+
+fn menu_row_target(key: &str, current: Option<usize>, len: usize, wrap: bool) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    match key {
+        "down" if wrap && current == Some(last) => Some(0),
+        "down" => Some(current.map_or(0, |index| (index + 1).min(last))),
+        "up" if wrap && current == Some(0) => Some(last),
+        "up" => Some(current.map_or(last, |index| index.saturating_sub(1))),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
     }
 }
 
@@ -1519,6 +2571,25 @@ impl RenderOnce for DropdownMenu {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn keyboard_indices_include_legacy_group_separators() {
+        let item = |id| MenuItem::new(id, id);
+        let menu = Menu::new("legacy")
+            .legacy_style()
+            .item(item("first"))
+            .group(MenuGroup::new("A").items([item("a")]))
+            .item(item("middle"))
+            .divider()
+            .group(MenuGroup::new("B").items([item("b")]))
+            .item(item("last"));
+        assert_eq!(
+            menu.indexed_items()
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>(),
+            [0, 3, 5, 9, 11],
+        );
+    }
 
     #[test]
     fn menu_sizes_match_menu_item_scss() {
@@ -1565,6 +2636,17 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_navigation_handles_edges_and_empty_menus() {
+        assert_eq!(menu_row_target("down", None, 0, true), None);
+        assert_eq!(menu_row_target("down", Some(2), 3, false), Some(2));
+        assert_eq!(menu_row_target("down", Some(2), 3, true), Some(0));
+        assert_eq!(menu_row_target("up", Some(0), 3, false), Some(0));
+        assert_eq!(menu_row_target("up", Some(0), 3, true), Some(2));
+        assert_eq!(menu_row_target("home", Some(1), 3, false), Some(0));
+        assert_eq!(menu_row_target("end", Some(1), 3, false), Some(2));
+    }
+
+    #[test]
     fn menu_entries_convert() {
         let menu = Menu::new("test")
             .item(MenuItem::new("a", "A"))
@@ -1586,7 +2668,102 @@ mod tests {
                     .item(MenuItem::new("c", "C"))
                     .item(MenuItem::new("d", "D").disabled(true)),
             );
-        let ids = DropdownMenu::selectable_ids(&menu);
+        let ids = DropdownMenu::keyboard_rows(&menu)
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
         assert_eq!(ids, vec![SharedString::from("a"), SharedString::from("c")]);
+    }
+
+    #[test]
+    fn controlled_menu_waits_for_the_owner_and_keeps_the_keyboard_highlight() {
+        let mut state = DropdownMenuState::default();
+        assert!(state.request_open(true, Some(false), false, Some("first".into())));
+        state.sync_open(Some(false), false);
+        assert!(!state.open);
+        state.sync_open(Some(true), false);
+        assert!(state.open);
+        assert_eq!(state.highlighted, Some("first".into()));
+        assert!(state.reveal);
+        assert!(state.request_open(false, Some(true), false, None));
+        assert!(state.open);
+        state.sync_open(Some(false), false);
+        assert!(!state.open);
+    }
+
+    #[test]
+    fn disabled_menu_hides_without_discarding_owned_open_state() {
+        let mut state = DropdownMenuState::default();
+        assert!(state.request_open(true, None, false, None));
+        state.sync_open(None, true);
+        assert!(!state.open);
+        assert!(!state.request_open(false, None, true, None));
+        state.sync_open(None, false);
+        assert!(state.open);
+        assert!(state.request_open(false, None, false, None));
+        assert!(!state.open);
+    }
+
+    #[test]
+    fn retreat_focuses_the_parent_branch() {
+        let mut state = DropdownMenuState::default();
+        state.open_branch(0, "copy".into());
+        state.open_branch(1, "image".into());
+        state.highlight(2, Some("png".into()), true);
+        state.trim_to(1);
+        assert_eq!(state.path, [SharedString::from("copy")]);
+        assert_eq!(state.depth, 1);
+        assert_eq!(state.highlighted, Some("image".into()));
+    }
+
+    #[test]
+    fn consecutive_retreats_retain_both_departing_submenus() {
+        let mut state = DropdownMenuState {
+            open: true,
+            ..DropdownMenuState::default()
+        };
+        state.open_branch(0, "copy".into());
+        state.open_branch(1, "image".into());
+        state.painted = (1..=2)
+            .map(|depth| PaintedSubmenu {
+                path: state.path[..depth].to_vec(),
+                anchor: Bounds::default(),
+                width: px(120.0),
+                scroll: ScrollHandle::new(),
+            })
+            .collect();
+        state.trim_to(1);
+        state.trim_to(0);
+        assert!(state.path.is_empty());
+        assert_eq!(
+            state.departing[0].path,
+            [SharedString::from("copy"), SharedString::from("image")]
+        );
+        assert_eq!(state.departing[1].path, [SharedString::from("copy")]);
+    }
+
+    #[test]
+    fn pointer_can_cross_to_submenus_on_either_side() {
+        use gpui::{point, size};
+        let anchor = Bounds {
+            origin: point(px(103.0), px(60.0)),
+            size: size(px(100.0), px(28.0)),
+        };
+        for (x, bridge) in [(206.0, 204.0), (0.0, 102.0)] {
+            let panel = Bounds {
+                origin: point(px(x), px(56.0)),
+                size: size(px(100.0), px(120.0)),
+            };
+            assert!(in_submenu_bridge(
+                anchor,
+                panel,
+                point(px(bridge), px(90.0))
+            ));
+            assert!(!in_submenu_bridge(
+                anchor,
+                panel,
+                point(px(bridge), px(50.0))
+            ));
+        }
     }
 }

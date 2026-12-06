@@ -6,29 +6,22 @@
 //! Gravity's [`Button`] with `view="flat"` and the clipboard icon as `Button.Icon`; the tooltip
 //! flips from "Copy" to "Copied" while the status is `success`.
 //!
-//! The copy goes through [`crate::copy_text`] (GPUI's clipboard, see
-//! [`crate::CopyToClipboardStatus`]). Deviations:
-//!
-//! * The web component owns the `pending → success → pending` timeout internally. Here the
-//!   component is stateless/controlled: pass the current [`CopyToClipboardStatus`] and reset it
-//!   from [`ClipboardButton::on_copy`] (the gallery demo shows the 1200ms reset through
-//!   [`crate::CopyToClipboardState`]).
-//! * The hover tooltip is built from GPUI's native tooltip infrastructure with Gravity tooltip
-//!   tokens (`--g-color-base-float`, `--g-shadow-float`, 4px radius, 4×8px padding) instead of
-//!   `ActionTooltip`; tooltip open/close delays are GPUI defaults.
+//! Timed feedback uses Gravity's 1200 ms reset and the ActionTooltip. Existing callers can
+//! keep supplying the status directly through [`ClipboardButton::status`].
 
-use std::fmt;
-use std::rc::Rc;
+use std::{fmt, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyView, App, ClickEvent, Context, IntoElement, Render, RenderOnce, SharedString, Window, div,
-    prelude::*, px,
+    App, ClickEvent, ElementId, FocusHandle, IntoElement, Pixels, RenderOnce, SharedString, Task,
+    Window, prelude::*,
 };
 
-use crate::components::button::{Button, ButtonSize, ButtonView};
-use crate::components::copy_to_clipboard::{CopyToClipboardStatus, copy_text};
-use crate::icons::IconName;
-use crate::theme::{ActiveTheme, spacing};
+use crate::components::button::{Button, ButtonIcon, ButtonSize, ButtonView};
+use crate::components::copy_to_clipboard::{
+    CopyToClipboardState, CopyToClipboardStatus, DEFAULT_COPY_TIMEOUT_MS, copy_text,
+};
+use crate::components::tooltip::ActionTooltip;
+use crate::icons::{Icon, IconName};
 
 /// Where the clipboard icon sits relative to an optional visible label
 /// (`iconPosition` in Gravity).
@@ -41,31 +34,51 @@ pub enum ClipboardIconPosition {
     End,
 }
 
-/// The tooltip body: a small Gravity-styled floating panel.
-struct TooltipBody {
-    text: SharedString,
+/// Gravity's `ClipboardIcon`, with a glyph for each copy status.
+#[derive(IntoElement)]
+pub struct ClipboardIcon {
+    status: CopyToClipboardStatus,
+    size: Option<Pixels>,
 }
 
-impl Render for TooltipBody {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let metrics = theme.typography.body_1;
-        div()
-            .px(spacing::X2)
-            .py(spacing::X1)
-            .rounded(px(4.0))
-            .bg(theme.color.base_float)
-            .shadow(theme.shadows.float.clone())
-            .font_family(theme.font_sans)
-            .text_size(metrics.font_size)
-            .line_height(metrics.line_height)
-            .text_color(theme.color.text_primary)
-            .child(self.text.clone())
+impl ClipboardIcon {
+    /// Uses the Gravity glyph corresponding to a `CopyToClipboardStatus`.
+    pub fn new(status: CopyToClipboardStatus) -> Self {
+        Self { status, size: None }
+    }
+
+    /// The size passed to Gravity's `Icon`.
+    pub fn size(mut self, size: Pixels) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// The Gravity icon for the current status (`Copy` / `CopyCheck` / `CopyXmark`).
+    pub fn icon_for(status: CopyToClipboardStatus) -> IconName {
+        match status {
+            CopyToClipboardStatus::Pending => IconName::Copy,
+            CopyToClipboardStatus::Success => IconName::CopyCheck,
+            CopyToClipboardStatus::Error => IconName::CopyXmark,
+        }
     }
 }
 
-fn tooltip_builder(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_window, cx| cx.new(|_| TooltipBody { text: text.clone() }).into()
+impl RenderOnce for ClipboardIcon {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        Icon::new(Self::icon_for(self.status)).when_some(self.size, Icon::size)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Feedback {
+    Controlled(CopyToClipboardStatus),
+    Timed(Duration),
+}
+
+#[derive(Default)]
+struct TimedFeedback {
+    copy: CopyToClipboardState,
+    reset: Option<Task<()>>,
 }
 
 type OnCopyHandler = Rc<dyn Fn(&str, CopyToClipboardStatus, &mut Window, &mut App) + 'static>;
@@ -85,7 +98,8 @@ type OnCopyHandler = Rc<dyn Fn(&str, CopyToClipboardStatus, &mut Window, &mut Ap
 pub struct ClipboardButton {
     id: SharedString,
     text: SharedString,
-    status: CopyToClipboardStatus,
+    feedback: Feedback,
+    icon: Option<ButtonIcon>,
     size: ButtonSize,
     view: ButtonView,
     icon_position: ClipboardIconPosition,
@@ -95,6 +109,7 @@ pub struct ClipboardButton {
     tooltip_success: SharedString,
     disabled: bool,
     on_copy: Option<OnCopyHandler>,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl ClipboardButton {
@@ -108,7 +123,8 @@ impl ClipboardButton {
         Self {
             id: id.into(),
             text: text.into(),
-            status: CopyToClipboardStatus::Pending,
+            feedback: Feedback::Controlled(CopyToClipboardStatus::Pending),
+            icon: None,
             size: ButtonSize::M,
             view: ButtonView::Flat,
             icon_position: ClipboardIconPosition::Start,
@@ -118,12 +134,30 @@ impl ClipboardButton {
             tooltip_success: Self::DEFAULT_TOOLTIP_SUCCESS_TEXT.into(),
             disabled: false,
             on_copy: None,
+            focus_handle: None,
         }
     }
 
     /// The current copy status; drives the icon and the tooltip label.
     pub fn status(mut self, status: CopyToClipboardStatus) -> Self {
-        self.status = status;
+        self.feedback = Feedback::Controlled(status);
+        self
+    }
+
+    /// Enables Gravity's automatic icon and tooltip feedback with its 1200 ms reset.
+    pub fn automatic_feedback(self) -> Self {
+        self.timeout(Duration::from_millis(DEFAULT_COPY_TIMEOUT_MS))
+    }
+
+    /// Enables automatic feedback and overrides Gravity's `timeout`.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.feedback = Feedback::Timed(timeout);
+        self
+    }
+
+    /// Replaces the status glyph with a custom Gravity icon.
+    pub fn icon(mut self, icon: impl Into<ButtonIcon>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 
@@ -184,13 +218,14 @@ impl ClipboardButton {
         self
     }
 
+    pub(crate) fn with_focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
     /// The Gravity icon for the current status (`Copy` / `CopyCheck` / `CopyXmark`).
     pub fn icon_for(status: CopyToClipboardStatus) -> IconName {
-        match status {
-            CopyToClipboardStatus::Pending => IconName::Copy,
-            CopyToClipboardStatus::Success => IconName::CopyCheck,
-            CopyToClipboardStatus::Error => IconName::CopyXmark,
-        }
+        ClipboardIcon::icon_for(status)
     }
 }
 
@@ -199,7 +234,7 @@ impl fmt::Debug for ClipboardButton {
         f.debug_struct("ClipboardButton")
             .field("id", &self.id)
             .field("text", &self.text)
-            .field("status", &self.status)
+            .field("feedback", &self.feedback)
             .field("size", &self.size)
             .field("disabled", &self.disabled)
             .finish_non_exhaustive()
@@ -207,11 +242,12 @@ impl fmt::Debug for ClipboardButton {
 }
 
 impl RenderOnce for ClipboardButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
             text,
-            status,
+            feedback,
+            icon,
             size,
             view,
             icon_position,
@@ -221,43 +257,79 @@ impl RenderOnce for ClipboardButton {
             tooltip_success,
             disabled,
             on_copy,
+            focus_handle,
         } = self;
 
-        // Gravity's `ClipboardButton.scss` only sets `pointer-events: none` on the icon so the
-        // button's own mouse handlers are not shadowed; GPUI hit-testing already reports the
-        // whole button, so there is nothing to do here.
-        let icon = Self::icon_for(status);
+        let (status, timed) = match feedback {
+            Feedback::Controlled(status) => (status, None),
+            Feedback::Timed(timeout) => {
+                let feedback = window.use_keyed_state(
+                    ElementId::Name(format!("{id}-copy-feedback").into()),
+                    cx,
+                    |_, _| TimedFeedback::default(),
+                );
+                (feedback.read(cx).copy.status(), Some((feedback, timeout)))
+            }
+        };
 
-        let mut button = Button::new(id).view(view).size(size).disabled(disabled);
-
-        if let Some(label) = label {
-            button = button.label(label);
-        }
-        match icon_position {
-            ClipboardIconPosition::Start => button = button.start_icon(icon),
-            ClipboardIconPosition::End => button = button.end_icon(icon),
-        }
-
-        if has_tooltip {
-            let tooltip_text = if status.is_success() {
-                tooltip_success
-            } else {
-                tooltip_initial
-            };
-            button = button.tooltip(tooltip_builder(tooltip_text));
-        }
+        let icon = icon.unwrap_or_else(|| Self::icon_for(status).into());
+        let mut button = Button::new(id.clone())
+            .view(view)
+            .size(size)
+            .disabled(disabled)
+            .when_some(focus_handle, Button::with_focus_handle)
+            .when_some(label, Button::label);
+        button = match icon_position {
+            ClipboardIconPosition::Start => button.start_icon(icon),
+            ClipboardIconPosition::End => button.end_icon(icon),
+        };
 
         if !disabled {
-            let text_for_click = text.clone();
-            button = button.on_click(move |_event: &ClickEvent, window, cx| {
-                let status = copy_text(cx, text_for_click.as_ref());
+            let timed = timed.clone();
+            button = button.on_click(move |_: &ClickEvent, window, cx| {
+                let status = copy_text(cx, text.as_ref());
+                if let Some((feedback, timeout)) = &timed {
+                    let timeout = *timeout;
+                    feedback.update(cx, |feedback, cx| {
+                        let generation = feedback.copy.set_status(status);
+                        feedback.reset = Some(cx.spawn_in(window, async move |feedback, cx| {
+                            cx.background_executor().timer(timeout).await;
+                            let _ = feedback.update(cx, |feedback, cx| {
+                                if feedback.copy.reset_if(generation) {
+                                    cx.notify();
+                                }
+                            });
+                        }));
+                        cx.notify();
+                    });
+                }
                 if let Some(handler) = &on_copy {
-                    handler(text_for_click.as_ref(), status, window, cx);
+                    handler(text.as_ref(), status, window, cx);
                 }
             });
         }
 
-        button
+        if !has_tooltip {
+            return button.into_any_element();
+        }
+        let title = if status.is_success() {
+            tooltip_success
+        } else {
+            tooltip_initial
+        };
+        let mut tooltip = ActionTooltip::new(title)
+            .trigger(format!("{id}-copy-tooltip"), button)
+            .disabled(disabled);
+        if let Some((feedback, timeout)) = timed {
+            let generation = feedback.read(cx).copy.generation();
+            if generation > 0 {
+                tooltip = tooltip.copy_feedback(generation, status.is_pending());
+            }
+            if !status.is_pending() {
+                tooltip = tooltip.close_delay(timeout);
+            }
+        }
+        tooltip.into_any_element()
     }
 }
 

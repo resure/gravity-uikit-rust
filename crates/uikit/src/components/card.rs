@@ -8,12 +8,6 @@
 //! Deviations from the web component:
 //! * Gravity has no `id` prop; the builder requires one because GPUI tracks keyboard focus by
 //!   element id. It is only used for focus tracking and does not render anything.
-//! * Gravity paints the action/selection focus ring with an `::after` outline and the selection
-//!   ring with a 2px `::before` border that overflows the card by 1px. GPUI cannot paint outside
-//!   an element's bounds cheaply, so the selection ring is drawn as a 1px brand border plus a 1px
-//!   brand box-shadow ring (visually 2px, but flush with the card edge).
-//! * `type: action`/`selection` cards are keyboard focusable and activate on Enter/Space, wired
-//!   through [`keyed_focus_handle`] exactly like [`crate::Button`].
 //!
 //! ```no_run
 //! # use gpui::prelude::*;
@@ -27,15 +21,19 @@
 //! # }
 //! ```
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, point, px,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Edges, ElementId, Hsla, InteractiveElement,
+    IntoElement, KeyboardButton, KeyboardClickEvent, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, point,
+    px,
 };
 
-use crate::styling::keyed_focus_handle;
+use crate::selectable_text::without_text_selection;
+use crate::styling::{
+    StyledExt as _, keyboard_focus_ring, keyboard_focus_visible, keyed_focus_handle,
+};
 use crate::theme::{ActiveTheme, Theme};
 
 /// The available interactions of a card, mirroring Gravity's `type` prop.
@@ -202,6 +200,7 @@ pub struct Card {
     selected: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
+    style: StyleRefinement,
 }
 
 impl Card {
@@ -217,6 +216,7 @@ impl Card {
             selected: false,
             disabled: false,
             on_click: None,
+            style: StyleRefinement::default(),
         }
     }
 
@@ -226,7 +226,7 @@ impl Card {
         self
     }
 
-    /// The base colour; only meaningful for [`CardType::Container`] (Gravity `theme`).
+    /// The base colour (Gravity `theme`). Containers default to `normal`.
     pub fn theme(mut self, theme: CardTheme) -> Self {
         self.theme = Some(theme);
         self
@@ -257,7 +257,7 @@ impl Card {
     }
 
     /// The click handler. Only `action` and `selection` cards are clickable, exactly like Gravity
-    /// (`onClick` is ignored for `container` cards). Enter/Space activate a focused card.
+    /// (`onClick` is ignored for `container` cards). A focused card activates on Enter/Space keydown.
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -265,15 +265,11 @@ impl Card {
         self.on_click = Some(Rc::new(handler));
         self
     }
+}
 
-    /// A 1px box-shadow ring inside/outside the border box, used for the 2px selection ring.
-    fn ring_shadow(color: Hsla) -> BoxShadow {
-        BoxShadow {
-            color,
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-        }
+impl Styled for Card {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -295,6 +291,7 @@ impl RenderOnce for Card {
             selected,
             disabled,
             on_click,
+            style,
         } = self;
 
         // Clone the theme so the `&mut App` focus-handle lookup below does not conflict with the
@@ -307,128 +304,145 @@ impl RenderOnce for Card {
         let is_selection = card_type == CardType::Selection;
         let clickable = enabled && (is_action || is_selection) && on_click.is_some();
 
-        // Gravity defaults: `theme` only for containers, `view` only for containers and
-        // selection cards (`outlined` in both cases; action cards ignore both).
-        let resolved_theme = if card_type == CardType::Container {
-            card_theme.unwrap_or_default()
-        } else {
-            CardTheme::Normal
-        };
-        let resolved_view = if is_selection {
-            match view {
-                Some(CardView::Clear) => CardView::Clear,
-                _ => CardView::Outlined,
-            }
-        } else if card_type == CardType::Container {
-            view.unwrap_or_default()
-        } else {
-            CardView::Filled
-        };
-
-        let (theme_border, theme_background) = resolved_theme.colors(theme);
+        let resolved_view = view.or_else(|| (!is_action).then_some(CardView::Outlined));
         let transparent = Hsla::transparent_black();
-        let mut background = transparent;
-        let mut border = transparent;
-        let mut has_border = false;
-        let mut shadow = Vec::new();
-
-        match card_type {
-            CardType::Container => match resolved_view {
-                CardView::Outlined => {
-                    border = theme_border;
-                    has_border = true;
-                }
-                CardView::Filled => background = theme_background,
-                CardView::Clear => {}
-                CardView::Raised => {
-                    background = colors.base_float.into();
-                    shadow = size.raised_shadow(theme);
-                }
-            },
-            CardType::Action => {
-                // `.g-card_type_action`: floating background + float shadow.
-                background = colors.base_float.into();
-                shadow = theme.shadows.float.clone();
-            }
-            CardType::Selection => {
-                // `.g-card_type_selection`: generic 1px border unless the view is clear.
-                has_border = true;
-                border = if resolved_view == CardView::Clear {
-                    transparent
-                } else {
-                    colors.line_generic.into()
-                };
-            }
-        }
-
-        // Selection ring: 2px brand for the selected card, translucent brand on hover.
-        let selection_ring: Option<Hsla> = if is_selection && enabled {
-            if selected {
-                Some(colors.line_brand.into())
+        let (theme_border, theme_background) = card_theme
+            .or_else(|| (card_type == CardType::Container).then_some(CardTheme::Normal))
+            .map_or((transparent, transparent), |theme_name| {
+                theme_name.colors(theme)
+            });
+        let has_border = is_selection || resolved_view == Some(CardView::Outlined);
+        let selected = is_selection && enabled && selected;
+        let border = if is_selection {
+            if selected || resolved_view == Some(CardView::Clear) {
+                transparent
             } else {
-                None
+                colors.line_generic.into()
             }
         } else {
-            None
+            theme_border
         };
-        let hover_ring: Option<Hsla> = if is_selection && clickable && !selected {
-            let mut color: Hsla = colors.line_brand.into();
-            color.a *= 0.5;
-            Some(color)
+
+        let raised = card_type == CardType::Container && resolved_view == Some(CardView::Raised);
+        let (background, shadow) = if is_action {
+            (colors.base_float.into(), theme.shadows.float.clone())
+        } else if raised {
+            (colors.base_float.into(), size.raised_shadow(theme))
+        } else if matches!(resolved_view, Some(CardView::Outlined | CardView::Clear)) {
+            (transparent, Vec::new())
         } else {
-            None
+            (theme_background, Vec::new())
         };
-        if let Some(ring) = selection_ring {
-            border = ring;
-            has_border = true;
-            shadow = vec![Card::ring_shadow(ring)];
-        }
 
         let element_id = ElementId::Name(id.clone());
-        let focus_handle: Option<FocusHandle> = if clickable {
-            Some(keyed_focus_handle(element_id.clone(), window, cx).0)
-        } else {
-            None
-        };
-
-        let focus_shadow: Vec<BoxShadow> = {
-            let mut focused = theme.shadows.focus_ring.clone();
-            focused.extend(shadow.iter().cloned());
-            focused
-        };
-        let action_hover_shadow = theme.shadows.float_hover.clone();
+        let focus_handle = clickable.then(|| {
+            keyed_focus_handle(element_id.clone(), window, cx)
+                .0
+                .tab_stop(true)
+        });
 
         let mut root = div()
             .id(element_id)
+            .relative()
             .flex()
-            .flex_row()
             .rounded(size.radius())
             .bg(background)
             .shadow(shadow)
-            .children(children);
+            .children(children.into_iter().map(|child| {
+                if is_action {
+                    without_text_selection(child).into_any_element()
+                } else {
+                    child
+                }
+            }));
 
         if has_border {
             root = root.border_1().border_color(border);
         }
+        root = root.refine_style(&style);
 
-        if let Some(handle) = focus_handle.as_ref() {
-            root = root.track_focus(handle);
-        }
-        root = root.focus(move |style| style.shadow(focus_shadow.clone()));
+        let rem = window.rem_size();
+        let border = &root.style().border_widths;
+        let border_widths = Edges {
+            top: border.top.unwrap_or_default().to_pixels(rem),
+            right: border.right.unwrap_or_default().to_pixels(rem),
+            bottom: border.bottom.unwrap_or_default().to_pixels(rem),
+            left: border.left.unwrap_or_default().to_pixels(rem),
+        };
 
-        if clickable {
-            root = root.cursor_pointer();
-            if let Some(handler) = on_click {
-                root = root.on_click(move |event, window, cx| handler(event, window, cx));
+        if is_selection && (selected || clickable) {
+            let group = format!("card-selection-{id}");
+            let is_focused = focus_handle
+                .as_ref()
+                .is_some_and(|handle| keyboard_focus_visible(handle, window, cx));
+            let root_style = root.style();
+            let mut ring = cover_border_box(div(), &border_widths)
+                .border_2()
+                .border_color(transparent);
+            ring.style().corner_radii = root_style.corner_radii.clone();
+            let mut brand: Hsla = colors.line_brand.into();
+            if selected {
+                ring = ring.border_color(brand);
+                if clickable && is_focused {
+                    ring = ring
+                        .group_hover(group.clone(), move |style| style.border_color(transparent));
+                }
+            } else if !is_focused {
+                brand.a *= 0.5;
+                ring = ring.group_hover(group.clone(), move |style| style.border_color(brand));
             }
-            if is_action {
-                root = root.hover(move |style| style.shadow(action_hover_shadow.clone()));
-            } else if let Some(ring) = hover_ring {
-                root = root.hover(move |style| {
-                    style
-                        .border_color(ring)
-                        .shadow(vec![Card::ring_shadow(ring)])
+            root = root.group(group).child(ring);
+            if clickable && style.border_color.is_none() {
+                root = root.hover(move |style| style.border_color(transparent));
+            }
+        }
+
+        if let (Some(handle), Some(handler)) = (focus_handle, on_click) {
+            root = keyboard_focus_ring(
+                root.track_focus(&handle),
+                &handle,
+                colors.line_focus,
+                px(0.0),
+                window,
+                cx,
+            );
+            let bounds = Rc::new(Cell::new(Bounds::default()));
+            let hitbox = bounds.clone();
+            let pointer_handler = handler.clone();
+            root = root
+                .cursor_pointer()
+                .child(cover_border_box(
+                    canvas(move |bounds, _, _| hitbox.set(bounds), |_, _, _, _| {}),
+                    &border_widths,
+                ))
+                .on_click(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Mouse(_)) {
+                        pointer_handler(event, window, cx);
+                    }
+                })
+                .on_key_down(move |event, window, cx| {
+                    if !handle.is_focused(window) || window.default_prevented() {
+                        return;
+                    }
+                    let button = match event.keystroke.key.as_str() {
+                        "enter" => KeyboardButton::Enter,
+                        "space" => KeyboardButton::Space,
+                        _ => return,
+                    };
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    handler(
+                        &ClickEvent::Keyboard(KeyboardClickEvent {
+                            button,
+                            bounds: bounds.get(),
+                        }),
+                        window,
+                        cx,
+                    );
                 });
+            if is_action && style.box_shadow.is_none() {
+                let hover_shadow = theme.shadows.float_hover.clone();
+                root = root.hover(move |style| style.shadow(hover_shadow.clone()));
             }
         } else if !enabled {
             root = root.cursor_default();
@@ -436,6 +450,15 @@ impl RenderOnce for Card {
 
         root
     }
+}
+
+fn cover_border_box<T: Styled>(element: T, border: &Edges<Pixels>) -> T {
+    element
+        .absolute()
+        .top(-border.top)
+        .right(-border.right)
+        .bottom(-border.bottom)
+        .left(-border.left)
 }
 
 /// Convenience: a [`Card`] of the `container` type in the given size.

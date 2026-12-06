@@ -6,21 +6,12 @@
 //! The option separators, radii and checked brand border are painted as regular elements instead
 //! of the web component's `::before`/`::after` pseudo-elements.
 //!
-//! Deliberate deviations from the web component:
-//! * controlled only — pass [`SegmentedRadioGroup::value`] and handle
-//!   [`SegmentedRadioGroup::on_change`]; there is no uncontrolled `defaultValue`;
-//! * per-option content is a label, an optional leading icon (16px) and nothing else — arbitrary
-//!   React nodes are impossible in a Rust builder API;
-//! * the focus outline (`outline: 2px solid line-misc; outline-offset: -1px` in Gravity) is painted
-//!   as a 2px ring *around* the option because GPUI box shadows cannot be inset;
-//! * the group uses a roving tab stop (only the selected, or first enabled, option is in the tab
-//!   order) and Left/Right/Up/Down move the selection and focus, matching native radio-group
-//!   behaviour; `Space` selects the focused option;
-//! * [`SegmentedRadioGroupWidth::Auto`] is the default and enables the SCSS `width_auto` text
-//!   truncation; Gravity's "no width" mode (which does not clip the text) is not exposed. The web
-//!   root is `display: inline-flex` (shrink-wrap); GPUI has no inline layout, so `Auto` sets
-//!   `align-self: flex-start` on the root, which reproduces the fit-content width inside a flex
-//!   parent (a block-level parent still stretches the group).
+//! The group uses a single Tab stop. Arrow keys move focus and selection, and Space selects
+//! the focused option. Use [`SegmentedRadioGroup::value`] to control selection or
+//! [`SegmentedRadioGroup::default_value`] to set the initial local selection.
+//! The option face follows Gravity’s 150 ms color transitions. Auto width shrink-wraps inside
+//! a flex container. Options can use a text label, a leading icon, or a native view and can
+//! expose an anchored tooltip.
 //!
 //! ```no_run
 //! # use gpui::prelude::*;
@@ -37,19 +28,25 @@
 //! # }
 //! ```
 
-use std::rc::Rc;
-
-use gpui::{
-    AlignSelf, App, BoxShadow, ElementId, FocusHandle, IntoElement, KeyDownEvent, Pixels, Point,
-    RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
-use crate::icons::{Icon, IconName};
-use crate::styling::{CornerRadii, RoundCorners as _, keyed_focus_handle};
-use crate::theme::{ActiveTheme, Theme};
-use crate::typography::{TextStyled as _, TextVariant};
+use gpui::{
+    AlignSelf, AnyView, App, BorderStyle, ClickEvent, Corners, Edges, Hsla, IntoElement,
+    KeyboardButton, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, prelude::*, px,
+    quad,
+};
 
-type ChangeHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
+use crate::components::radio_group::{
+    ChangeHandler, RadioNavigation, option_id, resolve_group_selection,
+};
+use crate::components::tooltip::Tooltip;
+use crate::icons::{Icon, IconName};
+use crate::styling::{ColorMotion, CornerRadii, RoundCorners as _, keyboard_focus_ring};
+use crate::theme::{ActiveTheme, Theme, direction};
+use crate::typography::{TextStyled as _, TextVariant, ellipsized_text};
 
 /// The size of a segmented radio group, mirroring Gravity's `SegmentedRadioGroupSize`
 /// (`s | m | l | xl`).
@@ -122,6 +119,8 @@ impl SegmentedRadioGroupSize {
 /// The width behaviour of a segmented radio group, mirroring Gravity's `width` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SegmentedRadioGroupWidth {
+    /// Keep the intrinsic width even when it exceeds the available space (Gravity without a width modifier).
+    Intrinsic,
     /// Fit the content (`width_auto`, the default).
     #[default]
     Auto,
@@ -136,7 +135,15 @@ pub struct SegmentedRadioGroupOption {
     value: SharedString,
     label: Option<SharedString>,
     icon: Option<IconName>,
+    content: Option<AnyView>,
+    tooltip: Option<SegmentTooltip>,
     disabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SegmentTooltip {
+    Text(SharedString),
+    View(AnyView),
 }
 
 impl SegmentedRadioGroupOption {
@@ -146,6 +153,20 @@ impl SegmentedRadioGroupOption {
             value: value.into(),
             label: Some(label.into()),
             icon: None,
+            content: None,
+            tooltip: None,
+            disabled: false,
+        }
+    }
+
+    /// An enabled option with only an icon.
+    pub fn icon_only(value: impl Into<SharedString>, icon: IconName) -> Self {
+        Self {
+            value: value.into(),
+            label: None,
+            icon: Some(icon),
+            content: None,
+            tooltip: None,
             disabled: false,
         }
     }
@@ -159,12 +180,29 @@ impl SegmentedRadioGroupOption {
     /// The option label; without a label the option renders as an icon button.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self.content = None;
         self
     }
 
     /// A 16px leading icon (Gravity's `__option-text_icon`).
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self.content = None;
+        self
+    }
+
+    pub fn content_view(mut self, content: impl Into<AnyView>) -> Self {
+        self.content = Some(content.into());
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(SegmentTooltip::Text(text.into()));
+        self
+    }
+
+    pub fn tooltip_view(mut self, content: impl Into<AnyView>) -> Self {
+        self.tooltip = Some(SegmentTooltip::View(content.into()));
         self
     }
 
@@ -181,6 +219,7 @@ pub struct SegmentedRadioGroup {
     id: SharedString,
     options: Vec<SegmentedRadioGroupOption>,
     value: Option<SharedString>,
+    default_value: Option<SharedString>,
     size: SegmentedRadioGroupSize,
     width: SegmentedRadioGroupWidth,
     disabled: bool,
@@ -194,6 +233,7 @@ impl SegmentedRadioGroup {
             id: id.into(),
             options: Vec::new(),
             value: None,
+            default_value: None,
             size: SegmentedRadioGroupSize::M,
             width: SegmentedRadioGroupWidth::Auto,
             disabled: false,
@@ -210,6 +250,12 @@ impl SegmentedRadioGroup {
     /// The currently selected value. `None` means nothing is selected.
     pub fn value(mut self, value: impl Into<SharedString>) -> Self {
         self.value = Some(value.into());
+        self
+    }
+
+    /// Starts a locally managed selection (Gravity's `defaultValue`). A controlled value takes precedence.
+    pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
+        self.default_value = Some(value.into());
         self
     }
 
@@ -248,304 +294,288 @@ impl SegmentedRadioGroup {
     ) -> Self {
         self.on_change(handler)
     }
+}
 
-    /// The index of the single tab stop: the selected enabled option, else the first enabled one.
-    fn tab_stop_index(&self) -> Option<usize> {
-        let enabled = |option: &SegmentedRadioGroupOption| !self.disabled && !option.disabled;
-        if let Some(value) = self.value.as_ref() {
-            if let Some(index) = self
-                .options
-                .iter()
-                .position(|option| option.value == *value && enabled(option))
-            {
-                return Some(index);
-            }
-        }
-        self.options.iter().position(enabled)
-    }
+#[derive(Default)]
+struct SegmentMotion {
+    hovered: bool,
+    background: ColorMotion,
+    border: ColorMotion,
+    text: ColorMotion,
 }
 
 impl RenderOnce for SegmentedRadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tab_stop_index = self.tab_stop_index();
         let Self {
             id,
             options,
             value,
+            default_value,
             size,
             width,
             disabled,
             on_change,
         } = self;
+        let (value, on_change) =
+            resolve_group_selection(&id, value, default_value, on_change, window, cx);
+        let direction = direction(cx);
+        let rtl = direction.is_rtl();
+        let navigation = Rc::new(RadioNavigation::new(
+            &id,
+            options
+                .iter()
+                .map(|option| (&option.value, disabled || option.disabled)),
+            value.clone(),
+            on_change,
+            window,
+            cx,
+        ));
 
-        // Focus handles are keyed by the same element ids the options render with, so the arrow
-        // keys can move focus between siblings.
-        let option_ids: Vec<SharedString> = options
-            .iter()
-            .map(|option| format!("{id}-{}", option.value).into())
-            .collect();
-        let focus_handles: Vec<FocusHandle> = option_ids
-            .iter()
-            .enumerate()
-            .map(|(index, option_id)| {
-                let element_id = ElementId::Name(option_id.clone());
-                keyed_focus_handle(element_id, window, cx)
-                    .0
-                    .tab_stop(tab_stop_index == Some(index))
-            })
-            .collect();
         let theme = cx.theme();
         let height = size.height();
         let radius = size.radius(theme);
         let padding = size.text_padding();
+        let font_size = size.text_variant().metrics(theme).font_size;
         let count = options.len();
-        let focus_ring = focus_ring(theme);
-        let values: Vec<SharedString> = options.iter().map(|option| option.value.clone()).collect();
-        let option_disabled: Vec<bool> = options
-            .iter()
-            .map(|option| disabled || option.disabled)
-            .collect();
-
+        let handle_arrows = navigation.clone();
         let mut root = div()
             .flex()
             .flex_row()
+            .when(rtl, Styled::flex_row_reverse)
             .items_center()
-            .font_sans(theme)
-            .text_variant(size.text_variant(), theme);
+            .text_variant(size.text_variant(), theme)
+            .on_key_down(move |event, window, cx| {
+                if rtl {
+                    handle_arrows.on_directional_key_down(event, direction, window, cx);
+                } else {
+                    handle_arrows.on_key_down(event, window, cx);
+                }
+            });
+        let intrinsic = width == SegmentedRadioGroupWidth::Intrinsic;
         root = match width {
+            SegmentedRadioGroupWidth::Intrinsic => {
+                root.style().align_self = Some(AlignSelf::FlexStart);
+                root.flex_shrink_0()
+            }
             SegmentedRadioGroupWidth::Auto => {
-                // Gravity's root is `display: inline-flex`, i.e. the group shrinks to its
-                // content. GPUI has no inline layout, so a flex item would stretch to the
-                // parent's width; `align-self: flex-start` reproduces the shrink-wrap when the
-                // parent is a flex container (the common case). A block-level parent still
-                // stretches the group — GPUI has no inline-level boxes.
                 root.style().align_self = Some(AlignSelf::FlexStart);
                 root.max_w_full()
             }
             SegmentedRadioGroupWidth::Max => root.w_full(),
         };
 
+        let mut previous_checked = false;
         for (index, option) in options.into_iter().enumerate() {
-            let checked = value.as_ref().is_some_and(|value| *value == option.value);
+            let checked = value.as_ref() == Some(&option.value);
             let is_disabled = disabled || option.disabled;
             let first = index == 0;
-            let last = index == count - 1;
-            let previous_checked = index > 0
-                && value
-                    .as_ref()
-                    .is_some_and(|value| *value == values[index - 1]);
-
-            // `.g-segmented-radio-group__option` background and border. Gravity paints the border
-            // in an `::after` pseudo-element; a normal 1px border reproduces it, with side borders
-            // removed so adjacent options share a single line.
-            let (background, text_color) = if is_disabled {
-                if checked {
-                    (
-                        Some(theme.color.base_generic_accent),
-                        theme.color.text_secondary,
-                    )
-                } else {
-                    (Some(theme.color.base_generic), theme.color.text_hint)
-                }
-            } else if checked {
+            let last = index + 1 == count;
+            let (left, right) = if rtl { (last, first) } else { (first, last) };
+            let element_id = option_id(&id, &option.value);
+            let motion =
+                window.use_keyed_state(element_id.clone(), cx, |_, _| SegmentMotion::default());
+            let palette = &cx.theme().color;
+            let hover_background = palette.base_simple_hover;
+            let hover_text = palette.text_primary;
+            let separator = palette.line_generic;
+            let focus = palette.line_misc;
+            let (background, border, text) = match (is_disabled, checked) {
+                (true, true) => (
+                    palette.base_generic_accent.into(),
+                    palette.line_generic_accent,
+                    palette.text_secondary,
+                ),
+                (true, false) => (
+                    palette.base_generic.into(),
+                    palette.line_generic,
+                    palette.text_hint,
+                ),
+                (false, true) => (
+                    palette.base_selection.into(),
+                    palette.line_brand,
+                    palette.text_brand_heavy,
+                ),
+                (false, false) => (
+                    Hsla::transparent_black(),
+                    palette.line_generic,
+                    palette.text_complementary,
+                ),
+            };
+            let (background, border, text, moving) = motion.update(cx, |motion, _| {
+                let hovered = motion.hovered && !is_disabled && !checked;
+                let now = Instant::now();
+                let duration = Duration::from_millis(150);
+                let (background, background_moving) = motion.background.color(
+                    if hovered {
+                        hover_background.into()
+                    } else {
+                        background
+                    },
+                    now,
+                    duration,
+                    true,
+                );
+                let (border, border_moving) =
+                    motion.border.color(border.into(), now, duration, true);
+                let (text, text_moving) = motion.text.color(
+                    if hovered {
+                        hover_text.into()
+                    } else {
+                        text.into()
+                    },
+                    now,
+                    duration,
+                    true,
+                );
                 (
-                    Some(theme.color.base_selection),
-                    theme.color.text_brand_heavy,
+                    background,
+                    border,
+                    text,
+                    background_moving || border_moving || text_moving,
                 )
-            } else {
-                (None, theme.color.text_complementary)
-            };
-            let border_color = if checked {
-                if is_disabled {
-                    theme.color.line_generic_accent
-                } else {
-                    theme.color.line_brand
-                }
-            } else {
-                theme.color.line_generic
-            };
+            });
+            if moving {
+                window.request_animation_frame();
+            }
 
             let corners = CornerRadii {
-                top_left: if first { radius } else { px(0.0) },
-                top_right: if last { radius } else { px(0.0) },
-                bottom_right: if last { radius } else { px(0.0) },
-                bottom_left: if first { radius } else { px(0.0) },
+                top_left: if left { radius } else { px(0.0) },
+                top_right: if right { radius } else { px(0.0) },
+                bottom_right: if right { radius } else { px(0.0) },
+                bottom_left: if left { radius } else { px(0.0) },
             };
-            let icon = option.icon;
-            let label = option.label;
-            let value = values[index].clone();
-            let option_handle = focus_handles[index].clone();
-
+            let radii = Corners {
+                top_left: corners.top_left,
+                top_right: corners.top_right,
+                bottom_left: corners.bottom_left,
+                bottom_right: corners.bottom_right,
+            };
+            let border_widths = Edges {
+                top: px(1.0),
+                bottom: px(1.0),
+                left: if left || checked { px(1.0) } else { px(0.0) },
+                right: if right || checked { px(1.0) } else { px(0.0) },
+            };
             let mut option_element = div()
-                .id(ElementId::Name(option_ids[index].clone()))
+                .id(element_id)
                 .relative()
                 .flex()
                 .flex_row()
                 .flex_grow()
-                .flex_shrink()
+                .when_else(intrinsic, Styled::flex_shrink_0, Styled::flex_shrink)
+                .min_w(px(0.0))
                 .items_center()
                 .justify_center()
                 .h(height)
                 .line_height(height)
-                .text_size(size.text_variant().metrics(theme).font_size)
-                .text_color(text_color)
-                .border_color(border_color)
+                .text_size(font_size)
+                .text_color(text)
                 .corners(corners)
-                .overflow_hidden()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(8.0))
-                        .px(padding)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .children(icon.map(|icon| Icon::new(icon).size(px(16.0))))
-                        .children(label.map(|label| {
-                            div()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(label)
-                        })),
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            window.paint_quad(quad(
+                                bounds,
+                                radii.clamp_radii_for_quad_size(bounds.size),
+                                background,
+                                border_widths,
+                                border,
+                                BorderStyle::Solid,
+                            ));
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
                 );
-            if let Some(background) = background {
-                option_element = option_element.bg(background);
-            }
-            if checked {
-                // The checked option always draws all four sides (`border-color: line-brand`).
-                option_element = option_element.border_1();
-            } else {
-                option_element = option_element.border_t_1().border_b_1();
-                if first {
-                    option_element = option_element.border_l_1();
-                }
-                if last {
-                    option_element = option_element.border_r_1();
-                }
-            }
-
-            // The 1px separator between two options (`__option::before`); hidden next to the
-            // checked option, exactly like the SCSS sibling rules.
-            if index > 0 && !checked && !previous_checked {
+            if !first && !checked && !previous_checked {
                 option_element = option_element.child(
                     div()
                         .absolute()
                         .top(px(1.0))
                         .bottom(px(1.0))
-                        .left(px(0.0))
+                        .when_else(rtl, Styled::right_0, Styled::left_0)
                         .w(px(1.0))
-                        .bg(theme.color.line_generic),
+                        .bg(separator),
                 );
             }
-
-            if !is_disabled {
-                let ring = focus_ring.clone();
-                option_element = option_element
-                    .track_focus(&option_handle)
-                    .cursor_pointer()
-                    .focus(move |style| style.shadow(ring));
-                let key_handler = on_change.clone();
-                let key_values = values.clone();
-                let key_disabled = option_disabled.clone();
-                let key_handles = focus_handles.clone();
-                option_element = option_element.on_key_down(move |event, window, cx| {
-                    handle_option_key(
-                        event,
-                        index,
-                        &key_values,
-                        &key_disabled,
-                        &key_handles,
-                        disabled,
-                        &key_handler,
-                        window,
-                        cx,
-                    );
-                });
-                let click_handler = on_change.clone();
-                let click_value = value.clone();
-                let click_handle = option_handle.clone();
-                option_element = option_element.on_click(move |_, window, cx| {
-                    if checked {
+            previous_checked = checked;
+            let content = div()
+                .flex()
+                .when(rtl, Styled::flex_row_reverse)
+                .min_w(px(0.0))
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .px(padding)
+                .overflow_hidden()
+                .whitespace_nowrap();
+            let content =
+                if let Some(view) = option.content {
+                    content.child(view)
+                } else {
+                    content
+                        .children(option.icon.map(|icon| {
+                            div().flex_shrink_0().child(Icon::new(icon).size(px(16.0)))
+                        }))
+                        .children(option.label.map(|label| {
+                            div()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(if intrinsic {
+                                    label.into_any_element()
+                                } else {
+                                    ellipsized_text(label).into_any_element()
+                                })
+                        }))
+                };
+            option_element = option_element.child(content);
+            let tooltip = option
+                .tooltip
+                .map(|tooltip| (format!("{id}-option-{}-tooltip", option.value), tooltip));
+            if let Some(handle) = navigation.handle(index) {
+                let select = navigation.clone();
+                let value = option.value;
+                option_element = keyboard_focus_ring(
+                    option_element.track_focus(&handle), &handle, focus, px(-1.0), window, cx,
+                )
+                .on_hover(move |hovered, window, cx| {
+                    motion.update(cx, |motion, _| motion.hovered = *hovered);
+                    window.refresh();
+                })
+                .on_key_down(|event, window, cx| {
+                    if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    }
+                })
+                .on_click(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) {
                         return;
                     }
-                    window.focus(&click_handle);
-                    if let Some(handler) = &click_handler {
-                        handler(click_value.clone(), window, cx);
-                    }
+                    window.focus(&handle);
+                    select.select(&value, window, cx);
                 });
                 if !checked {
-                    // `.g-segmented-radio-group__option:not(checked):not(disabled):hover`.
-                    let hover = theme.color.base_simple_hover;
-                    let hover_text = theme.color.text_primary;
-                    option_element =
-                        option_element.hover(move |style| style.bg(hover).text_color(hover_text));
+                    option_element = option_element.cursor_pointer();
                 }
             } else {
                 option_element = option_element.cursor_default();
             }
 
-            root = root.child(option_element);
+            root = if let Some((id, tooltip)) = tooltip {
+                let tooltip = match tooltip {
+                    SegmentTooltip::Text(text) => Tooltip::new(text),
+                    SegmentTooltip::View(view) => Tooltip::from_content(move || view.clone()),
+                };
+                root.child(tooltip.trigger(id, option_element))
+            } else {
+                root.child(option_element)
+            };
         }
         root
     }
-}
-
-/// Handles `Space` (select) and the arrow keys (roving selection/focus) for one option.
-#[allow(clippy::too_many_arguments)]
-fn handle_option_key(
-    event: &KeyDownEvent,
-    index: usize,
-    values: &[SharedString],
-    option_disabled: &[bool],
-    handles: &[FocusHandle],
-    group_disabled: bool,
-    on_change: &Option<ChangeHandler>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if event.is_held || event.keystroke.modifiers.modified() || group_disabled {
-        return;
-    }
-    // `Space`/`Enter` activation is handled by GPUI's automatic click-on-keyup support: the
-    // options are stateful, focusable elements with an `on_click` listener, so only the arrow keys
-    // need explicit handling here (handling `Space` too would double-fire the callback).
-    let count = values.len();
-    if count == 0 {
-        return;
-    }
-    let delta: isize = match event.keystroke.key.as_str() {
-        "arrowright" | "arrowdown" => 1,
-        "arrowleft" | "arrowup" => -1,
-        _ => return,
-    };
-    let mut next = index;
-    for _ in 0..count {
-        next = (next as isize + delta).rem_euclid(count as isize) as usize;
-        if !option_disabled[next] {
-            break;
-        }
-    }
-    if next == index || option_disabled[next] {
-        return;
-    }
-    cx.stop_propagation();
-    window.focus(&handles[next]);
-    if let Some(handler) = on_change {
-        handler(values[next].clone(), window, cx);
-    }
-}
-
-/// The segmented focus outline: `outline: 2px solid var(--g-color-line-misc)` with offset -1.
-/// GPUI paints it as a 2px ring around the option (see the module docs).
-fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: theme.color.line_misc.into(),
-        offset: Point::new(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(2.0),
-    }]
 }
 
 #[cfg(test)]
@@ -599,26 +629,6 @@ mod tests {
         assert_eq!(
             SegmentedRadioGroupSize::default(),
             SegmentedRadioGroupSize::M
-        );
-    }
-
-    #[test]
-    fn tab_stop_prefers_selected_then_first_enabled() {
-        let options = vec![
-            SegmentedRadioGroupOption::new("a", "A"),
-            SegmentedRadioGroupOption::new("b", "B"),
-            SegmentedRadioGroupOption::new("c", "C").disabled(true),
-        ];
-        let group = SegmentedRadioGroup::new("g").options(options.clone());
-        assert_eq!(group.tab_stop_index(), Some(0));
-        assert_eq!(group.clone().value("b").tab_stop_index(), Some(1));
-        assert_eq!(group.clone().value("c").tab_stop_index(), Some(0));
-        assert_eq!(
-            SegmentedRadioGroup::new("g")
-                .options(options)
-                .disabled(true)
-                .tab_stop_index(),
-            None
         );
     }
 }

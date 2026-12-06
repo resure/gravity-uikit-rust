@@ -13,11 +13,6 @@
 //! Deviations from the web component:
 //! * Gravity has no `id` prop; the builder requires one because GPUI tracks keyboard focus by
 //!   element id (the main button and the close/copy add-ons are focusable).
-//! * The `copy` type writes the text to the system clipboard on click, but the animated
-//!   pending → success/error icon swap (which needs a 1s timer) is not reproduced: the icon stays
-//!   the clipboard glyph and [`Label::on_copy`] reports the result immediately.
-//! * A hovered label with a copy add-on does not suppress the root hover highlight (`:has()`
-//!   selector in the SCSS); GPUI cannot detect that a child is hovered from the parent.
 //! * The loading state reproduces Gravity's masked gradient sweep (`.g-label__animation-container`)
 //!   with an animated canvas gradient; it is only visible on the `clear` theme, exactly like the
 //!   original (where the gradient colour equals the background colour on all other themes).
@@ -36,19 +31,27 @@
 //! ```
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, linear_color_stop, linear_gradient,
-    point, px, quad, size,
+    AnyElement, App, Bounds, ClickEvent, ContentMask, DispatchPhase, Div, ElementId, Entity,
+    FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton, MouseExitEvent, MouseUpEvent,
+    ParentElement, Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Task, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder,
+    px, quad, size,
 };
 
+use crate::components::clipboard_button::ClipboardIcon;
+use crate::components::copy_to_clipboard::CopyToClipboardState;
+use crate::components::loading::visible_phase;
+use crate::components::overlay::{OverlayEasing, OverlayMotion, prefers_reduced_motion};
 use crate::icons::{Icon, IconName};
-use crate::styling::keyed_focus_handle;
-use crate::theme::{ActiveTheme, Theme, control_heights};
-use crate::typography::TextStyled;
+use crate::selectable_text::without_text_selection;
+use crate::styling::{
+    ColorMotion, keyboard_focus_ring, keyboard_focus_ring_scaled, keyed_focus_handle, with_alpha,
+};
+use crate::theme::{ActiveTheme, Theme, control_heights, direction};
+use crate::typography::{TextStyled, TextVariant, selectable_ellipsized_text};
 
 /// The colour scheme of a label, mirroring Gravity's `theme` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -315,60 +318,51 @@ struct LabelShimmer {
     id: ElementId,
     color: Hsla,
     radius: Pixels,
-    progress: f32,
-}
-
-impl LabelShimmer {
-    fn animated(self) -> impl IntoElement {
-        let id = self.id.clone();
-        self.with_animation(
-            id,
-            Animation::new(Duration::from_millis(2000)).repeat(),
-            |this, delta| this.progress(delta),
-        )
-    }
-
-    fn progress(mut self, progress: f32) -> Self {
-        self.progress = progress;
-        self
-    }
+    rtl: bool,
 }
 
 impl RenderOnce for LabelShimmer {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color;
         let radius = self.radius;
-        let progress = self.progress;
+        let rtl = self.rtl;
+        let start = *window
+            .use_keyed_state(self.id, cx, |_, _| Instant::now())
+            .read(cx);
         canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                // The animated layer is a full-width overlay translated from -100% to +100%,
-                // masked by a transparency ramp. Only the ramp is visible inside the label, so
-                // paint a gradient band spanning the ramped region, left-to-right.
+            move |bounds, window, _| visible_phase(bounds, window, Some(start), 2.0),
+            move |bounds, progress, window, _| {
+                let Some(progress) = progress else { return };
                 let width = bounds.size.width;
-                let height = bounds.size.height;
-                let left = (width * (2.0 * progress - 1.0)).max(px(0.0));
-                let right = (width * (2.0 * progress)).min(width);
+                let translated = width * (2.0 * progress - 1.0);
+                let left = translated.max(Pixels::ZERO);
+                let right = (translated + width).min(width);
                 if right <= left {
                     return;
                 }
+                let offset = if rtl { width - right } else { left };
                 let band = Bounds::new(
-                    bounds.origin + point(left, px(0.0)),
-                    size(right - left, height),
+                    bounds.origin + point(offset, Pixels::ZERO),
+                    size(right - left, bounds.size.height),
                 );
                 let background = linear_gradient(
-                    90.0,
-                    linear_color_stop(Hsla::transparent_black(), 0.0),
-                    linear_color_stop(color, 1.0),
+                    if rtl { 270.0 } else { 90.0 },
+                    linear_color_stop(with_alpha(color, (left - translated) / width), left / width),
+                    linear_color_stop(
+                        with_alpha(color, (right - translated) / width),
+                        right / width,
+                    ),
                 );
-                window.paint_quad(quad(
-                    band,
-                    radius,
-                    background,
-                    px(0.0),
-                    Hsla::transparent_black(),
-                    gpui::BorderStyle::Solid,
-                ));
+                window.with_content_mask(Some(ContentMask { bounds: band }), |window| {
+                    window.paint_quad(quad(
+                        bounds,
+                        radius,
+                        background,
+                        Pixels::ZERO,
+                        Hsla::transparent_black(),
+                        gpui::BorderStyle::Solid,
+                    ));
+                });
             },
         )
         .absolute()
@@ -379,6 +373,101 @@ impl RenderOnce for LabelShimmer {
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type CopyHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+
+#[derive(Default)]
+struct LabelState {
+    hovered: bool,
+    addon_hovered: bool,
+    background: ColorMotion,
+    addon: ColorMotion,
+    addon_press: OverlayMotion,
+    addon_pointer_down: bool,
+    addon_space_down: bool,
+    copy: CopyToClipboardState,
+    reset: Option<Task<()>>,
+}
+
+impl LabelState {
+    fn addon_scale(&mut self, focused: bool, now: Instant) -> (f32, bool) {
+        self.addon_space_down &= focused;
+        let progress = self.addon_press.progress(
+            self.addon_pointer_down || self.addon_space_down,
+            true,
+            now,
+            Duration::from_millis(100),
+            OverlayEasing::EaseOut,
+        );
+        (1.0 - 0.04 * progress, self.addon_press.is_transitioning())
+    }
+}
+
+fn track_addon_press(
+    addon: Stateful<Div>,
+    state: Entity<LabelState>,
+    focus: FocusHandle,
+) -> Stateful<Div> {
+    let pointer = state.clone();
+    let keyboard = state.clone();
+    let key_release = state.clone();
+    addon
+        .capture_any_mouse_down(move |event, _, cx| {
+            if event.button == MouseButton::Left {
+                pointer.update(cx, |state, cx| {
+                    state.addon_pointer_down = true;
+                    cx.notify();
+                });
+            }
+        })
+        .on_key_down(move |event, window, cx| {
+            if event.keystroke.key == "space"
+                && !event.keystroke.modifiers.modified()
+                && focus.is_focused(window)
+            {
+                keyboard.update(cx, |state, cx| {
+                    state.addon_space_down = true;
+                    cx.notify();
+                });
+            }
+        })
+        .on_key_up(move |event, _, cx| {
+            if event.keystroke.key == "space" {
+                key_release.update(cx, |state, cx| {
+                    state.addon_space_down = false;
+                    cx.notify();
+                });
+            }
+        })
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    let released = state.clone();
+                    let exited = state.clone();
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture
+                            && event.button == MouseButton::Left
+                            && released.read(cx).addon_pointer_down
+                        {
+                            released.update(cx, |state, cx| {
+                                state.addon_pointer_down = false;
+                                cx.notify();
+                            });
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && exited.read(cx).addon_pointer_down {
+                            exited.update(cx, |state, cx| {
+                                state.addon_pointer_down = false;
+                                cx.notify();
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0(),
+        )
+}
 
 /// A Gravity label (tag/badge).
 #[derive(IntoElement)]
@@ -393,6 +482,7 @@ pub struct Label {
     disabled: bool,
     interactive: bool,
     loading: bool,
+    max_width: Option<Pixels>,
     copy_text: Option<SharedString>,
     on_click: Option<ClickHandler>,
     on_copy: Option<CopyHandler>,
@@ -413,6 +503,7 @@ impl Label {
             disabled: false,
             interactive: false,
             loading: false,
+            max_width: None,
             copy_text: None,
             on_click: None,
             on_copy: None,
@@ -474,6 +565,12 @@ impl Label {
         self
     }
 
+    /// Caps the label width and truncates the content and value with ellipses.
+    pub fn max_width(mut self, width: Pixels) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
     /// The text copied by the `copy` type (Gravity `copyText`).
     pub fn copy_text(mut self, copy_text: impl Into<SharedString>) -> Self {
         self.copy_text = Some(copy_text.into());
@@ -519,7 +616,7 @@ impl RenderOnce for Label {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
-            children,
+            mut children,
             value,
             icon,
             theme: label_theme,
@@ -528,12 +625,14 @@ impl RenderOnce for Label {
             disabled,
             interactive,
             loading,
+            max_width,
             copy_text,
             on_click,
             on_copy,
             on_close_click,
         } = self;
 
+        let rtl = direction(cx).is_rtl();
         // Clone the theme so the `&mut App` focus-handle lookups below do not conflict with the
         // immutable theme borrow.
         let theme = cx.theme().clone();
@@ -546,40 +645,104 @@ impl RenderOnce for Label {
         let is_clear = label_theme == LabelTheme::Clear;
         let margin_inline = size.margin_inline();
 
-        // `.g-label` interaction rules from the SCSS: `typeClose`/`typeCopy`/`typeInfo` decide
-        // whether the end add-on exists, `disabled` only disables its button.
         let type_copy = label_type == LabelType::Copy && has_content;
         let type_close = label_type == LabelType::Close && has_content;
         let type_info = label_type == LabelType::Info;
         let has_end_addon = type_copy || type_close || type_info;
-        let has_copy = type_copy && copy_text.is_some();
-        let has_on_click = on_click.is_some() && !disabled;
-        let is_interactive = !disabled && (has_on_click || has_copy || type_info || interactive);
+        let copy_text = copy_text.filter(|text| type_copy && !disabled && !text.is_empty());
+        let caption_is_button = on_click.is_some();
+        let on_click = on_click.filter(|_| !disabled);
+        let is_interactive =
+            !disabled && (on_click.is_some() || copy_text.is_some() || type_info || interactive);
+        let addon_highlight = !disabled && (type_close || type_copy && on_click.is_some());
+        let actionable_addon = !disabled && (type_close || type_copy);
+        let state = (is_interactive || actionable_addon).then(|| {
+            window.use_keyed_state(ElementId::Name(format!("{id}-state").into()), cx, |_, _| {
+                LabelState::default()
+            })
+        });
+        let perform_copy = copy_text.map(|text| {
+            let state = state.clone().unwrap();
+            move |window: &mut Window, cx: &mut App| {
+                state.update(cx, |state, cx| {
+                    let generation = state.copy.copy(cx, text.as_ref());
+                    state.reset = Some(cx.spawn_in(window, async move |state, cx| {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        let _ = state.update(cx, |state, cx| {
+                            if state.copy.reset_if(generation) {
+                                cx.notify();
+                            }
+                        });
+                    }));
+                    cx.notify();
+                });
+                if let Some(handler) = &on_copy {
+                    handler(text.as_ref(), window, cx);
+                }
+            }
+        });
 
-        let element_id = ElementId::Name(id.clone());
-        let focus_ring = theme.shadows.focus_ring.clone();
-        // The copy add-on reuses the label's click handler (Gravity runs both handlers).
-        let on_click_for_addon = on_click.clone();
+        let transparent = Hsla::transparent_black();
+        let (background, addon_background) =
+            state.as_ref().map_or((background, transparent), |state| {
+                let animate = !prefers_reduced_motion(cx);
+                state.update(cx, |state, _| {
+                    let now = Instant::now();
+                    let duration = Duration::from_millis(150);
+                    let highlight_root = is_interactive
+                        && if state.addon_hovered {
+                            !addon_highlight
+                        } else {
+                            state.hovered
+                        };
+                    let root_color = if highlight_root {
+                        background_hover
+                    } else {
+                        background
+                    };
+                    let addon_color = if state.addon_hovered && addon_highlight {
+                        background_hover
+                    } else {
+                        transparent
+                    };
+                    let ease = |progress| OverlayEasing::EaseInOut.at(progress);
+                    let (root_color, root_moving) = state
+                        .background
+                        .color_eased(root_color, now, duration, animate, ease);
+                    let (addon_color, addon_moving) =
+                        state
+                            .addon
+                            .color_eased(addon_color, now, duration, animate, ease);
+                    if root_moving || addon_moving {
+                        window.request_animation_frame();
+                    }
+                    (root_color, addon_color)
+                })
+            });
 
         let mut root = div()
-            .id(element_id.clone())
+            .id(ElementId::Name(id.clone()))
             .relative()
             .flex()
-            .flex_row()
             .items_center()
+            .min_w_0()
+            .max_w_full()
             .h(height)
             .rounded(radius)
             .bg(background)
-            .text_metrics(theme.typography.body_short, theme)
+            .text_variant(TextVariant::BodyShort, theme)
             .text_color(text_color);
-
+        if let Some(width) = max_width {
+            root = root.max_w(width);
+        }
         if disabled {
             root = root.opacity(0.7);
         }
-        if is_interactive {
-            root = root
-                .cursor_pointer()
-                .hover(move |style| style.bg(background_hover));
+        if is_interactive && let Some(hover_state) = state.clone() {
+            root = root.cursor_pointer().on_hover(move |hovered, window, cx| {
+                hover_state.update(cx, |state, _| state.hovered = *hovered);
+                window.refresh();
+            });
         }
 
         if !disabled && loading {
@@ -589,117 +752,132 @@ impl RenderOnce for Label {
                     .inset_0()
                     .overflow_hidden()
                     .rounded(radius)
-                    .child(
-                        LabelShimmer {
-                            id: ElementId::Name(format!("{id}-shimmer").into()),
-                            color: gradient_color,
-                            radius,
-                            progress: 0.0,
-                        }
-                        .animated(),
-                    ),
+                    .child(LabelShimmer {
+                        id: ElementId::Name(format!("{id}-shimmer").into()),
+                        color: gradient_color,
+                        radius,
+                        rtl,
+                    }),
             );
         }
 
         let has_start_addon = icon.is_some();
         if let Some(icon) = icon {
-            root = root.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(2.0))
-                    .w(height)
-                    .h(height)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_l(radius)
-                    .child(icon.render(icon_size, text_color)),
-            );
-        }
-
-        // The content area: content + optional `: value`. It is the label's "main button".
-        if has_content {
-            let text = div()
+            let mut start = div()
+                .size(height)
                 .flex()
-                .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .ml(if has_start_addon {
+                .child(icon.render(icon_size, text_color));
+            if has_content {
+                start = start.absolute().top_0();
+                start = if rtl {
+                    start.right(px(2.0))
+                } else {
+                    start.left(px(2.0))
+                };
+            }
+            root = root.child(start);
+        }
+
+        if has_content || on_click.is_some() {
+            let main_id = ElementId::Name(format!("{id}-main").into());
+            let mut main = div()
+                .id(main_id.clone())
+                .relative()
+                .flex()
+                .h_full()
+                .min_w_0()
+                .items_center()
+                .rounded(radius);
+            if has_content {
+                let key = div().flex_grow().min_w_0().overflow_hidden();
+                let key = if let Some(text) = plain_caption(&mut children) {
+                    key.child(selectable_ellipsized_text("label-key", text))
+                } else {
+                    key.whitespace_normal()
+                        .text_ellipsis()
+                        .line_clamp(1)
+                        .children(children)
+                };
+                let mut text = div()
+                    .flex()
+                    .when(rtl, |text| text.flex_row_reverse())
+                    .flex_grow()
+                    .min_w_0()
+                    .items_center()
+                    .child(key);
+                if let Some(value) = value.filter(|value| !value.is_empty()) {
+                    text = text.child(
+                        div()
+                            .flex()
+                            .when(rtl, |value| value.flex_row_reverse())
+                            .min_w_0()
+                            .items_center()
+                            .opacity(0.7)
+                            .overflow_hidden()
+                            .child(div().flex_shrink_0().px(px(4.0)).child(":"))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(selectable_ellipsized_text("label-value", value)),
+                            ),
+                    );
+                }
+                let start_padding = if has_start_addon {
                     size.margin_addon_start()
                 } else {
                     margin_inline
-                })
-                .mr(if has_end_addon {
+                };
+                let end_padding = if has_end_addon {
                     size.margin_addon_end()
                 } else {
                     margin_inline
-                });
-
-            let mut content = div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .flex_shrink()
-                .children(children);
-            if let Some(value) = value {
-                content = content.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .opacity(0.7)
-                        .overflow_hidden()
-                        .child(div().px(px(4.0)).child(":"))
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(value),
-                        ),
-                );
-            }
-            if has_on_click {
-                let handler = on_click.clone().unwrap();
-                let main_ring = focus_ring.clone();
-                let main_id = ElementId::Name(format!("{id}-main").into());
-                let focus_handle: FocusHandle = keyed_focus_handle(main_id.clone(), window, cx).0;
-                root = root.child(
-                    text.id(main_id)
-                        .cursor_pointer()
-                        .track_focus(&focus_handle)
-                        .focus(move |style| style.shadow(main_ring.clone()))
-                        .on_click(move |event, window, cx| handler(event, window, cx))
-                        .child(content),
-                );
+                };
+                let (left, right) = if rtl {
+                    (end_padding, start_padding)
+                } else {
+                    (start_padding, end_padding)
+                };
+                main = main.pl(left).pr(right);
+                main = if caption_is_button {
+                    main.child(without_text_selection(text))
+                } else {
+                    main.child(text)
+                };
             } else {
-                root = root.child(text.child(content));
+                main = main.absolute().inset_0();
             }
-        } else if has_on_click {
-            // An icon-only label keeps its clickable area: the web component renders an empty
-            // `.g-label__main-button` stretched over the whole label.
-            let handler = on_click.unwrap();
-            let main_ring = focus_ring.clone();
-            let main_id = ElementId::Name(format!("{id}-main").into());
-            let focus_handle: FocusHandle = keyed_focus_handle(main_id.clone(), window, cx).0;
-            root = root.child(
-                div()
-                    .id(main_id)
-                    .absolute()
-                    .inset_0()
-                    .rounded(radius)
-                    .track_focus(&focus_handle)
-                    .focus(move |style| style.shadow(main_ring.clone()))
-                    .on_click(move |event, window, cx| handler(event, window, cx)),
-            );
+            if let Some(handler) = on_click.clone() {
+                let focus = keyed_focus_handle(main_id, window, cx).0.tab_stop(true);
+                main = keyboard_focus_ring(
+                    main.track_focus(&focus).cursor_pointer(),
+                    &focus,
+                    theme.color.line_focus,
+                    px(0.0),
+                    window,
+                    cx,
+                )
+                .on_click({
+                    let copy = perform_copy.clone();
+                    move |event, window, cx| {
+                        handler(event, window, cx);
+                        if let Some(copy) = &copy {
+                            copy(window, cx);
+                        }
+                    }
+                });
+            } else if let Some(copy) = perform_copy.clone() {
+                main = main.on_click(move |_, window, cx| copy(window, cx));
+            }
+            root = root.child(main);
         }
 
-        // The end add-on: copy / close buttons or the info icon.
         let addon_icon = if type_copy {
-            Some(IconName::Copy)
+            let status = state.as_ref().map(|state| state.read(cx).copy.status());
+            Some(ClipboardIcon::icon_for(status.unwrap_or_default()))
         } else if type_close {
             Some(IconName::Xmark)
         } else if type_info {
@@ -708,55 +886,75 @@ impl RenderOnce for Label {
             None
         };
         if let Some(icon_name) = addon_icon {
-            let is_button = label_type != LabelType::Info && !disabled;
-            let addon = || {
-                div()
-                    .absolute()
-                    .top_0()
-                    .right(px(0.0))
-                    .w(height)
-                    .h(height)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_r(radius)
-                    .child(Icon::new(icon_name).size(icon_size).color(text_color))
+            let addon_id = ElementId::Name(format!("{id}-addon").into());
+            let mut addon = div()
+                .id(addon_id.clone())
+                .absolute()
+                .top_0()
+                .size(height)
+                .flex()
+                .items_center()
+                .justify_center();
+            addon = if rtl {
+                addon.left_0().rounded_l(radius)
+            } else {
+                addon.right_0().rounded_r(radius)
             };
 
-            if is_button {
-                let addon_id = ElementId::Name(format!("{id}-addon").into());
-                let addon_ring = focus_ring.clone();
-                let focus_handle: FocusHandle = keyed_focus_handle(addon_id.clone(), window, cx).0;
-                let mut button = addon()
-                    .id(addon_id)
-                    .cursor_pointer()
-                    .track_focus(&focus_handle)
-                    .focus(move |style| style.shadow(addon_ring.clone()));
-
-                if label_type == LabelType::Close {
-                    if let Some(handler) = on_close_click {
-                        button =
-                            button.on_click(move |event, window, cx| handler(event, window, cx));
-                    }
-                } else if let Some(text) = copy_text.clone() {
-                    let on_click = on_click_for_addon.clone();
-                    let on_copy = on_copy.clone();
-                    button = button.on_click(move |event, window, cx| {
-                        // The copy add-on copies the text; when the label also has an `onClick`
-                        // Gravity runs both handlers.
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
-                        if let Some(on_copy) = on_copy.as_ref() {
-                            on_copy(text.as_ref(), window, cx);
-                        }
-                        if let Some(handler) = on_click.as_ref() {
-                            handler(event, window, cx);
-                        }
-                    });
+            let mut scale = 1.0;
+            if actionable_addon && let Some(hover_state) = state {
+                let focus = keyed_focus_handle(addon_id, window, cx).0.tab_stop(true);
+                let (pressed_scale, moving) = hover_state.update(cx, |state, _| {
+                    state.addon_scale(focus.is_focused(window), Instant::now())
+                });
+                scale = pressed_scale;
+                if moving {
+                    window.request_animation_frame();
                 }
-                root = root.child(button);
-            } else {
-                root = root.child(addon());
+                addon = keyboard_focus_ring_scaled(
+                    addon
+                        .block_mouse_except_scroll()
+                        .track_focus(&focus)
+                        .cursor_pointer(),
+                    &focus,
+                    theme.color.line_focus,
+                    px(0.0),
+                    scale,
+                    window,
+                    cx,
+                );
+                addon = track_addon_press(addon, hover_state.clone(), focus);
+                addon = addon.on_hover(move |hovered, window, cx| {
+                    hover_state.update(cx, |state, _| state.addon_hovered = *hovered);
+                    window.refresh();
+                });
+                let handler = if type_close { on_close_click } else { on_click };
+                addon = addon.on_click(move |event, window, cx| {
+                    if let Some(handler) = &handler {
+                        handler(event, window, cx);
+                    }
+                    if let Some(copy) = &perform_copy {
+                        copy(window, cx);
+                    }
+                });
             }
+            let face = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(height * scale)
+                .bg(addon_background)
+                .when_else(
+                    rtl,
+                    |face| face.rounded_l(radius * scale),
+                    |face| face.rounded_r(radius * scale),
+                )
+                .child(
+                    Icon::new(icon_name)
+                        .size(icon_size * scale)
+                        .color(text_color),
+                );
+            root = root.child(addon.child(face));
         }
 
         // `.g-label_theme_clear` paints a hairline border as an inset box-shadow; GPUI has no
@@ -777,9 +975,47 @@ impl RenderOnce for Label {
     }
 }
 
+fn plain_caption(children: &mut [AnyElement]) -> Option<SharedString> {
+    let [child] = children else {
+        return None;
+    };
+    if let Some(text) = child.downcast_mut::<SharedString>() {
+        return Some(text.clone());
+    }
+    child
+        .downcast_mut::<&'static str>()
+        .map(|text| (*text).into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addon_press_and_release_follow_gravitys_transform_timing() {
+        let mut state = LabelState::default();
+        let start = Instant::now();
+        state.addon_pointer_down = true;
+        assert_eq!(state.addon_scale(false, start), (1.0, true));
+
+        let quarter = state.addon_scale(false, start + Duration::from_millis(25));
+        let half = state.addon_scale(false, start + Duration::from_millis(50));
+        assert!((quarter.0 - 0.984874).abs() < 0.0001);
+        assert!((half.0 - 0.972614).abs() < 0.0001);
+
+        let release = start + Duration::from_millis(100);
+        assert_eq!(state.addon_scale(false, release), (0.96, false));
+        state.addon_pointer_down = false;
+        assert_eq!(state.addon_scale(false, release), (0.96, true));
+        let halfway_back = state
+            .addon_scale(false, release + Duration::from_millis(50))
+            .0;
+        assert!(halfway_back > 0.98 && halfway_back < 1.0);
+        assert_eq!(
+            state.addon_scale(false, release + Duration::from_millis(100)),
+            (1.0, false)
+        );
+    }
 
     #[test]
     fn enum_names_match_gravity_classes() {

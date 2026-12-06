@@ -5,7 +5,7 @@
 //! pairs the real controls of this port with the label layout: the `m`/`l`/`xl` sizes, the 8px
 //! control–text gap, wrapping text, mixed control heights and the disabled state.
 
-use gpui::{App, IntoElement, Window, div, prelude::*, px};
+use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
@@ -27,7 +27,40 @@ fn row() -> gpui::Div {
     h_flex().flex_wrap().items_center().gap(px(24.0))
 }
 
-pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
+const WRAPPED: &str = "The label stays beside its control when the text wraps over several lines.";
+
+#[derive(Default)]
+struct WrappedLabel {
+    checked: bool,
+}
+
+impl Render for WrappedLabel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = cx.entity();
+        div().w(px(180.0)).max_w_full().child(
+            ControlLabel::new(
+                Checkbox::new("control-label-wrapping")
+                    .checked(self.checked)
+                    .on_change(move |checked, _, cx| {
+                        state.update(cx, |this, cx| {
+                            this.checked = checked;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .content(WRAPPED)
+            .on_label_click(
+                "control-label-wrapping-text",
+                cx.listener(|this, _, _, cx| {
+                    this.checked = !this.checked;
+                    cx.notify();
+                }),
+            ),
+        )
+    }
+}
+
+pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     // The label sizes track the control sizes of the checkbox/radio stories (`m`/`l`/`xl`).
     let checkbox_sizes = row()
         .child(
@@ -90,6 +123,7 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
                     .checked(true),
             )
             .content("Switch m")
+            .indicator_height(SwitchSize::M.control_height())
             .size(ControlLabelSize::M),
         )
         .child(
@@ -99,15 +133,28 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
                     .checked(true),
             )
             .content("Switch l")
+            .indicator_height(SwitchSize::L.control_height())
             .size(ControlLabelSize::L),
         );
 
-    let wrapping = row().child(
-        ControlLabel::new(Checkbox::new("control-label-wrapping").size(CheckboxSize::M)).content(
-            "Long label text that wraps over multiple lines to exercise the flex layout of the \
-             control label wrapper",
-        ),
-    );
+    let wrapping = row()
+        .items_start()
+        .child(window.use_keyed_state("wrapped-control-label", cx, |_, _| WrappedLabel::default()))
+        .child(
+            div().w(px(180.0)).max_w_full().child(
+                Radio::new("control-label-wrapping-radio")
+                    .size(RadioSize::Xl)
+                    .checked(true)
+                    .label(WRAPPED),
+            ),
+        )
+        .child(
+            div().w(px(180.0)).max_w_full().child(
+                Switch::new("control-label-wrapping-switch")
+                    .size(SwitchSize::L)
+                    .label(WRAPPED),
+            ),
+        );
 
     let disabled = row()
         .child(
@@ -137,8 +184,20 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
                     .disabled(true),
             )
             .content("Disabled switch")
+            .indicator_height(SwitchSize::L.control_height())
             .size(ControlLabelSize::L)
             .disabled(true),
+        );
+
+    let rtl = ThemeProvider::new(cx.theme().clone())
+        .id("rtl-control-labels")
+        .direction(Direction::Rtl)
+        .child(
+            row()
+                .child(Checkbox::new("checkbox").label("Checkbox").checked(true))
+                .child(Radio::new("radio").label("Radio").checked(true))
+                .child(Switch::new("switch-off").label("Off"))
+                .child(Switch::new("switch-on").label("On").checked(true)),
         );
 
     v_flex()
@@ -148,14 +207,5 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
         .child(block("Switch (mixed control heights)", switch_sizes))
         .child(block("Wrapping content", wrapping))
         .child(block("Disabled", disabled))
-        .child(
-            div().pt(px(4.0)).child(
-                Text::new(
-                    "ControlLabel ports ControlLabel.scss: 8px control–text gap, body-1 (body-2 \
-                       for xl), 0.6 text opacity when disabled.",
-                )
-                .variant(TextVariant::Caption2)
-                .color(TextColor::Hint),
-            ),
-        )
+        .child(block("Right to left", rtl))
 }

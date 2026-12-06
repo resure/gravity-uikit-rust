@@ -1,0 +1,555 @@
+use std::sync::LazyLock;
+
+use gpui::{
+    AnyElement, App, Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*,
+    px,
+};
+
+use gravity_uikit::prelude::*;
+use gravity_uikit::text_input::{Down, Submit, Up};
+use gravity_uikit::theme::{direction, spacing};
+use gravity_uikit::{
+    Avatar, AvatarSize, Button, ButtonSize, ButtonView, Label, List, ListCell, ListItemView,
+    ListSelectionMode, ListSize, ListVirtualization, TextInput, TextInputState,
+};
+
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "sizes",
+        title: "Sizes",
+    },
+    ExampleInfo {
+        id: "actions",
+        title: "Actions",
+    },
+    ExampleInfo {
+        id: "sections",
+        title: "Sections",
+    },
+    ExampleInfo {
+        id: "item-content",
+        title: "Item Content",
+    },
+    ExampleInfo {
+        id: "item-slots",
+        title: "Item Slots",
+    },
+    ExampleInfo {
+        id: "custom-markup",
+        title: "Custom Markup",
+    },
+    ExampleInfo {
+        id: "links",
+        title: "Links",
+    },
+    ExampleInfo {
+        id: "controlled-activation",
+        title: "Controlled Activation",
+    },
+    ExampleInfo {
+        id: "single-selection",
+        title: "Single Selection",
+    },
+    ExampleInfo {
+        id: "multiple-selection",
+        title: "Multiple Selection",
+    },
+    ExampleInfo {
+        id: "virtualized",
+        title: "Virtualized",
+    },
+    ExampleInfo {
+        id: "interactive-rows",
+        title: "Interactive Rows",
+    },
+    ExampleInfo {
+        id: "focus-owner",
+        title: "Focus Owner",
+    },
+];
+
+const LANGUAGES: [&str; 6] = ["TypeScript", "JavaScript", "Python", "Go", "Rust", "Kotlin"];
+const COMMANDS: [(&str, &str); 4] = [
+    ("copy", "Copy"),
+    ("paste", "Paste"),
+    ("duplicate", "Duplicate"),
+    ("delete", "Delete"),
+];
+
+const FRAMEWORKS: [&str; 7] = [
+    "React", "Vue", "Svelte", "Solid", "Angular", "Qwik", "Preact",
+];
+
+static ARCHIVE_ROWS: LazyLock<Vec<(SharedString, SharedString)>> = LazyLock::new(|| {
+    (1..=10_000)
+        .map(|index| {
+            let title = ARCHIVE_TITLES[(index - 1) % ARCHIVE_TITLES.len()];
+            (
+                format!("track-{index}").into(),
+                format!("{index:05} · {title}").into(),
+            )
+        })
+        .collect()
+});
+
+fn row(id: impl Into<SharedString>, title: impl Into<SharedString>) -> ListItemView {
+    ListItemView::new(id).title(title)
+}
+
+fn list(id: &'static str) -> List {
+    List::new(id).keyboard_navigation(true)
+}
+
+fn languages(id: &'static str) -> List {
+    List::new(id)
+        .keyboard_navigation(true)
+        .items(LANGUAGES.map(|name| row(name, name)))
+}
+
+fn column(width: f32) -> gpui::Div {
+    v_flex().w(px(width)).gap(spacing::X2).flex_shrink_0()
+}
+
+fn secondary(text: impl Into<SharedString>) -> Text {
+    Text::new(text).color(TextColor::Secondary)
+}
+
+pub(super) fn example(id: &'static str, window: &mut Window, cx: &mut App) -> AnyElement {
+    let rtl = direction(cx).is_rtl();
+    match id {
+        "default" => column(91.0)
+            .child(languages("story-list-default"))
+            .into_any_element(),
+        "sizes" => h_flex()
+            .items_start()
+            .when(rtl, |row| row.flex_row_reverse())
+            .gap(spacing::X8)
+            .children(
+                ListSize::ALL
+                    .into_iter()
+                    .zip([83.0, 91.0, 99.0, 109.0])
+                    .map(|(size, width)| {
+                        column(width)
+                            .child(secondary(size.name()).variant(TextVariant::Caption2))
+                            .child(languages(size.name()).size(size))
+                    }),
+            )
+            .into_any_element(),
+        "sections" => column(240.0)
+            .child(
+                list("story-list-sections")
+                    .section(
+                        "Recent",
+                        [
+                            row("report", "Annual report"),
+                            row("plan", "Marketing plan"),
+                        ],
+                    )
+                    .section("All", [row("backlog", "Backlog"), row("sync", "Team sync")]),
+            )
+            .into_any_element(),
+        "item-content" => column(240.0)
+            .child(
+                list("story-list-item-content").items(
+                    [
+                        (
+                            "api",
+                            "API gateway",
+                            IconName::CircleCheck,
+                            TextColor::Positive,
+                        ),
+                        (
+                            "database",
+                            "Database",
+                            IconName::TriangleExclamation,
+                            TextColor::Warning,
+                        ),
+                        ("cdn", "CDN", IconName::CircleCheck, TextColor::Positive),
+                    ]
+                    .map(|(id, name, icon, color)| {
+                        row(id, name).content(
+                            h_flex()
+                                .when(rtl, |row| row.flex_row_reverse())
+                                .gap(spacing::X2)
+                                .child(
+                                    Icon::new(icon)
+                                        .size(px(14.0))
+                                        .color(color.color(cx.theme())),
+                                )
+                                .child(name),
+                        )
+                    }),
+                ),
+            )
+            .into_any_element(),
+        "item-slots" => column(300.0)
+            .child(
+                list("story-list-item-slots").items(
+                    [
+                        ("inbox", "Inbox", "Unread first", IconName::Envelope, "24"),
+                        ("starred", "Starred", "Flagged by you", IconName::Star, "3"),
+                        (
+                            "snoozed",
+                            "Snoozed",
+                            "Back later today",
+                            IconName::Clock,
+                            "1",
+                        ),
+                        (
+                            "trash",
+                            "Trash",
+                            "Cleared every 30 days",
+                            IconName::TrashBin,
+                            "0",
+                        ),
+                    ]
+                    .map(|(id, title, description, icon, count)| {
+                        row(id, title)
+                            .icon(icon)
+                            .description(description)
+                            .end_content(Label::new(id).content(count))
+                    }),
+                ),
+            )
+            .into_any_element(),
+        "custom-markup" => column(260.0).child(custom_markup()).into_any_element(),
+        "links" => column(300.0).child(links()).into_any_element(),
+        "single-selection" => column(91.0)
+            .child(
+                languages("story-list-single-selection")
+                    .selection_mode(ListSelectionMode::Single)
+                    .default_selected_ids([LANGUAGES[0].into()]),
+            )
+            .into_any_element(),
+        "virtualized" => column(400.0)
+            .child(
+                list("story-list-virtualized")
+                    .max_height(px(480.0))
+                    .virtualization(ListVirtualization {
+                        overscan: 25,
+                        ..Default::default()
+                    })
+                    .items(
+                        ARCHIVE_ROWS
+                            .iter()
+                            .map(|(id, title)| row(id.clone(), title.clone()).wrap_title(true)),
+                    ),
+            )
+            .into_any_element(),
+        "focus-owner" => window
+            .use_keyed_state("story-list-focus-owner", cx, |_, cx| FocusOwner {
+                input: cx.new(|cx| TextInputState::new(cx, "")),
+                active: None,
+            })
+            .into_any_element(),
+        "actions" | "controlled-activation" | "multiple-selection" | "interactive-rows" => window
+            .use_keyed_state(id, cx, |_, _| InteractiveStory {
+                example: id,
+                active: Some(LANGUAGES[1].into()),
+                action: None,
+                selected: Vec::new(),
+                commands: COMMANDS.to_vec(),
+            })
+            .into_any_element(),
+        _ => unreachable!(),
+    }
+}
+
+fn custom_markup() -> List {
+    list("story-list-custom-markup").items(
+        [
+            ("ada", "Ada Lovelace", "Engineer", true),
+            ("alan", "Alan Turing", "Researcher", true),
+            ("grace", "Grace Hopper", "Manager", false),
+        ]
+        .map(|(id, title, role, spacing_after)| {
+            row(id, title).render_row(move |row, state, theme| {
+                let outline = if state.active {
+                    theme.color.line_brand
+                } else {
+                    theme.color.line_generic
+                };
+                let hover = theme.color.base_simple_hover;
+                row.cursor_pointer()
+                    .gap(spacing::X3)
+                    .p(spacing::X3)
+                    .when(spacing_after, |row| row.mb(spacing::X2))
+                    .rounded(theme.radius.xl)
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-2.0))
+                            .bottom(px(-2.0))
+                            .left(px(-2.0))
+                            .right(px(-2.0))
+                            .rounded(theme.radius.xl + px(2.0))
+                            .border_2()
+                            .border_color(outline),
+                    )
+                    .hover(move |row| row.bg(hover))
+                    .child(Avatar::text(title).size(AvatarSize::L))
+                    .child(
+                        v_flex()
+                            .child(Text::new(title).variant(TextVariant::Subheader1))
+                            .child(secondary(role).variant(TextVariant::Caption2)),
+                    )
+            })
+        }),
+    )
+}
+
+fn links() -> List {
+    list("story-list-links").items(
+        [
+            (
+                "listbox",
+                "ARIA listbox pattern",
+                "w3.org",
+                "https://www.w3.org/WAI/ARIA/apg/patterns/listbox/",
+            ),
+            (
+                "grid",
+                "ARIA grid pattern",
+                "w3.org",
+                "https://www.w3.org/WAI/ARIA/apg/patterns/grid/",
+            ),
+            (
+                "components",
+                "Gravity UI components",
+                "gravity-ui.com",
+                "https://gravity-ui.com/components",
+            ),
+        ]
+        .map(|(id, title, description, href)| {
+            row(id, title)
+                .description(description)
+                .end_content(Icon::new(IconName::ArrowUpRightFromSquare).size(px(14.0)))
+                .on_click(move |_, _, cx| cx.open_url(href))
+        }),
+    )
+}
+
+struct InteractiveStory {
+    example: &'static str,
+    active: Option<SharedString>,
+    action: Option<&'static str>,
+    selected: Vec<SharedString>,
+    commands: Vec<(&'static str, &'static str)>,
+}
+
+impl Render for InteractiveStory {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.example {
+            "actions" => column(240.0)
+                .child(
+                    list("story-list-actions").items(COMMANDS.map(|(id, title)| {
+                        row(id, title).on_click(cx.listener(move |story, _, _, cx| {
+                            story.action = Some(id);
+                            cx.notify();
+                        }))
+                    })),
+                )
+                .child(secondary(format!(
+                    "You applied item ID: {}",
+                    self.action.unwrap_or("")
+                ))),
+            "controlled-activation" => {
+                let rtl = direction(cx).is_rtl();
+                let controls = [
+                    ("First", Some(LANGUAGES[0])),
+                    ("Last", LANGUAGES.last().copied()),
+                    ("None", None),
+                ];
+                let active = cx.listener(|story, id: &SharedString, _, cx| {
+                    story.active = Some(id.clone());
+                    cx.notify();
+                });
+                column(240.0)
+                    .child(
+                        h_flex()
+                            .gap(spacing::X2)
+                            .when(rtl, |row| row.flex_row_reverse())
+                            .children(controls.map(|(button, value)| {
+                                Button::new(button).label(button).on_click(cx.listener(
+                                    move |story, _, _, cx| {
+                                        story.active = value.map(Into::into);
+                                        cx.notify();
+                                    },
+                                ))
+                            })),
+                    )
+                    .child(secondary(format!(
+                        "activeItemId: {}",
+                        self.active.as_ref().map_or("null", |value| value.as_ref())
+                    )))
+                    .child(
+                        languages("story-list-controlled")
+                            .active(self.active.clone())
+                            .on_active_change(move |id, window, cx| active(&id, window, cx)),
+                    )
+            }
+            "multiple-selection" => {
+                let change = cx.listener(|story, values: &Vec<SharedString>, _, cx| {
+                    story.selected.clone_from(values);
+                    cx.notify();
+                });
+                let values = if self.selected.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    self.selected
+                        .iter()
+                        .map(AsRef::as_ref)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                column(240.0)
+                    .child(
+                        languages("story-list-multiple")
+                            .selection_mode(ListSelectionMode::Multiple)
+                            .selected_ids(self.selected.iter().cloned())
+                            .on_selected_update(move |ids, window, cx| change(&ids, window, cx)),
+                    )
+                    .child(secondary(format!("Selected: {values}")))
+            }
+            "interactive-rows" => column(280.0).child(list("story-list-interactive").items(
+                self.commands.iter().map(|&(id, title)| {
+                    row(id, title).end_cell(ListCell::button(
+                        "delete",
+                        Button::new("delete")
+                            .view(ButtonView::Flat)
+                            .size(ButtonSize::S)
+                            .start_icon(Icon::new(IconName::TrashBin).size(px(14.0)))
+                            .on_click(cx.listener(move |story, _, _, cx| {
+                                story.commands.retain(|(key, _)| *key != id);
+                                cx.notify();
+                            })),
+                    ))
+                }),
+            )),
+            _ => unreachable!(),
+        }
+    }
+}
+
+struct FocusOwner {
+    input: Entity<TextInputState>,
+    active: Option<&'static str>,
+}
+
+impl FocusOwner {
+    fn matching(query: &str) -> impl Iterator<Item = &'static str> {
+        let query = query.trim().to_lowercase();
+        FRAMEWORKS
+            .into_iter()
+            .filter(move |name| name.to_lowercase().contains(&query))
+    }
+
+    fn navigate(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        if !input.is_focused(window) {
+            return;
+        }
+        let matches = Self::matching(input.value()).collect::<Vec<_>>();
+        if matches.is_empty() {
+            return;
+        }
+        let index = matches.iter().position(|item| Some(*item) == self.active);
+        let last = matches.len() - 1;
+        let target = if next {
+            index.map_or(0, |index| (index + 1).min(last))
+        } else {
+            index.map_or(last, |index| index.saturating_sub(1))
+        };
+        self.active = Some(matches[target]);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn apply(&mut self, name: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_value(name, cx));
+        self.input.read(cx).focus(window);
+        cx.notify();
+    }
+}
+
+impl Render for FocusOwner {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let results = Self::matching(self.input.read(cx).value()).collect::<Vec<_>>();
+        let rows = results
+            .iter()
+            .map(|&name| {
+                row(name, name).focusable(false).on_click(
+                    cx.listener(move |story, _, window, cx| story.apply(name, window, cx)),
+                )
+            })
+            .collect::<Vec<_>>();
+        let input_owner = cx.weak_entity();
+        column(240.0)
+            .id("story-list-focus-owner-keys")
+            .capture_action(cx.listener(|story, _: &Up, window, cx| {
+                story.navigate(false, window, cx);
+            }))
+            .capture_action(cx.listener(|story, _: &Down, window, cx| {
+                story.navigate(true, window, cx);
+            }))
+            .capture_action(cx.listener(|story, _: &Submit, window, cx| {
+                let input = story.input.read(cx);
+                if !input.is_focused(window) || window.modifiers().modified() {
+                    return;
+                }
+                if let Some(active) = story
+                    .active
+                    .filter(|active| Self::matching(input.value()).any(|name| name == *active))
+                {
+                    story.apply(active, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                TextInput::new("story-list-focus-owner-input", self.input.clone())
+                    .placeholder("Filter the frameworks")
+                    .on_change(move |query, _, cx| {
+                        let _ = input_owner.update(cx, |story, cx| {
+                            story.active = Self::matching(query).next();
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                List::new("story-list-focus-owner-results")
+                    .active(self.active.map(Into::into))
+                    .keyboard_navigation(false)
+                    .items(rows),
+            )
+    }
+}
+
+const ARCHIVE_TITLES: [&str; 20] = [
+    "I Love Rock 'n' Roll (Black Metal remaster — Cross-platform empowering protocol)",
+    "Kiss On My List",
+    "Vogue",
+    "Heart of Gold",
+    "Royals (Country remaster — Organized dynamic website)",
+    "Sugar Sugar",
+    "Wishing Well",
+    "Can't Get Enough of Your Love, Babe",
+    "Sh-Boom (Life Could Be a Dream) (Acid Jazz remaster — Smart dedicated workforce)",
+    "Love Theme From 'A Star is Born' (Evergreen)",
+    "It's My Party",
+    "Breathe",
+    "Pennies From Heaven (Latin Jazz remaster — Balanced actuating success)",
+    "Roses Are Red",
+    "Boogie Oogie Oogie",
+    "My Girl",
+    "Sweet Caroline (Good Times Never Seemed So Good) (East Coast Rap remaster — Robust actuating knowledge base)",
+    "Paper Doll",
+    "This Love",
+    "Hollaback Girl",
+];

@@ -4,23 +4,20 @@
 //! `primary` and `secondary` views, the `underline` option and the keyboard focus ring. CSS class
 //! block: `.g-link`.
 //!
-//! Deviations from the web component (desktop vs browser):
-//! * There is no `href`/navigation and no `<a>` semantics; the link is a focusable element that
-//!   calls [`Link::on_click`]. This mirrors the desktop interaction rules of the port.
-//! * `visitable` has no visual effect: GPUI text has no `:visited` pseudo-class and the desktop
-//!   application does not track navigation history. The builder is kept for API parity.
-//! * The focus ring is drawn as Gravity's 2px `line-focus` outline (via a box-shadow ring, as
-//!   everywhere else in this crate) instead of a CSS `outline`.
+//! Absolute destinations open through the desktop URL handler. The host application supplies
+//! navigation history through [`Link::visited`].
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 
-use crate::styling::keyed_focus_handle;
-use crate::theme::{ActiveTheme, Theme};
+use crate::selectable_text::{is_link_activation, selectable_plain_text};
+use crate::styling::{keyboard_focus_ring, keyed_focus_handle};
+use crate::theme::{ActiveTheme, Theme, direction};
 
 /// The colour of a link, mirroring Gravity's `view` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -53,9 +50,15 @@ impl LinkView {
         }
     }
 
-    /// The Gravity token for the hovered colour (`:hover` uses the link colour for all views).
-    fn hover_color(self, theme: &Theme) -> Hsla {
-        theme.color.text_link_hover.into()
+    fn colors(self, theme: &Theme, visited: bool) -> (Hsla, Hsla) {
+        if visited {
+            (
+                theme.color.text_link_visited.into(),
+                theme.color.text_link_visited_hover.into(),
+            )
+        } else {
+            (self.color(theme), theme.color.text_link_hover.into())
+        }
     }
 }
 
@@ -75,8 +78,12 @@ pub struct Link {
     id: SharedString,
     children: Vec<AnyElement>,
     view: LinkView,
+    href: Option<SharedString>,
     underline: bool,
     visitable: bool,
+    visited: bool,
+    focus_handle: Option<FocusHandle>,
+    focusable: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -87,8 +94,12 @@ impl Link {
             id: id.into(),
             children: Vec::new(),
             view: LinkView::Normal,
+            href: None,
             underline: false,
             visitable: false,
+            visited: false,
+            focus_handle: None,
+            focusable: true,
             on_click: None,
         }
     }
@@ -99,20 +110,43 @@ impl Link {
         self
     }
 
+    /// Opens an absolute URL with the platform handler on activation.
+    pub fn href(mut self, href: impl Into<SharedString>) -> Self {
+        let href = href.into();
+        self.href = (!href.is_empty()).then_some(href);
+        self
+    }
+
     /// Draws the text with an underline (`text-decoration: underline` on the web).
     pub fn underline(mut self, underline: bool) -> Self {
         self.underline = underline;
         self
     }
 
-    /// Accepted for parity with Gravity's `visitable` prop; GPUI has no visited state, so this
-    /// has no visual effect (see the module docs).
+    /// Enables the visited palette for links marked with [`Link::visited`].
     pub fn visitable(mut self, visitable: bool) -> Self {
         self.visitable = visitable;
         self
     }
 
-    /// The click handler (this port does not navigate to a URL).
+    /// Marks a link as visited using the host application's navigation history.
+    pub fn visited(mut self, visited: bool) -> Self {
+        self.visited = visited;
+        self
+    }
+
+    /// Track a supplied focus handle so a parent can focus the link.
+    pub fn with_focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Runs before opening the destination. Call `window.prevent_default()` to cancel navigation.
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -140,46 +174,74 @@ impl RenderOnce for Link {
             id,
             children,
             view,
+            href,
             underline,
             visitable,
+            visited,
+            focus_handle,
+            focusable,
             on_click,
         } = self;
 
-        // Kept for API parity; see the module docs.
-        let _visitable = visitable;
-
-        // Clone the theme so the `&mut App` focus-handle lookup below does not conflict with the
-        // immutable theme borrow.
-        let theme = cx.theme().clone();
-        let theme = &theme;
-        let rest = view.color(theme);
-        let hover = view.hover_color(theme);
-        let focus_ring = theme.shadows.focus_ring.clone();
-
         let element_id = ElementId::Name(id.clone());
-        // Focus is tracked through keyed window state so the component stays stateless.
-        let focus_handle: FocusHandle = keyed_focus_handle(element_id.clone(), window, cx).0;
+        let focus_handle = focusable.then(|| {
+            focus_handle
+                .unwrap_or_else(|| keyed_focus_handle(element_id.clone(), window, cx).0)
+                .tab_stop(true)
+        });
+        let theme = cx.theme();
+        let (rest, hover) = view.colors(theme, visitable && visited);
+        let children = children.into_iter().enumerate().map(|(index, mut child)| {
+            let text = if let Some(text) = child.downcast_mut::<SharedString>() {
+                Some(text.clone())
+            } else {
+                child
+                    .downcast_mut::<&'static str>()
+                    .map(|text| (*text).into())
+            };
+            if let Some(text) = text {
+                selectable_plain_text(("link-text", index), text).into_any_element()
+            } else {
+                child
+            }
+        });
 
         let mut root = div()
             .id(element_id)
             .flex()
             .flex_row()
+            .when(direction(cx).is_rtl(), |link| {
+                link.flex_row_reverse().text_right()
+            })
             .items_center()
             .rounded(px(2.0))
             .text_color(rest)
             .cursor_pointer()
-            .track_focus(&focus_handle)
-            .focus(move |style| style.shadow(focus_ring.clone()))
+            .when_some(focus_handle.as_ref(), |link, focus| link.track_focus(focus))
             .hover(move |style| style.text_color(hover))
             .children(children);
 
         if underline {
             root = root.underline();
         }
-        if let Some(handler) = on_click {
-            root = root.on_click(move |event, window, cx| handler(event, window, cx));
+        if href.is_some() || on_click.is_some() {
+            root = root.on_click(move |event, window, cx| {
+                if !is_link_activation(event, window, cx) {
+                    return;
+                }
+                if let Some(handler) = &on_click {
+                    handler(event, window, cx);
+                }
+                if !window.default_prevented()
+                    && let Some(href) = &href
+                {
+                    cx.open_url(href.as_ref());
+                }
+            });
         }
-        root
+        root.when_some(focus_handle, |root, focus| {
+            keyboard_focus_ring(root, &focus, theme.color.line_focus, px(1.0), window, cx)
+        })
     }
 }
 

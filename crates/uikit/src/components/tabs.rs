@@ -11,37 +11,38 @@
 //! Keyboard: Arrow Left/Right move focus between enabled tabs, Home/End jump to the first/last
 //! one (as `useTabList` does with `useFocusWithin`); with [`Tabs::activate_on_focus`] moving focus
 //! also activates the tab, mirroring the `activateOnFocus` prop. Enter/Space activate a focused
-//! tab through the ordinary click handler.
+//! tab on key down. Tab enters at the selected enabled tab. The More button is a separate tab
+//! stop. In scroll mode, moving focus reveals the focused tab.
 //!
 //! # Deviations from the web component
 //!
 //! * This is the tab **bar** only. The web composition is `TabProvider` + `TabList` +
 //!   `TabPanel`; GPUI has no context provider, so `Tabs` owns the `value`/`onUpdate` pair and the
 //!   application renders the active panel itself (a simple `match` on the active id).
-//! * `contentOverflow="collapse"` — the web "More" dropdown — is not implemented;
-//!   [`TabsOverflow::Wrap`] (the web default) and [`TabsOverflow::Scroll`] are (the latter scrolls
-//!   the bar horizontally with GPUI's scroll container). A desktop window is normally wide enough
-//!   for wrap mode, and a menu overlay is out of this component's scope.
-//! * `label` (`<Label>` badges), `href` links and arbitrary custom tab children of the web `Tab`
-//!   are not ported: a tab is `title` + optional `counter` + optional `icon`. Use plain text
-//!   children when porting stories that embed other elements.
-//! * The web active indicator is an animated (`transition`) underline; GPUI has no CSS
-//!   transitions, so the brand underline simply snaps to the active tab. No timers are used to
-//!   fake the animation (see the repository interaction-parity notes).
-//! * No roving `tabIndex`: every enabled tab is a tab stop. Once one is focused Left/Right cycles
-//!   between tabs without leaving the bar, matching the web focus behaviour.
+//! * [`TabsOverflow::Collapse`] mirrors `tabs/TabMore.tsx` and `tabs/TabMore.scss`. The trigger
+//!   accepts a text [`Tabs::more_label`] and uses the first tab as a fallback for an unset value.
+//! * The web `Tab` can render a link. Native activation is handled through `Tabs::on_change`.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, AvailableSpace, Bounds, ClickEvent, Div, Element, ElementId,
+    FocusHandle, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId,
+    ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Style, Styled, Window, div, prelude::*, px, relative, size,
 };
 
+use crate::components::label::{Label, LabelTheme};
+use crate::components::menu::{DropdownMenu, MenuItem};
+use crate::components::popup::PopupPlacement;
+use crate::components::scrollbar::HorizontalScrollbar;
+use crate::components::tooltip::Tooltip;
 use crate::icons::{Icon, IconName};
-use crate::styling::{h_flex, invisible_border, keyed_focus_handle};
-use crate::theme::{ActiveTheme, TextMetrics, Theme, spacing};
-use crate::typography::TextStyled as _;
+use crate::styling::{
+    h_flex, invisible_border, keyboard_focus_ring, keyboard_focus_visible, keyed_focus_handle,
+};
+use crate::theme::{ActiveTheme, TextMetrics, Theme, direction, spacing};
+use crate::typography::{TextStyled as _, TextVariant, ellipsized_text};
 
 /// Size of a [`Tabs`] bar, mirroring Gravity's `size` prop.
 ///
@@ -102,16 +103,20 @@ impl TabsSize {
 
     /// Typography of the title and counter (`text-body-1`/`text-body-2`/`text-subheader-3`).
     pub fn metrics(self, theme: &Theme) -> TextMetrics {
+        self.text_variant().metrics(theme)
+    }
+
+    fn text_variant(self) -> TextVariant {
         match self {
-            Self::M => theme.typography.body_1,
-            Self::L => theme.typography.body_2,
-            Self::Xl => theme.typography.subheader_3,
+            Self::M => TextVariant::Body1,
+            Self::L => TextVariant::Body2,
+            Self::Xl => TextVariant::Subheader3,
         }
     }
 }
 
 /// How [`Tabs`] handles items that do not fit horizontally, mirroring Gravity's
-/// `contentOverflow` prop (minus the "More" dropdown, see the module docs).
+/// `contentOverflow` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TabsOverflow {
     /// Wrap items onto multiple rows (`g-tab-list_overflow_wrap`, the default).
@@ -119,6 +124,8 @@ pub enum TabsOverflow {
     Wrap,
     /// Keep one row and scroll it horizontally (`g-tab-list_overflow_scroll`).
     Scroll,
+    /// Put overflowing tabs in a More menu (`g-tab-list_overflow_collapse`).
+    Collapse,
 }
 
 /// One tab of a [`Tabs`] bar, mirroring the props of Gravity's `Tab`.
@@ -126,9 +133,14 @@ pub enum TabsOverflow {
 pub struct TabItem {
     id: SharedString,
     title: SharedString,
+    content: Option<AnyView>,
     counter: Option<SharedString>,
     icon: Option<IconName>,
+    icon_size: Pixels,
+    label: Option<(SharedString, LabelTheme)>,
+    width: Option<Pixels>,
     disabled: bool,
+    tooltip: Option<SharedString>,
 }
 
 impl TabItem {
@@ -137,10 +149,20 @@ impl TabItem {
         Self {
             id: id.into(),
             title: title.into(),
+            content: None,
             counter: None,
             icon: None,
+            icon_size: px(16.0),
+            label: None,
+            width: None,
             disabled: false,
+            tooltip: None,
         }
+    }
+
+    pub fn content_view(mut self, content: impl Into<AnyView>) -> Self {
+        self.content = Some(content.into());
+        self
     }
 
     /// A counter shown after the title in the hint colour (Gravity's `counter` prop).
@@ -154,15 +176,38 @@ impl TabItem {
         self.counter(counter.to_string())
     }
 
-    /// A 16px Gravity icon shown before the title (Gravity's `icon` prop).
+    /// A Gravity icon shown before the title (Gravity's `icon` prop).
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Sets the icon width and height. The default is 16 px.
+    pub fn icon_size(mut self, size: impl Into<Pixels>) -> Self {
+        self.icon_size = size.into();
+        self
+    }
+
+    /// Shows a Gravity Label badge after the title and counter.
+    pub fn label(mut self, content: impl Into<SharedString>, theme: LabelTheme) -> Self {
+        self.label = Some((content.into(), theme));
+        self
+    }
+
+    /// Sets a tab's width. Long titles truncate to fit the remaining space.
+    pub fn width(mut self, width: impl Into<Pixels>) -> Self {
+        self.width = Some(width.into());
         self
     }
 
     /// Disabled tab: rendered in the hint colour and skipped by mouse/keyboard navigation.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -200,6 +245,7 @@ pub struct Tabs {
     active: SharedString,
     size: TabsSize,
     overflow: TabsOverflow,
+    more_label: SharedString,
     activate_on_focus: bool,
     on_change: Option<ChangeHandler>,
 }
@@ -213,6 +259,7 @@ impl Tabs {
             active: SharedString::default(),
             size: TabsSize::M,
             overflow: TabsOverflow::Wrap,
+            more_label: "More".into(),
             activate_on_focus: false,
             on_change: None,
         }
@@ -248,6 +295,12 @@ impl Tabs {
         self
     }
 
+    /// Sets the overflow trigger label, corresponding to Gravity's `moreLabel`.
+    pub fn more_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.more_label = label.into();
+        self
+    }
+
     /// Activate tabs as they receive keyboard focus (Gravity's `activateOnFocus`, default
     /// `false`).
     pub fn activate_on_focus(mut self, activate_on_focus: bool) -> Self {
@@ -280,6 +333,35 @@ impl std::fmt::Debug for Tabs {
 
 impl RenderOnce for Tabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.overflow == TabsOverflow::Collapse {
+            let id = ElementId::Name(format!("{}-collapse", self.id).into());
+            CollapseTabs {
+                id,
+                tabs: Some(self),
+            }
+            .into_any_element()
+        } else {
+            self.render_strip(None, window, cx).into_any_element()
+        }
+    }
+}
+
+#[derive(Default)]
+struct TabsScroll {
+    handle: ScrollHandle,
+    scrollbar: HorizontalScrollbar,
+    focused: Option<SharedString>,
+    rtl: Option<bool>,
+}
+
+impl Tabs {
+    fn render_strip(self, more: Option<TabsMore>, window: &mut Window, cx: &mut App) -> Div {
+        let theme = cx.theme().clone();
+        let direction = direction(cx);
+        let rtl = direction.is_rtl();
+        let more_focused =
+            more.is_some() && keyed_focus_handle(more_focus_id(&self.id), window, cx).1;
+        let more = more.map(|more| more.render(&self, &theme, window, cx));
         let Self {
             id,
             items,
@@ -288,11 +370,10 @@ impl RenderOnce for Tabs {
             overflow,
             activate_on_focus,
             on_change,
+            ..
         } = self;
-
-        // Cloned so the focus handles below can borrow `cx` mutably while the theme is still used.
-        let theme = cx.theme().clone();
-        let metrics = size.metrics(&theme);
+        let rtl_scroll = rtl && overflow == TabsOverflow::Scroll;
+        let variant = size.text_variant();
         let item_height = size.item_height();
         let item_gap = size.item_gap();
         let indicator_width = size.indicator_width();
@@ -301,28 +382,57 @@ impl RenderOnce for Tabs {
         let text_primary: Hsla = theme.color.text_primary.into();
         let text_hint: Hsla = theme.color.text_hint.into();
         let brand: Hsla = theme.color.line_brand.into();
-        let focus_ring = theme.shadows.focus_ring.clone();
+        let focus_color = theme.color.line_focus;
 
-        // Focus handles for every tab, so Left/Right can move focus without a view round-trip.
         let focus_handles: Vec<Option<FocusHandle>> = items
             .iter()
             .map(|item| {
                 if item.disabled {
                     None
                 } else {
-                    Some(
-                        keyed_focus_handle(
-                            ElementId::Name(format!("{id}-tab-{}", item.id).into()),
-                            window,
-                            cx,
-                        )
-                        .0,
-                    )
+                    Some(keyed_focus_handle(tab_focus_id(&id, &item.id), window, cx).0)
                 }
             })
             .collect();
-        // Enabled tabs in visual order: used by the Left/Right/Home/End keyboard handler.
-        let nav: Vec<(SharedString, FocusHandle)> = items
+        let focused_index = focus_handles.iter().position(|handle| {
+            handle
+                .as_ref()
+                .is_some_and(|handle| handle.is_focused(window))
+        });
+        let scroll = if overflow == TabsOverflow::Scroll {
+            let scroll_id = ElementId::Name(format!("{id}-scroll").into());
+            let state = window.use_keyed_state(scroll_id, cx, |_, _| TabsScroll::default());
+            let focused_id = focused_index.map(|index| items[index].id.clone());
+            let scroll = state.update(cx, |state, cx| {
+                let direction_changed = state.rtl != Some(rtl);
+                let focus_changed = state.focused != focused_id;
+                if (direction_changed || focus_changed)
+                    && let Some(index) = focused_index
+                {
+                    let physical_index = if rtl_scroll {
+                        items.len() - index
+                    } else {
+                        index
+                    };
+                    if direction_changed {
+                        let scroll = state.handle.clone();
+                        window.defer(cx, move |window, _| {
+                            scroll.scroll_to_item(physical_index);
+                            window.refresh();
+                        });
+                    } else {
+                        state.handle.scroll_to_item(physical_index);
+                    }
+                }
+                state.rtl = Some(rtl);
+                state.focused = focused_id;
+                (state.handle.clone(), state.scrollbar.clone())
+            });
+            Some(scroll)
+        } else {
+            None
+        };
+        let nav: Vec<_> = items
             .iter()
             .zip(focus_handles.iter())
             .filter_map(|(item, handle)| {
@@ -332,171 +442,640 @@ impl RenderOnce for Tabs {
             })
             .collect();
 
-        let mut tabs_row = h_flex().items_end().gap(item_gap);
-        for (index, item) in items.into_iter().enumerate() {
-            let TabItem {
-                id: tab_id,
-                title,
-                counter,
-                icon,
-                disabled,
-            } = item;
+        let nav = Rc::new(nav);
+        let list_id = ElementId::Name(format!("{id}-list").into());
+        let mut list = h_flex()
+            .id(list_id)
+            .when(rtl && !rtl_scroll, Styled::flex_row_reverse)
+            .items_end()
+            .gap_x(item_gap);
+        list = match &scroll {
+            Some((handle, _)) => list.w_full().flex_nowrap().track_scroll(handle),
+            None if overflow == TabsOverflow::Collapse => list.flex_nowrap(),
+            None => list.flex_wrap(),
+        };
+        let mut items = items;
+        let item_count = items.len();
+        if rtl_scroll && item_count > 0 {
+            // ScrollHandle needs physical child positions that start at the left edge.
+            list = list.child(div().flex_1().mr(-item_gap));
+            items.reverse();
+        }
+        for (position, item) in items.into_iter().enumerate() {
+            let index = if rtl_scroll {
+                item_count - 1 - position
+            } else {
+                position
+            };
+            let tab_id = item.id.clone();
             let is_active = tab_id == active;
-            let handle = focus_handles.get(index).cloned().flatten();
+            let disabled = item.disabled;
+            let handle = focus_handles[index].clone();
+            let focus_visible = handle
+                .as_ref()
+                .is_some_and(|handle| keyboard_focus_visible(handle, window, cx));
+            let emphasized = is_active || focus_visible;
             let group = SharedString::from(format!("{id}-tab-{tab_id}"));
             let color = if disabled {
                 text_hint
-            } else if is_active {
+            } else if emphasized {
                 text_primary
             } else {
                 text_secondary
             };
-            // `.g-tab__icon, .g-tab__counter { color: text-hint }` and on hover/active/focus
-            // `text-secondary`. GPUI has no descendant selectors, so the hint-coloured children
-            // use `group_hover` on their own group (hover) plus the active state; the focus case
-            // keeps the hint colour (a deliberate simplification).
-            let child_color = if is_active { text_secondary } else { text_hint };
-            let hovered_child_color = text_secondary;
+            let child_color = if emphasized {
+                text_secondary
+            } else {
+                text_hint
+            };
+            let hover = (!disabled && !emphasized).then(|| (group.clone(), text_secondary));
+            let content = tab_content(&item, child_color, hover.as_ref(), rtl);
 
-            let mut content = h_flex().items_center().gap(spacing::X2).min_w(px(0.0));
-            if let Some(icon) = icon {
-                let mut icon_box = div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .text_color(child_color);
-                if !disabled && !is_active {
-                    icon_box = icon_box.group_hover(group.clone(), move |style| {
-                        style.text_color(hovered_child_color)
-                    });
-                }
-                content = content.child(icon_box.child(Icon::new(icon).size_16()));
-            }
-            content = content.child(
-                div()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(title),
-            );
-            if let Some(counter) = counter {
-                let mut counter_box = div().flex_shrink_0().text_color(child_color).child(counter);
-                if !disabled && !is_active {
-                    counter_box = counter_box.group_hover(group.clone(), move |style| {
-                        style.text_color(hovered_child_color)
-                    });
-                }
-                content = content.child(counter_box);
-            }
-
-            let focus_ring = focus_ring.clone();
             let mut tab = div()
-                .id(ElementId::Name(format!("{id}-tab-{tab_id}").into()))
+                .id(tab_focus_id(&id, &tab_id))
                 .group(group)
                 .flex()
                 .flex_row()
+                .when(rtl, Styled::justify_end)
                 .items_center()
                 .flex_shrink_0()
                 .min_w(px(0.0))
+                .max_w_full()
+                .when_some(item.width, |tab, width| tab.w(width))
                 .h(item_height)
                 .pt(indicator_width)
                 .border_b(indicator_width)
                 .border_color(if is_active { brand } else { invisible_border() })
-                .rounded(px(2.0))
-                .text_metrics(metrics, &theme)
+                .text_variant(variant, &theme)
                 .text_color(color)
+                .relative()
                 .child(content);
 
-            if disabled {
-                tab = tab.cursor_default();
-            } else {
+            if let Some(handle) = handle {
                 let click_handler = on_change.clone();
                 let click_id = tab_id.clone();
-                if let Some(handle) = handle.as_ref() {
-                    tab = tab.track_focus(handle);
-                }
-                tab = tab
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        if let Some(handler) = click_handler.as_ref() {
-                            handler(&click_id, window, cx);
+                let handle = handle.tab_stop(is_active && focused_index.is_none() && !more_focused);
+                let nav = nav.clone();
+                let change_handler = on_change.clone();
+                tab = keyboard_focus_ring(
+                    tab.track_focus(&handle),
+                    &handle,
+                    focus_color,
+                    px(-2.0),
+                    window,
+                    cx,
+                )
+                .cursor_pointer()
+                .on_click(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Mouse(_))
+                        && let Some(handler) = click_handler.as_ref()
+                    {
+                        handler(&click_id, window, cx);
+                    }
+                })
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let stroke = &event.keystroke;
+                    if matches!(stroke.key.as_str(), "enter" | "space")
+                        && !stroke.modifiers.modified()
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if let Some(handler) = change_handler.as_ref() {
+                            handler(&tab_id, window, cx);
                         }
-                    })
-                    .focus(move |style| style.shadow(focus_ring.clone()));
-                // Texts wrapped in `.hover(...)` inherit the primary colour change; the title text
-                // inherits the root style, so only the root hover style is needed for it.
-                if !is_active {
+                        return;
+                    }
+                    let Some(current_index) = nav.iter().position(|(_, item)| item == &handle)
+                    else {
+                        return;
+                    };
+                    let target = match (rtl, stroke.key.as_str()) {
+                        (false, "left") | (true, "right") => {
+                            Some((current_index + nav.len() - 1) % nav.len())
+                        }
+                        (false, "right") | (true, "left") => Some((current_index + 1) % nav.len()),
+                        (_, "home") => Some(0),
+                        (_, "end") => Some(nav.len() - 1),
+                        _ => None,
+                    };
+                    if let Some(target) = target {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        let (value, handle) = &nav[target];
+                        window.focus(handle);
+                        if activate_on_focus && let Some(handler) = change_handler.as_ref() {
+                            handler(value, window, cx);
+                        }
+                    }
+                });
+                if !emphasized {
                     tab = tab.hover(move |style| style.text_color(text_primary));
                 }
-                if let Some(focus_handle) = handle {
-                    let nav = nav.clone();
-                    let activate = activate_on_focus;
-                    let change_handler = on_change.clone();
-                    tab = tab.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        let current_index = nav
-                            .iter()
-                            .position(|(_, handle)| handle == &focus_handle)
-                            .unwrap_or(0);
-                        let target = match event.keystroke.key.as_str() {
-                            "left" => Some((current_index + nav.len() - 1) % nav.len()),
-                            "right" => Some((current_index + 1) % nav.len()),
-                            "home" => Some(0),
-                            "end" => Some(nav.len() - 1),
-                            _ => None,
-                        };
-                        if let Some(target) = target {
-                            cx.stop_propagation();
-                            let (value, handle) = &nav[target];
-                            window.focus(handle);
-                            if activate {
-                                if let Some(handler) = change_handler.as_ref() {
-                                    handler(value, window, cx);
-                                }
-                            }
-                        }
-                    });
-                }
+            } else {
+                tab = tab.cursor_default();
             }
-            tabs_row = tabs_row.child(tab);
+            list = if let Some(tooltip) = item.tooltip {
+                list.child(Tooltip::new(tooltip).trigger(format!("{id}-tooltip-{}", item.id), tab))
+            } else {
+                list.child(tab)
+            };
         }
 
-        let list_id = ElementId::Name(format!("{id}-list").into());
-        let mut list = div().id(list_id).flex().flex_row().items_end();
-        match overflow {
-            TabsOverflow::Wrap => {
-                // `.g-tab-list` uses an inset box-shadow rather than a border, so the 1px line
-                // does not add to the 36/40/44px height. Paint it as an absolutely positioned
-                // hairline under the flex rows to keep the metrics identical.
-                list = list
-                    .flex_wrap()
-                    .relative()
-                    .child(tabs_row.flex_wrap())
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .h(px(1.0))
-                            .bg(line_color),
-                    );
-            }
-            TabsOverflow::Scroll => {
-                list = list
-                    .overflow_x_scroll()
-                    .border_b_1()
-                    .border_color(line_color);
-                list = list.child(tabs_row.flex_nowrap());
+        list = list.when_some(more, |list, more| list.child(more));
+        let list = if let Some((handle, scrollbar)) = scroll {
+            scrollbar
+                .wrap(list, &handle, &theme, direction)
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        };
+
+        div()
+            .relative()
+            .min_w(px(0.0))
+            .when(overflow != TabsOverflow::Wrap, |strip| strip.w_full())
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .when_else(
+                        overflow == TabsOverflow::Scroll,
+                        |line| line.top(item_height - px(1.0)),
+                        Styled::bottom_0,
+                    )
+                    .h(px(1.0))
+                    .bg(line_color),
+            )
+            .child(list)
+    }
+}
+
+fn tab_focus_id(id: &str, item: &str) -> ElementId {
+    ElementId::Name(format!("{id}-tab-{item}").into())
+}
+
+fn more_focus_id(id: &str) -> ElementId {
+    ElementId::Name(format!("{id}-more-button").into())
+}
+
+fn tab_content(
+    item: &TabItem,
+    child_color: Hsla,
+    hover: Option<&(SharedString, Hsla)>,
+    rtl: bool,
+) -> Div {
+    let title = match &item.content {
+        Some(content) => content.clone().into_any_element(),
+        None => ellipsized_text(item.title.clone()).into_any_element(),
+    };
+    let tint = |element: Div| {
+        let element = element.flex_shrink_0().text_color(child_color);
+        if let Some((group, color)) = hover {
+            let color = *color;
+            element.group_hover(group.clone(), move |style| style.text_color(color))
+        } else {
+            element
+        }
+    };
+    h_flex()
+        .when(rtl, Styled::flex_row_reverse)
+        .items_center()
+        .gap(spacing::X2)
+        .min_w(px(0.0))
+        .when_some(item.icon, |content, icon| {
+            content.child(tint(h_flex().items_center()).child(Icon::new(icon).size(item.icon_size)))
+        })
+        .child(div().min_w_0().overflow_hidden().child(title))
+        .when_some(item.counter.clone(), |content, counter| {
+            content.child(tint(div()).child(counter))
+        })
+        .when_some(item.label.as_ref(), |content, (text, theme)| {
+            content.child(
+                div().flex_shrink_0().child(
+                    Label::new(format!("{}-label", item.id))
+                        .content(text.clone())
+                        .theme(*theme),
+                ),
+            )
+        })
+}
+
+fn more_chevron(size: TabsSize) -> Pixels {
+    if size == TabsSize::Xl {
+        px(20.0)
+    } else {
+        px(16.0)
+    }
+}
+
+fn more_content(
+    item: &TabItem,
+    count: usize,
+    size: TabsSize,
+    cx: &App,
+    emphasized: bool,
+    hover_group: Option<SharedString>,
+    lone: bool,
+) -> Div {
+    let theme = cx.theme();
+    let rtl = direction(cx).is_rtl();
+    let secondary: Hsla = theme.color.text_secondary.into();
+    let primary: Hsla = theme.color.text_primary.into();
+    let hint: Hsla = theme.color.text_hint.into();
+    let tab_tint = if lone || emphasized { secondary } else { hint };
+    let count_tint = if emphasized { secondary } else { hint };
+    let chevron_tint = if emphasized { primary } else { secondary };
+    let hover_tint = hover_group.clone().map(|group| (group, secondary));
+
+    let indicators = h_flex()
+        .when(rtl, Styled::flex_row_reverse)
+        .items_center()
+        .gap(spacing::X2)
+        .flex_shrink_0()
+        .child(
+            div()
+                .text_color(count_tint)
+                .when_some(hover_group.clone(), |count, group| {
+                    count.group_hover(group, move |style| style.text_color(secondary))
+                })
+                .child(count.to_string()),
+        )
+        .child(
+            h_flex()
+                .text_color(chevron_tint)
+                .when_some(hover_group, |chevron, group| {
+                    chevron.group_hover(group, move |style| style.text_color(primary))
+                })
+                .child(Icon::new(IconName::ChevronDown).size(more_chevron(size))),
+        );
+    h_flex()
+        .when(rtl, Styled::flex_row_reverse)
+        .items_center()
+        .gap(spacing::X2)
+        .min_w(px(0.0))
+        .when(lone, |content| content.w_full().justify_between())
+        .child(tab_content(item, tab_tint, hover_tint.as_ref(), rtl))
+        .child(indicators)
+}
+
+fn collapse(
+    widths: &[Pixels],
+    active: Option<usize>,
+    gap: Pixels,
+    available: Pixels,
+    mut more_width: impl FnMut(usize) -> Pixels,
+) -> Option<Collapse> {
+    let count = widths.len();
+    let total = widths.iter().fold(px(0.0), |total, width| total + *width)
+        + gap * count.saturating_sub(1) as f32;
+    if count < 2 || total <= available {
+        return None;
+    }
+
+    let mut shown = vec![false; count];
+    let mut visible_width = px(0.0);
+    let mut shown_count = 0;
+    if let Some(index) = active {
+        shown[index] = true;
+        visible_width = widths[index] + gap;
+        shown_count = 1;
+        if visible_width + more_width(count - 1) > available {
+            return Some(Collapse::Lone(index));
+        }
+    }
+    for (index, &width) in widths.iter().enumerate() {
+        if shown[index] {
+            continue;
+        }
+        let hidden_count = count - shown_count - 1;
+        if hidden_count == 0 || visible_width + width + gap + more_width(hidden_count) > available {
+            break;
+        }
+        shown[index] = true;
+        shown_count += 1;
+        visible_width += width + gap;
+    }
+
+    if shown_count == 0 {
+        Some(Collapse::Lone(0))
+    } else {
+        Some(Collapse::Overflow(shown))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Collapse {
+    Overflow(Vec<bool>),
+    Lone(usize),
+}
+
+struct CollapseTabs {
+    id: ElementId,
+    tabs: Option<Tabs>,
+}
+
+impl IntoElement for CollapseTabs {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for CollapseTabs {
+    type RequestLayoutState = ();
+    type PrepaintState = AnyElement;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let height = self.tabs.as_ref().unwrap().size.item_height();
+        let mut style = Style {
+            size: size(relative(1.).into(), height.into()),
+            ..Style::default()
+        };
+        style.min_size.width = px(0.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let mut tabs = self.tabs.take().unwrap();
+        let more = tabs.split_overflow(bounds.size.width, window, cx);
+        tabs.keep_overflow_focus(more.as_ref(), window, cx);
+        let mut strip = tabs.render_strip(more, window, cx).into_any_element();
+        strip.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+        strip
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        strip: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        strip.paint(window, cx);
+    }
+}
+
+impl Tabs {
+    fn split_overflow(
+        &mut self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<TabsMore> {
+        if self.items.len() < 2 {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let rtl = direction(cx).is_rtl();
+        let tint = theme.color.text_hint.into();
+        let variant = self.size.text_variant();
+        let measure = |content: Div, window: &mut Window, cx: &mut App| {
+            content
+                .text_variant(variant, &theme)
+                .into_any_element()
+                .layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                )
+                .width
+        };
+        let widths: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| {
+                item.width
+                    .unwrap_or_else(|| measure(tab_content(item, tint, None, rtl), window, cx))
+            })
+            .collect();
+        let selected = self.items.iter().position(|item| item.id == self.active);
+        let more_label = TabItem::new("", self.more_label.clone());
+        let collapse = collapse(
+            &widths,
+            selected,
+            self.size.item_gap(),
+            width,
+            |hidden_count| {
+                let content =
+                    more_content(&more_label, hidden_count, self.size, cx, false, None, false);
+                measure(content, window, cx)
+            },
+        )?;
+        let mut menu_items = Vec::new();
+        let mut trigger = None;
+        for (index, item) in std::mem::take(&mut self.items).into_iter().enumerate() {
+            match &collapse {
+                Collapse::Overflow(shown) if shown[index] => self.items.push(item),
+                Collapse::Lone(selected) if *selected == index => trigger = Some(item),
+                _ => menu_items.push(item),
             }
         }
-        list
+
+        Some(TabsMore {
+            menu_items,
+            trigger,
+            width,
+        })
+    }
+
+    fn keep_overflow_focus(&self, more: Option<&TabsMore>, window: &mut Window, cx: &mut App) {
+        let (more_focus, more_focused) = keyed_focus_handle(more_focus_id(&self.id), window, cx);
+        if let Some(more) = more {
+            for item in more.menu_items.iter().chain(more.trigger.iter()) {
+                if !item.disabled
+                    && keyed_focus_handle(tab_focus_id(&self.id, &item.id), window, cx).1
+                {
+                    more_focus.focus(window);
+                    break;
+                }
+            }
+        } else if more_focused {
+            if let Some(item) = self
+                .items
+                .iter()
+                .filter(|item| !item.disabled)
+                .find(|item| item.id == self.active)
+                .or_else(|| self.items.iter().find(|item| !item.disabled))
+            {
+                keyed_focus_handle(tab_focus_id(&self.id, &item.id), window, cx)
+                    .0
+                    .focus(window);
+            }
+        }
+    }
+}
+
+struct TabsMore {
+    menu_items: Vec<TabItem>,
+    trigger: Option<TabItem>,
+    width: Pixels,
+}
+
+impl TabsMore {
+    fn render(self, tabs: &Tabs, theme: &Theme, window: &mut Window, cx: &mut App) -> DropdownMenu {
+        let rtl = direction(cx).is_rtl();
+        let id = &tabs.id;
+        let size = tabs.size;
+        let on_change = tabs.on_change.clone();
+        let trigger_id = more_focus_id(id);
+        let (focus, _) = keyed_focus_handle(trigger_id.clone(), window, cx);
+        let open = window.use_keyed_state(
+            ElementId::Name(format!("{id}-more-open").into()),
+            cx,
+            |_, _| false,
+        );
+        let is_open = *open.read(cx);
+        let lone = self.trigger.is_some();
+        let emphasized = keyboard_focus_visible(&focus, window, cx) || is_open;
+        let trigger_item = self
+            .trigger
+            .unwrap_or_else(|| TabItem::new("", tabs.more_label.clone()));
+        let trigger_color = if lone || emphasized {
+            theme.color.text_primary
+        } else {
+            theme.color.text_secondary
+        };
+        let group = SharedString::from(format!("{id}-more"));
+        let trigger = h_flex()
+            .id(trigger_id)
+            .group(group.clone())
+            .items_center()
+            .h(size.item_height())
+            .pt(size.indicator_width())
+            .border_b(size.indicator_width())
+            .border_color(if lone {
+                theme.color.line_brand.into()
+            } else {
+                invisible_border()
+            })
+            .when(lone, |trigger| trigger.w(self.width))
+            .cursor_pointer()
+            .text_variant(size.text_variant(), theme)
+            .text_color(trigger_color)
+            .hover(|style| style.text_color(theme.color.text_primary))
+            .relative()
+            .child(more_content(
+                &trigger_item,
+                self.menu_items.len(),
+                size,
+                cx,
+                emphasized,
+                Some(group),
+                lone,
+            ));
+        let trigger = keyboard_focus_ring(
+            trigger,
+            &focus,
+            theme.color.line_focus,
+            px(-2.0),
+            window,
+            cx,
+        );
+        let primary: Hsla = theme.color.text_primary.into();
+        let secondary: Hsla = theme.color.text_secondary.into();
+        let hint: Hsla = theme.color.text_hint.into();
+
+        DropdownMenu::new(format!("{id}-more"))
+            .trigger(trigger)
+            .trigger_focus(focus)
+            .placements([PopupPlacement::BottomStart, PopupPlacement::BottomEnd])
+            .items(self.menu_items.into_iter().map(|item| {
+                MenuItem::new(item.id.clone(), item.title.clone())
+                    .disabled(item.disabled)
+                    .content_with_highlight(move |highlighted| {
+                        let title = if item.disabled {
+                            hint
+                        } else if highlighted {
+                            primary
+                        } else {
+                            secondary
+                        };
+                        let detail = if highlighted { secondary } else { hint };
+                        tab_content(&item, detail, None, rtl)
+                            .text_color(title)
+                            .when(rtl, Styled::w_full)
+                    })
+            }))
+            .on_open_change(move |value, _, cx| {
+                open.update(cx, |open, cx| {
+                    *open = value;
+                    cx.notify();
+                });
+            })
+            .on_select(move |item, window, cx| {
+                if let Some(handler) = &on_change {
+                    handler(&item, window, cx);
+                }
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapse_keeps_selected_tab_with_its_real_width() {
+        let widths = [px(70.), px(90.), px(130.), px(100.)];
+        let plan = |available| collapse(&widths, Some(2), px(24.), px(available), |_| px(60.));
+        assert_eq!(plan(462.), None);
+        assert_eq!(
+            plan(308.),
+            Some(Collapse::Overflow(vec![true, false, true, false]))
+        );
+        assert_eq!(plan(213.), Some(Collapse::Lone(2)));
+        assert_eq!(
+            plan(214.),
+            Some(Collapse::Overflow(vec![false, false, true, false]))
+        );
+        assert_eq!(
+            collapse(&[px(130.)], Some(0), px(24.), px(60.), |_| px(60.)),
+            None,
+        );
+    }
+
+    #[test]
+    fn collapse_reserves_space_for_the_rendered_hidden_count() {
+        let widths = vec![px(30.); 11];
+        let more_width = |count| if count >= 10 { px(65.) } else { px(55.) };
+        assert_eq!(
+            collapse(&widths, Some(0), px(24.), px(108.), more_width),
+            Some(Collapse::Lone(0)),
+        );
+        assert_eq!(
+            collapse(&widths, Some(0), px(24.), px(119.), more_width),
+            Some(Collapse::Overflow(vec![
+                true, false, false, false, false, false, false, false, false, false, false
+            ])),
+        );
+    }
 
     #[test]
     fn sizes_match_gravity_metrics() {

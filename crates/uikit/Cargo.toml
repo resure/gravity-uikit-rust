@@ -8,3 +8,5 @@ description = "Gravity UI design system components for GPUI (Rust desktop apps)"
 
 [dependencies]
 gpui.workspace = true
+lyon = "1"
+unicode-bidi = "0.3"

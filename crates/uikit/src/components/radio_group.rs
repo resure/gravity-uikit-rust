@@ -1,18 +1,13 @@
-//! Gravity [`RadioGroup`] — a controlled set of mutually exclusive radio buttons.
+//! Gravity [`RadioGroup`] — a set of mutually exclusive radio buttons.
 //!
 //! Ports `@gravity-ui/uikit` v8.3.0 `RadioGroup/RadioGroup.tsx` + `RadioGroup.scss`. The group
 //! renders [`crate::Radio`] controls (with their shared `ControlLabel` layout) and owns the
-//! spacing rules: horizontal options are 16px apart (20px for `xl`), vertical options are 8/12/16px
-//! apart depending on size.
+//! spacing rules: horizontal options wrap and are 16px apart (20px for `xl`), and vertical
+//! options are 8/12/16px apart depending on size.
 //!
-//! Deliberate deviations from the web component:
-//! * controlled only — pass [`RadioGroup::value`] and handle [`RadioGroup::on_change`]; there is no
-//!   uncontrolled `defaultValue`;
-//! * options are declared with [`RadioGroupOption`] values instead of JSX children;
-//! * like a native radio group, only the selected option (or the first enabled one when nothing is
-//!   selected) is a Tab stop. Arrow-key navigation between options is **not** implemented yet:
-//!   desktop users Tab into the group and press `Space` to select the focused radio. This is the
-//!   documented interaction gap with the web component.
+//! Options are Rust builders. The group has a single Tab stop and uses the arrow keys to move
+//! focus and select an enabled option. Space selects the focused option. Use [`RadioGroup::value`]
+//! to control selection or [`RadioGroup::default_value`] to set the initial local selection.
 //!
 //! ```no_run
 //! # use gpui::prelude::*;
@@ -31,11 +26,16 @@
 
 use std::rc::Rc;
 
-use gpui::{App, IntoElement, RenderOnce, SharedString, Styled, Window, div, prelude::*};
+use gpui::{
+    App, ElementId, FocusHandle, IntoElement, KeyDownEvent, RenderOnce, SharedString, Styled,
+    Window, div, prelude::*, px,
+};
 
 use crate::components::radio::{Radio, RadioSize};
+use crate::styling::keyed_focus_handle;
+use crate::theme::{Direction, direction as inline_direction};
 
-type ChangeHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
+pub(super) type ChangeHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
 
 /// The size of a radio group, mirroring Gravity's `RadioGroupSize` (a `RadioSize`).
 pub type RadioGroupSize = RadioSize;
@@ -118,6 +118,7 @@ pub struct RadioGroup {
     id: SharedString,
     options: Vec<RadioGroupOption>,
     value: Option<SharedString>,
+    default_value: Option<SharedString>,
     size: RadioGroupSize,
     direction: RadioGroupDirection,
     disabled: bool,
@@ -131,6 +132,7 @@ impl RadioGroup {
             id: id.into(),
             options: Vec::new(),
             value: None,
+            default_value: None,
             size: RadioSize::M,
             direction: RadioGroupDirection::Horizontal,
             disabled: false,
@@ -144,9 +146,15 @@ impl RadioGroup {
         self
     }
 
-    /// The currently selected value (`value` prop). `None` means nothing is selected.
+    /// The controlled selection (`value` prop).
     pub fn value(mut self, value: impl Into<SharedString>) -> Self {
         self.value = Some(value.into());
+        self
+    }
+
+    /// Starts a locally managed selection (Gravity's `defaultValue`). A controlled value takes precedence.
+    pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
+        self.default_value = Some(value.into());
         self
     }
 
@@ -204,63 +212,259 @@ impl RadioGroup {
             },
         }
     }
+}
 
-    /// The index of the single tab stop: the selected enabled option, else the first enabled one.
-    fn tab_stop_index(&self) -> Option<usize> {
-        let enabled = |option: &RadioGroupOption| !self.disabled && !option.disabled;
-        if let Some(value) = self.value.as_ref() {
-            if let Some(index) = self
-                .options
-                .iter()
-                .position(|option| option.value == *value && enabled(option))
-            {
-                return Some(index);
+pub(super) fn resolve_group_selection(
+    id: &SharedString,
+    value: Option<SharedString>,
+    default_value: Option<SharedString>,
+    on_change: Option<ChangeHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Option<SharedString>, Option<ChangeHandler>) {
+    if value.is_some() {
+        return (value, on_change);
+    }
+    let key = ElementId::Name(format!("{id}-radio-selection").into());
+    let value = window.use_keyed_state(key, cx, |_, _| default_value);
+    let current = value.read(cx).clone();
+    let update = Rc::new(
+        move |selection: SharedString, window: &mut Window, cx: &mut App| {
+            value.update(cx, |value, cx| {
+                *value = Some(selection.clone());
+                cx.notify();
+            });
+            window.refresh();
+            if let Some(on_change) = &on_change {
+                on_change(selection, window, cx);
             }
+        },
+    );
+    (current, Some(update))
+}
+
+pub(super) struct RadioNavigation {
+    handles: Vec<Option<FocusHandle>>,
+    values: Vec<SharedString>,
+    selected: Option<SharedString>,
+    on_change: Option<ChangeHandler>,
+}
+
+impl RadioNavigation {
+    pub(super) fn new<'a>(
+        id: &SharedString,
+        options: impl Iterator<Item = (&'a SharedString, bool)>,
+        selected: Option<SharedString>,
+        on_change: Option<ChangeHandler>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let (handles, values): (Vec<_>, Vec<_>) = options
+            .map(|(value, disabled)| {
+                let handle =
+                    (!disabled).then(|| keyed_focus_handle(option_id(id, value), window, cx).0);
+                (handle, value.clone())
+            })
+            .unzip();
+        let focused = handles.iter().position(|handle| {
+            handle
+                .as_ref()
+                .is_some_and(|handle| handle.is_focused(window))
+        });
+        let tab_stop = focused.or_else(|| {
+            preferred_tab_stop(
+                &values,
+                handles.iter().map(Option::is_some),
+                selected.as_ref(),
+            )
+        });
+        let handles = handles
+            .into_iter()
+            .enumerate()
+            .map(|(index, handle)| handle.map(|handle| handle.tab_stop(tab_stop == Some(index))))
+            .collect();
+
+        Self {
+            handles,
+            values,
+            selected,
+            on_change,
         }
-        self.options.iter().position(enabled)
+    }
+
+    pub(super) fn handle(&self, index: usize) -> Option<FocusHandle> {
+        self.handles[index].clone()
+    }
+
+    pub(super) fn select(&self, option: &SharedString, window: &mut Window, cx: &mut App) {
+        if self.selected.as_ref() != Some(option)
+            && let Some(handler) = &self.on_change
+        {
+            handler(option.clone(), window, cx);
+        }
+    }
+
+    pub(super) fn on_key_down(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+        self.on_directional_key_down(event, Direction::Ltr, window, cx);
+    }
+
+    pub(super) fn on_directional_key_down(
+        &self,
+        event: &KeyDownEvent,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let backwards = match event.keystroke.key.as_str() {
+            "left" => !direction.is_rtl(),
+            "right" => direction.is_rtl(),
+            "up" => true,
+            "down" => false,
+            _ => return,
+        };
+        let Some(current) = self.handles.iter().position(|handle| {
+            handle
+                .as_ref()
+                .is_some_and(|handle| handle.is_focused(window))
+        }) else {
+            return;
+        };
+        window.prevent_default();
+        cx.stop_propagation();
+        if let Some(next) = next_radio(current, self.handles.len(), backwards, |i| {
+            self.handles[i].is_some()
+        }) && let Some(handle) = &self.handles[next]
+        {
+            window.focus(handle);
+            self.select(&self.values[next], window, cx);
+        }
     }
 }
 
+pub(super) fn option_id(group: &SharedString, value: &SharedString) -> ElementId {
+    ElementId::Name(format!("{group}-{value}").into())
+}
+
+fn preferred_tab_stop(
+    options: &[SharedString],
+    enabled: impl Iterator<Item = bool>,
+    selected: Option<&SharedString>,
+) -> Option<usize> {
+    let mut first = None;
+    for (index, (value, enabled)) in options.iter().zip(enabled).enumerate() {
+        if enabled {
+            if selected == Some(value) {
+                return Some(index);
+            }
+            first.get_or_insert(index);
+        }
+    }
+    first
+}
+
+fn next_radio(
+    current: usize,
+    count: usize,
+    backwards: bool,
+    is_enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    (1..count)
+        .map(|step| {
+            if backwards {
+                (current + count - step) % count
+            } else {
+                (current + step) % count
+            }
+        })
+        .find(|&index| is_enabled(index))
+}
+
 impl RenderOnce for RadioGroup {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let gap = self.option_gap();
-        let tab_stop_index = self.tab_stop_index();
         let Self {
             id,
             options,
             value,
+            default_value,
             size,
             direction,
             disabled,
             on_change,
         } = self;
 
+        let (value, on_change) =
+            resolve_group_selection(&id, value, default_value, on_change, window, cx);
+        let navigation = Rc::new(RadioNavigation::new(
+            &id,
+            options
+                .iter()
+                .map(|option| (&option.value, disabled || option.disabled)),
+            value.clone(),
+            on_change,
+            window,
+            cx,
+        ));
+        let handle_arrows = navigation.clone();
+        let inline_direction = inline_direction(cx);
+        let horizontal = direction == RadioGroupDirection::Horizontal;
+        let option_count = options.len();
         let mut container = match direction {
-            RadioGroupDirection::Horizontal => div().flex().flex_row().items_center().gap(gap),
+            RadioGroupDirection::Horizontal => {
+                let row_gap = match size {
+                    RadioSize::M => px(2.0),
+                    RadioSize::L => px(6.0),
+                    RadioSize::Xl => px(0.0),
+                };
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .flex_row()
+                    .when(inline_direction.is_rtl(), |row| row.flex_row_reverse())
+                    .items_center()
+                    .gap_y(row_gap)
+            }
             RadioGroupDirection::Vertical => div().flex().flex_col().gap(gap),
-        };
+        }
+        .on_key_down(move |event, window, cx| {
+            handle_arrows.on_directional_key_down(event, inline_direction, window, cx)
+        });
 
         for (index, option) in options.into_iter().enumerate() {
             let selected = value.as_ref().is_some_and(|value| *value == option.value);
             let option_disabled = disabled || option.disabled;
-            let tab_stop = tab_stop_index == Some(index);
             let element_id = format!("{id}-{}", option.value);
-            let handler = on_change.clone();
+            let select = navigation.clone();
             let option_value = option.value.clone();
             let mut radio = Radio::new(element_id)
                 .size(size)
                 .checked(selected)
                 .disabled(option_disabled)
-                .tab_stop(tab_stop)
-                .on_change(move |_, window, cx| {
-                    if let Some(handler) = &handler {
-                        handler(option_value.clone(), window, cx);
-                    }
-                });
+                .group_focus(navigation.handle(index))
+                .on_change(move |_, window, cx| select.select(&option_value, window, cx));
             if let Some(label) = option.label {
                 radio = radio.label(label);
             }
-            container = container.child(radio);
+            container = if horizontal {
+                container.child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w_full()
+                        .when(index + 1 < option_count, |option| {
+                            if inline_direction.is_rtl() {
+                                option.ml(gap)
+                            } else {
+                                option.mr(gap)
+                            }
+                        })
+                        .child(radio),
+                )
+            } else {
+                container.child(radio)
+            };
         }
         container
     }
@@ -297,23 +501,33 @@ mod tests {
     }
 
     #[test]
-    fn tab_stop_prefers_the_selected_enabled_option() {
-        let options = vec![
-            option("a"),
-            option("b"),
-            RadioGroupOption::new("c", "c").disabled(true),
-        ];
-        let group = RadioGroup::new("g").options(options.clone());
-        assert_eq!(group.tab_stop_index(), Some(0));
+    fn tab_stop_prefers_selected_then_first_enabled() {
+        let options = ["a".into(), "b".into(), "c".into()];
+        assert_eq!(
+            preferred_tab_stop(&options, [true, true, false].into_iter(), None),
+            Some(0)
+        );
+        assert_eq!(
+            preferred_tab_stop(&options, [true, true, false].into_iter(), Some(&options[1])),
+            Some(1)
+        );
+        assert_eq!(
+            preferred_tab_stop(&options, [true, true, false].into_iter(), Some(&options[2])),
+            Some(0)
+        );
+        assert_eq!(
+            preferred_tab_stop(&options, [false, false, false].into_iter(), None),
+            None
+        );
+    }
 
-        let group = group.clone().value("b");
-        assert_eq!(group.tab_stop_index(), Some(1));
-
-        // A selected-but-disabled option is not a tab stop.
-        let group = group.value("c");
-        assert_eq!(group.tab_stop_index(), Some(0));
-
-        let group = RadioGroup::new("g").options(options).disabled(true);
-        assert_eq!(group.tab_stop_index(), None);
+    #[test]
+    fn arrows_wrap_and_skip_disabled_options() {
+        let enabled = |index| index != 1;
+        assert_eq!(next_radio(0, 3, false, enabled), Some(2));
+        assert_eq!(next_radio(2, 3, false, enabled), Some(0));
+        assert_eq!(next_radio(0, 3, true, enabled), Some(2));
+        assert_eq!(next_radio(2, 3, true, enabled), Some(0));
+        assert_eq!(next_radio(2, 3, true, |index| index == 2), None);
     }
 }

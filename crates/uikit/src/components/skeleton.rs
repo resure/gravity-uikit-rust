@@ -4,40 +4,32 @@
 //! `rect`/`square`/`circle`/`text` variants, five sizes (`xs`…`xl` = 20/24/28/36/44 px tall with
 //! the matching radii), and `gradient`/`pulse`/`none` animations.
 //!
-//! The default `gradient` animation is the only part GPUI cannot express with CSS: a
-//! `linear-gradient(90deg, transparent, var(--_--background-color))` overlay sweeps across the
-//! shape from `translateX(-100%)` to `translateX(100%)` in 1.2 s. Because the overlay uses the
-//! same translucent colour as the shape itself, it double-composites into a soft sheen. The port
-//! paints that alpha ramp strip-by-strip on a [`gpui::canvas`] and drives it with
-//! [`gpui::Animation`], mirroring `loading::LoadingStripes`.
+//! The default gradient sweeps across the shape in 1.2 seconds. Reduced motion holds the
+//! gradient in place. Gravity's explicit pulse animation still runs at 1.5 seconds.
 //!
 //! # Deviations from the web component
 //!
-//! * `width`/`height` accept pixels only (Gravity also accepts CSS strings such as `"50%"`); the
-//!   width defaults to `100%` like the web component.
-//! * The `text` variant's `1em`/`1lh` sizes are resolved from the [`TextVariant`] passed to
-//!   [`Skeleton::text_variant`] (default `body-1`, i.e. 13 px font in an 18 px line box), instead
-//!   of inheriting the surrounding CSS `font-size`/`line-height`.
+//! * Percentage dimensions use fractions of the parent through `width_fraction` and
+//!   `height_fraction`.
 //! * `--g-skeleton-background-color` is exposed as [`Skeleton::background`].
-//! * `prefers-reduced-motion` cannot be queried from GPUI; use [`SkeletonAnimation::None`] to
-//!   render a static placeholder.
 //! * `className`/`style`/`data-qa` DOM passthroughs have no GPUI equivalent.
 
-use std::time::Duration;
+use std::time::Instant;
 
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ElementId, Hsla, IntoElement, Pixels, RenderOnce,
-    SharedString, Styled, Window, canvas, div, fill, point, prelude::*, px, size,
+    App, Background, BorderStyle, Bounds, ContentMask, DefiniteLength, ElementId, Hsla,
+    IntoElement, Path, PathBuilder, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div,
+    linear_color_stop, linear_gradient, point, prelude::*, quad, size,
 };
 
-use crate::theme::control_heights;
-use crate::theme::{ActiveTheme, TextMetrics};
+use crate::components::overlay::OverlayEasing;
+use crate::theme::{ActiveTheme, control_heights};
 use crate::typography::TextVariant;
 
 /// The animation applied to a [`Skeleton`], mirroring Gravity's `animation` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SkeletonAnimation {
-    /// A sheen sweeping left to right (Gravity's default).
+    /// A sheen sweeping from inline start to inline end (Gravity's default).
     #[default]
     Gradient,
     /// The whole shape fading between 100 % and 50 % opacity.
@@ -159,8 +151,8 @@ pub struct Skeleton {
     animation: SkeletonAnimation,
     variant: SkeletonVariant,
     size: Option<SkeletonSize>,
-    width: Option<Pixels>,
-    height: Option<Pixels>,
+    width: Option<DefiniteLength>,
+    height: Option<DefiniteLength>,
     text_variant: Option<TextVariant>,
     background: Option<Hsla>,
 }
@@ -200,17 +192,27 @@ impl Skeleton {
 
     /// The width in pixels; defaults to `100%` of the parent.
     pub fn width(mut self, width: impl Into<Pixels>) -> Self {
-        self.width = Some(width.into());
+        self.width = Some(width.into().into());
         self
     }
 
     /// The height in pixels; defaults to the `size` height.
     pub fn height(mut self, height: impl Into<Pixels>) -> Self {
-        self.height = Some(height.into());
+        self.height = Some(height.into().into());
         self
     }
 
-    /// The typography the `text` variant measures `1em`/`1lh` from (default `body-1`).
+    pub fn width_fraction(mut self, fraction: f32) -> Self {
+        self.width = Some(DefiniteLength::Fraction(fraction));
+        self
+    }
+
+    pub fn height_fraction(mut self, fraction: f32) -> Self {
+        self.height = Some(DefiniteLength::Fraction(fraction));
+        self
+    }
+
+    /// Overrides the surrounding typography used for the `text` variant's line and font size.
     pub fn text_variant(mut self, variant: TextVariant) -> Self {
         self.text_variant = Some(variant);
         self
@@ -224,166 +226,188 @@ impl Skeleton {
 }
 
 impl RenderOnce for Skeleton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let background: Hsla = self
             .background
             .unwrap_or_else(|| theme.color.base_generic.into());
-        let metrics: TextMetrics = self
-            .text_variant
-            .unwrap_or(TextVariant::Body1)
-            .metrics(theme);
-        let default_radius = self
+        let radius = self
             .size
             .map(|size| size.radius(theme))
             .unwrap_or(theme.radius.s);
-
-        let mut height = self.height;
+        let size_height = self.size.map(|size| size.height().into());
         let mut width = self.width;
-        let mut margin_y = px(0.0);
-        let mut radius = default_radius;
+        let mut height = self.height.or(size_height);
+        let mut margin_y = Pixels::ZERO;
+        let aspect = matches!(
+            self.variant,
+            SkeletonVariant::Square | SkeletonVariant::Circle
+        );
+        let circle = self.variant == SkeletonVariant::Circle;
 
-        match self.variant {
-            SkeletonVariant::Rect => {
-                if height.is_none() {
-                    height = self.size.map(SkeletonSize::height);
+        if aspect {
+            match (width, height) {
+                (None, Some(length @ DefiniteLength::Absolute(_))) => width = Some(length),
+                (Some(length @ DefiniteLength::Absolute(_)), None) => height = Some(length),
+                (None, None) => {
+                    width = Some(Pixels::ZERO.into());
+                    height = width;
                 }
+                _ => {}
             }
-            SkeletonVariant::Square | SkeletonVariant::Circle => {
-                // `aspect-ratio: 1` with `width: auto`: the width follows the height.
-                let h = height
-                    .unwrap_or_else(|| self.size.map(SkeletonSize::height).unwrap_or(px(0.0)));
-                height = Some(h);
-                width = Some(width.unwrap_or(h));
-                if self.variant == SkeletonVariant::Circle {
-                    radius = h / 2.0;
-                }
-            }
-            SkeletonVariant::Text => {
-                // `height: 1em; margin-block: calc((1lh - 1em) / 2)`.
-                height = Some(height.unwrap_or(metrics.font_size));
-                margin_y = (metrics.line_height - metrics.font_size) / 2.0;
-            }
+        } else if self.variant == SkeletonVariant::Text {
+            let (font, line) = if let Some(variant) = self.text_variant {
+                let metrics = variant.metrics(theme);
+                (metrics.font_size, metrics.line_height)
+            } else {
+                let style = window.text_style();
+                let rem = window.rem_size();
+                let font = style.font_size.to_pixels(rem);
+                (font, style.line_height.to_pixels(font.into(), rem))
+            };
+            height = Some(self.height.unwrap_or(font.into()));
+            margin_y = (line - font) / 2.0;
         }
 
-        // `g-skeleton`: inline-block, `width: 100%`, `overflow: hidden`, `border-radius`, the
-        // token background and the variant height.
-        let mut root = div()
-            .relative()
-            .overflow_hidden()
-            .bg(background)
-            .rounded(radius)
-            .mt(margin_y)
-            .mb(margin_y);
-
-        root = match width {
-            Some(width) => root.w(width),
-            None => root.w_full(),
+        let rtl = crate::theme::direction(cx).is_rtl();
+        let reduced_motion = crate::prefers_reduced_motion(cx);
+        let animated = self.animation == SkeletonAnimation::Pulse
+            || (self.animation == SkeletonAnimation::Gradient && !reduced_motion);
+        let start = if animated {
+            let id = ElementId::Name(format!("{}-{}", self.id, self.animation.name()).into());
+            let start = window.use_keyed_state(id, cx, |_, _| Instant::now());
+            Some(*start.read(cx))
+        } else {
+            None
         };
-        if let Some(height) = height {
-            root = root.h(height);
+        let animation = self.animation;
+        let mut root = div().relative().mt(margin_y).mb(margin_y).child(
+            canvas(
+                move |bounds, window, _| {
+                    let visible = bounds.size.width > Pixels::ZERO
+                        && bounds.size.height > Pixels::ZERO
+                        && bounds.intersects(&window.content_mask().bounds);
+                    if visible && animated {
+                        window.request_animation_frame();
+                    }
+                    visible
+                },
+                move |bounds, visible, window, _| {
+                    if !visible {
+                        return;
+                    }
+                    let Some(shape) = SkeletonShape::new(bounds, circle, radius) else {
+                        return;
+                    };
+                    let elapsed = start.map_or(0.0, |start| start.elapsed().as_secs_f32());
+                    let opacity = if animation == SkeletonAnimation::Pulse {
+                        pulse_opacity(elapsed / 1.5)
+                    } else {
+                        1.0
+                    };
+                    shape.paint(bounds, background.opacity(opacity), window);
+                    if animation == SkeletonAnimation::Gradient {
+                        let progress = if reduced_motion {
+                            0.5
+                        } else {
+                            OverlayEasing::EaseOut.at((elapsed / 1.2).fract())
+                        };
+                        paint_shimmer(bounds, &shape, background, progress, rtl, window);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+        if aspect {
+            root.style().aspect_ratio = Some(1.0);
+        } else if width.is_none() {
+            root = root.w_full();
+        }
+        root.when_some(width, |root, width| root.w(width))
+            .when_some(height, |root, height| root.h(height))
+    }
+}
+
+enum SkeletonShape {
+    Rounded(Pixels),
+    Ellipse(Path<Pixels>),
+}
+
+impl SkeletonShape {
+    fn new(bounds: Bounds<Pixels>, circle: bool, radius: Pixels) -> Option<Self> {
+        if !circle {
+            return Some(Self::Rounded(radius));
+        }
+        if bounds.size.width == bounds.size.height {
+            return Some(Self::Rounded(bounds.size.width / 2.0));
         }
 
-        match self.animation {
-            SkeletonAnimation::None => root.into_any_element(),
-            SkeletonAnimation::Pulse => {
-                // `g-skeletonPulse`: opacity 100 % → 50 % → 100 %, 1.5 s, linear, infinite.
-                let id = ElementId::Name(format!("{}-pulse", self.id).into());
-                root.with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(1500)).repeat(),
-                    |root, delta| root.opacity(pulse_opacity(delta)),
-                )
-                .into_any_element()
-            }
-            SkeletonAnimation::Gradient => {
-                let id = ElementId::Name(format!("{}-gradient", self.id).into());
-                root.child(Shimmer::new(id, background).animated())
-                    .into_any_element()
-            }
+        let center = bounds.center();
+        let left = point(bounds.left(), center.y);
+        let right = point(bounds.right(), center.y);
+        let radii = point(bounds.size.width / 2.0, bounds.size.height / 2.0);
+        let mut path = PathBuilder::fill();
+        path.move_to(left);
+        path.arc_to(radii, Pixels::ZERO, false, true, right);
+        path.arc_to(radii, Pixels::ZERO, false, true, left);
+        path.close();
+        path.build().ok().map(Self::Ellipse)
+    }
+
+    fn paint(&self, bounds: Bounds<Pixels>, color: impl Into<Background>, window: &mut Window) {
+        match self {
+            Self::Rounded(radius) => window.paint_quad(quad(
+                bounds,
+                *radius,
+                color,
+                Pixels::ZERO,
+                Hsla::transparent_black(),
+                BorderStyle::Solid,
+            )),
+            Self::Ellipse(path) => window.paint_path(path.clone(), color),
         }
     }
 }
 
-/// The sweeping gradient overlay of the `gradient` animation.
-#[derive(IntoElement)]
-struct Shimmer {
-    id: ElementId,
+fn shimmer_span(progress: f32, rtl: bool) -> Option<[(f32, f32); 2]> {
+    let shift = -1.0 + 2.0 * progress;
+    let start = shift.max(0.0);
+    let end = (shift + 1.0).min(1.0);
+    if end <= start {
+        return None;
+    }
+    Some(if rtl {
+        [(1.0 - end, end - shift), (1.0 - start, start - shift)]
+    } else {
+        [(start, start - shift), (end, end - shift)]
+    })
+}
+
+fn paint_shimmer(
+    bounds: Bounds<Pixels>,
+    shape: &SkeletonShape,
     color: Hsla,
     progress: f32,
-}
-
-impl Shimmer {
-    fn new(id: ElementId, color: Hsla) -> Self {
-        Self {
-            id,
-            color,
-            progress: 0.0,
-        }
-    }
-
-    fn animated(self) -> impl IntoElement {
-        let id = self.id.clone();
-        self.with_animation(
-            id,
-            // `g-skeleton`: translateX(-100%) → translateX(100%), 1.2 s ease-out, infinite.
-            Animation::new(Duration::from_millis(1200))
-                .repeat()
-                .with_easing(ease_out),
-            |shimmer, delta| shimmer.progress(delta),
-        )
-    }
-
-    fn progress(mut self, progress: f32) -> Self {
-        self.progress = progress;
-        self
-    }
-}
-
-impl RenderOnce for Shimmer {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let progress = self.progress;
-        let color = self.color;
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| paint_shimmer(bounds, color, progress, window),
-        )
-        .absolute()
-        .inset_0()
-    }
-}
-
-/// Paints the `linear-gradient(90deg, transparent, color)` overlay at its translated position.
-///
-/// CSS composites the overlay on top of the shape: its opaque end is exactly the shape colour, so
-/// the shape gets a sheen whose alpha ramps from 0 to the shape colour's alpha across the moving
-/// band. The band is drawn as 2 px vertical strips (a linear alpha ramp, no gradient primitive).
-fn paint_shimmer(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mut Window) {
-    let width = bounds.size.width;
-    let height = bounds.size.height;
-    if width <= px(0.0) || height <= px(0.0) {
+    rtl: bool,
+    window: &mut Window,
+) {
+    let Some([(start, from), (end, to)]) = shimmer_span(progress, rtl) else {
         return;
-    }
-    // translateX(-100%) → translateX(100%).
-    let shift = width * (-1.0 + 2.0 * progress.clamp(0.0, 1.0));
-    let start = shift.max(px(0.0));
-    let end = (shift + width).min(width);
-    let strip = px(2.0);
-    let mut x = start;
-    while x < end {
-        let strip_width = strip.min(end - x);
-        let ramp = ((x - shift) / width).clamp(0.0, 1.0);
-        let mut sheen = color;
-        sheen.a *= ramp;
-        if sheen.a > 0.0 {
-            let strip_bounds = Bounds::new(
-                point(bounds.origin.x + x, bounds.origin.y),
-                size(strip_width, height),
-            );
-            window.paint_quad(fill(strip_bounds, sheen));
-        }
-        x = x + strip;
-    }
+    };
+    let width = bounds.size.width;
+    let clip = ContentMask {
+        bounds: Bounds::new(
+            bounds.origin + point(width * start, Pixels::ZERO),
+            size(width * (end - start), bounds.size.height),
+        ),
+    };
+    let gradient = linear_gradient(
+        90.0,
+        linear_color_stop(color.opacity(from), start),
+        linear_color_stop(color.opacity(to), end),
+    );
+    window.with_content_mask(Some(clip), |window| shape.paint(bounds, gradient, window));
 }
 
 /// `g-skeletonPulse`: opacity 1 → 0.5 at 50 % → 1, linear.
@@ -392,16 +416,11 @@ fn pulse_opacity(t: f32) -> f32 {
     1.0 - 0.5 * (1.0 - (2.0 * t - 1.0).abs())
 }
 
-/// Approximation of the CSS `ease-out` timing function (`cubic-bezier(0, 0, 0.58, 1)`).
-fn ease_out(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme::Theme;
+    use gpui::px;
 
     #[test]
     fn sizes_match_gravity() {
@@ -416,6 +435,15 @@ mod tests {
         assert_eq!(SkeletonSize::ALL.len(), 5);
         assert_eq!(SkeletonAnimation::default(), SkeletonAnimation::Gradient);
         assert_eq!(SkeletonVariant::default(), SkeletonVariant::Rect);
+    }
+
+    #[test]
+    fn shimmer_reverses_both_clip_and_gradient_in_rtl() {
+        assert_eq!(shimmer_span(0.25, false), Some([(0.0, 0.5), (0.5, 1.0)]));
+        assert_eq!(shimmer_span(0.25, true), Some([(0.5, 1.0), (1.0, 0.5)]));
+        assert_eq!(shimmer_span(0.5, true), Some([(0.0, 1.0), (1.0, 0.0)]));
+        assert!(shimmer_span(0.0, true).is_none());
+        assert!(shimmer_span(1.0, true).is_none());
     }
 
     #[test]

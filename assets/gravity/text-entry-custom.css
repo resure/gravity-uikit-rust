@@ -1,0 +1,8 @@
+/* Colors from UIKit 8.3.0 TextInputShowcase.scss and TextAreaShowcase.scss. */
+.g-root {
+    --g-color-text-primary: rgb(204, 136, 0);
+    --g-color-text-hint: rgb(140, 128, 120);
+    --g-color-base-background: rgb(252, 234, 202);
+    --g-color-line-generic-hover: rgb(252, 222, 171);
+    --g-color-line-generic-active: rgb(255, 205, 117);
+}

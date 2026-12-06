@@ -1,49 +1,22 @@
-//! Gravity [`NumberInput`] — a text field with increment/decrement arrows.
-//!
-//! Ported from `@gravity-ui/uikit` v8.3.0 `NumberInput/NumberInput.{tsx,scss}`,
-//! `NumberInput/NumericArrows/*` and `NumberInput/utils.ts`: the numeric keyboard behaviour
-//! (Up/Down step, Shift multiplies the step), the arrow buttons, min/max clamping, step snapping,
-//! optional decimals and the same sizes/views/states as [`crate::TextInput`].
-//!
-//! # Model
-//!
-//! `NumberInput` is controlled: it owns the editing text in a [`TextInputState`] kept in window
-//! keyed state and reports parsed `Option<f64>` values through `on_change`. The value is clamped
-//! and formatted when the field loses focus; while typing, partial input like `"-"` or `"1."` is
-//! allowed and simply parses to `None`.
-//!
-//! ```ignore
-//! NumberInput::new("quantity")
-//!     .value(self.quantity)
-//!     .min(0.0)
-//!     .max(10.0)
-//!     .on_change(cx.listener(|this, value: &Option<f64>, _window, cx| {
-//!         this.quantity = *value;
-//!         cx.notify();
-//!     }))
-//! ```
-//!
-//! # Deliberate deviations
-//!
-//! * No native `<input type=number>` browser spinner (the web component hides it too); the
-//!   keyboard and the arrow column are the input methods.
-//! * Gravity's default min/max are `Number.MIN_SAFE_INTEGER`/`MAX_SAFE_INTEGER`; this port uses
-//!   `-inf`/`+inf`, which behaves identically for clamping.
+//! Gravity UI’s numeric text field with increment and decrement controls.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    App, ClickEvent, ElementId, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
 use crate::components::text_input::{
-    NumberConfig, TextInput, TextInputFilter, TextInputPin, TextInputSize, TextInputState,
-    TextInputView, format_number,
+    TextInput, TextInputFilter, TextInputPin, TextInputSize, TextInputState, TextInputView,
 };
 use crate::icons::{Icon, IconName};
-use crate::styling::v_flex;
-use crate::theme::{ActiveTheme, Theme};
+use crate::styling::{CornerRadii, h_flex, v_flex};
+use crate::theme::{ActiveTheme, direction};
+use crate::{
+    Alert, AlertTheme, Button, ButtonSize, ButtonStyleOverrides, ButtonView, ButtonWidth, Popover,
+    PopupPlacement,
+};
 
 type NumberChangeHandler = Rc<dyn Fn(&Option<f64>, &mut Window, &mut App)>;
 
@@ -51,10 +24,11 @@ type NumberChangeHandler = Rc<dyn Fn(&Option<f64>, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct NumberInput {
     id: SharedString,
-    value: Option<f64>,
-    min: f64,
-    max: f64,
-    step: f64,
+    value: Option<Option<f64>>,
+    default_value: Option<f64>,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
     shift_multiplier: f64,
     allow_decimal: bool,
     size: TextInputSize,
@@ -65,6 +39,10 @@ pub struct NumberInput {
     hint: Option<SharedString>,
     error_message: Option<SharedString>,
     invalid: bool,
+    error_inside: bool,
+    clearable: bool,
+    start_content: Option<AnyElement>,
+    end_content: Option<AnyElement>,
     disabled: bool,
     read_only: bool,
     hidden_controls: bool,
@@ -91,9 +69,10 @@ impl NumberInput {
         Self {
             id: id.into(),
             value: None,
-            min: f64::NEG_INFINITY,
-            max: f64::INFINITY,
-            step: 1.0,
+            default_value: None,
+            min: None,
+            max: None,
+            step: None,
             shift_multiplier: 10.0,
             allow_decimal: false,
             size: TextInputSize::M,
@@ -104,6 +83,10 @@ impl NumberInput {
             hint: None,
             error_message: None,
             invalid: false,
+            error_inside: false,
+            clearable: false,
+            start_content: None,
+            end_content: None,
             disabled: false,
             read_only: false,
             hidden_controls: false,
@@ -114,25 +97,30 @@ impl NumberInput {
 
     /// The value; `None` is an empty field (Gravity `value?: number | null`).
     pub fn value(mut self, value: Option<f64>) -> Self {
-        self.value = value;
+        self.value = Some(value);
+        self
+    }
+
+    pub fn default_value(mut self, value: Option<f64>) -> Self {
+        self.default_value = value;
         self
     }
 
     /// The minimum allowed value (clamped on blur and when stepping).
     pub fn min(mut self, min: f64) -> Self {
-        self.min = min;
+        self.min = Some(min);
         self
     }
 
     /// The maximum allowed value (clamped on blur and when stepping).
     pub fn max(mut self, max: f64) -> Self {
-        self.max = max;
+        self.max = Some(max);
         self
     }
 
     /// The increment/decrement step used by the arrows and the Up/Down keys (default `1`).
     pub fn step(mut self, step: f64) -> Self {
-        self.step = step;
+        self.step = Some(step);
         self
     }
 
@@ -184,6 +172,31 @@ impl NumberInput {
         self
     }
 
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    pub fn error_inside(mut self, error_inside: bool) -> Self {
+        self.error_inside = error_inside;
+        self
+    }
+
+    pub fn clearable(mut self, clearable: bool) -> Self {
+        self.clearable = clearable;
+        self
+    }
+
+    pub fn start_content(mut self, content: impl IntoElement) -> Self {
+        self.start_content = Some(content.into_any_element());
+        self
+    }
+
+    pub fn end_content(mut self, content: impl IntoElement) -> Self {
+        self.end_content = Some(content.into_any_element());
+        self
+    }
+
     /// Marks the field as invalid and shows the message below it.
     pub fn error(mut self, message: impl Into<SharedString>) -> Self {
         self.invalid = true;
@@ -209,7 +222,7 @@ impl NumberInput {
         self
     }
 
-    /// Called with the parsed value whenever the user changes it (`None` = empty/partial input).
+    /// Called with the parsed value whenever the user changes it (`None` = empty input).
     pub fn on_change(
         mut self,
         handler: impl Fn(&Option<f64>, &mut Window, &mut App) + 'static,
@@ -227,29 +240,136 @@ impl NumberInput {
         self
     }
 
-    /// Resolve min/max order and sane steps.
-    fn normalized(mut self) -> Self {
-        if self.max < self.min {
-            std::mem::swap(&mut self.min, &mut self.max);
+    fn config(&self) -> NumberConfig {
+        let (mut min, mut max) = (self.min, self.max);
+        if let (Some(lower), Some(upper)) = (min, max)
+            && lower > upper
+        {
+            (min, max) = (max, min);
         }
-        if !self.step.is_finite() || self.step == 0.0 {
-            self.step = 1.0;
+        let step = normalize_number(self.step.map(f64::abs), self.allow_decimal)
+            .filter(|value| *value != 0.0)
+            .unwrap_or(1.0);
+        let shift_multiplier = normalize_number(Some(self.shift_multiplier), self.allow_decimal)
+            .filter(|value| *value != 0.0)
+            .unwrap_or(10.0);
+        NumberConfig {
+            min: min.filter(|value| value.is_finite() && *value >= -MAX_SAFE_INTEGER),
+            max: max.filter(|value| value.is_finite() && *value <= MAX_SAFE_INTEGER),
+            step,
+            shift_multiplier,
+            snap_on_blur: !self.allow_decimal || self.step.is_some_and(|value| value != 0.0),
+            has_controls: !self.hidden_controls,
         }
-        self.step = self.step.abs();
-        if !self.shift_multiplier.is_finite() || self.shift_multiplier == 0.0 {
-            self.shift_multiplier = 10.0;
-        }
-        self
     }
 }
 
-/// Parse the editing text into a number (`None` for an empty or partial value like `"-"`).
-fn parse_number(text: &str) -> Option<f64> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NumberConfig {
+    min: Option<f64>,
+    max: Option<f64>,
+    step: f64,
+    shift_multiplier: f64,
+    pub(crate) snap_on_blur: bool,
+    pub(crate) has_controls: bool,
+}
+
+impl NumberConfig {
+    pub(crate) fn step_by(self, value: f64, steps: i32, shift: bool) -> Option<f64> {
+        let up = steps > 0;
+        if steps == 0
+            || (up && value >= self.max.unwrap_or(MAX_SAFE_INTEGER))
+            || (!up && value <= self.min.unwrap_or(-MAX_SAFE_INTEGER))
+        {
+            return None;
+        }
+        let multiplier = if shift { self.shift_multiplier } else { 1.0 };
+        Some(self.clamp(value + self.step * multiplier * f64::from(steps), Some(up)))
     }
+
+    pub(crate) fn bound(self, upper: bool) -> Option<f64> {
+        if upper {
+            self.max.map(|max| self.clamp(max, None))
+        } else {
+            self.min
+        }
+    }
+
+    pub(crate) fn clamp(self, value: f64, stepping_up: Option<bool>) -> f64 {
+        let min = self.min.unwrap_or(-MAX_SAFE_INTEGER);
+        let max = self.max.unwrap_or(MAX_SAFE_INTEGER);
+        let base = self.min.unwrap_or(0.0);
+        let clamped = step_precision(value, self.step).max(min).min(max);
+        if value.fract() != 0.0 || self.step.fract() != 0.0 {
+            return clamped;
+        }
+        let lower = base + ((clamped - base) / self.step).floor() * self.step;
+        if lower == clamped {
+            return clamped;
+        }
+        let upper = lower + self.step;
+        let prefer_lower = stepping_up.unwrap_or(upper - clamped > clamped - lower);
+        if (upper > max || prefer_lower) && lower >= min {
+            lower
+        } else if upper <= max {
+            upper
+        } else {
+            step_precision(clamped, self.step)
+        }
+    }
+}
+
+fn normalize_number(value: Option<f64>, allow_decimal: bool) -> Option<f64> {
+    value
+        .filter(|value| value.is_finite())
+        .map(|value| if allow_decimal { value } else { value.floor() })
+}
+
+fn step_precision(value: f64, step: f64) -> f64 {
+    let decimals = step
+        .to_string()
+        .split_once('.')
+        .map_or(0, |(_, digits)| digits.len());
+    if decimals == 0 {
+        return value.round();
+    }
+    if decimals > 100 || !value.is_finite() || value.abs() >= 1e21 {
+        return value;
+    }
+    let absolute = value.abs();
+    let half_steps = absolute * 2f64.powi(decimals as i32 + 1);
+    let next = absolute.next_up();
+    let rounded = if half_steps % 2.0 == 1.0 && next - absolute < 10f64.powi(-(decimals as i32)) {
+        // JavaScript's toFixed rounds exact decimal ties away from zero.
+        next
+    } else {
+        absolute
+    };
+    format!("{rounded:.decimals$}")
+        .parse::<f64>()
+        .unwrap_or(absolute)
+        .copysign(value)
+}
+
+pub(crate) fn format_number(value: f64) -> String {
+    if value == 0.0 {
+        "0".into()
+    } else {
+        value.to_string()
+    }
+}
+
+pub(crate) fn parse_number(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+fn equivalent_edit(text: &str, value: Option<f64>) -> bool {
+    match value {
+        Some(value) => parse_number(text) == Some(value),
+        None => !text.bytes().any(|byte| byte.is_ascii_digit()),
+    }
 }
 
 /// The height of one arrow button for a control size (Gravity `--g-button-height`).
@@ -265,178 +385,227 @@ fn arrow_button_height(size: TextInputSize) -> Pixels {
 
 /// One arrow of the stepper: a flat icon button.
 fn arrow_button(
-    id: ElementId,
+    id: String,
     icon: IconName,
     enabled: bool,
-    theme: &Theme,
+    height: Pixels,
+    corners: CornerRadii,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let icon_color = if enabled {
-        theme.color.text_secondary
-    } else {
-        theme.color.text_hint
-    };
-    let hover_color = theme.color.text_primary;
-    let hover_background = theme.color.base_simple_hover;
-    div()
-        .id(id)
-        .flex()
-        .flex_1()
-        .w_full()
-        .items_center()
-        .justify_center()
-        .when(enabled, |element| element.cursor_pointer())
-        .text_color(icon_color)
-        .when(enabled, |element| {
-            element
-                .hover(move |style| style.bg(hover_background).text_color(hover_color))
-                .on_click(on_click)
+) -> Button {
+    Button::new(id)
+        .size(ButtonSize::Xs)
+        .view(ButtonView::FlatSecondary)
+        .width(ButtonWidth::Max)
+        .focusable(false)
+        .disabled(!enabled)
+        .start_icon(icon)
+        .style_overrides(ButtonStyleOverrides {
+            height: Some(height),
+            corners: Some(corners),
+            ..Default::default()
         })
-        .child(Icon::new(icon).size(px(12.0)))
+        .on_click(on_click)
 }
 
 impl RenderOnce for NumberInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let this = self.normalized();
+        let config = self.config();
+        let rtl = direction(cx).is_rtl();
         let theme = cx.theme().clone();
-        let id = this.id.clone();
-        let size = this.size;
-
+        let id = self.id.clone();
+        let size = self.size;
+        let initial_value =
+            normalize_number(self.value.unwrap_or(self.default_value), self.allow_decimal);
         let state = window.use_keyed_state(
             ElementId::Name(format!("{id}-number-input-state").into()),
             cx,
-            |_, cx| TextInputState::new(cx, ""),
+            |_, cx| TextInputState::new(cx, initial_value.map(format_number).unwrap_or_default()),
         );
 
-        // Controlled-value synchronisation: only while the field is not focused, so typing never
-        // fights the app's props.
-        let focused = state.read(cx).is_focused(window);
-        if !focused {
-            let expected = this
-                .value
-                .map(|value| format_number(value, true))
-                .unwrap_or_default();
-            if state.read(cx).value() != expected {
-                state.update(cx, |state, cx| state.set_value(expected, cx));
-            }
+        if self.value.is_some() && !equivalent_edit(state.read(cx).value(), initial_value) {
+            state.update(cx, |state, cx| {
+                state.set_value(initial_value.map(format_number).unwrap_or_default(), cx);
+            });
         }
 
-        let config = NumberConfig {
-            min: if this.min.is_finite() {
-                this.min
-            } else {
-                f64::MIN
-            },
-            max: if this.max.is_finite() {
-                this.max
-            } else {
-                f64::MAX
-            },
-            step: this.step,
-            shift_multiplier: this.shift_multiplier,
-            allow_decimal: this.allow_decimal,
-        };
-
-        let on_change = this.on_change.clone();
-        let change_handler = Rc::new(move |text: &str, window: &mut Window, cx: &mut App| {
-            let value = parse_number(text);
-            if let Some(handler) = on_change.as_ref() {
-                handler(&value, window, cx);
-            }
-        });
-        let on_submit = this.on_submit.clone();
-        let submit_handler = Rc::new(move |text: &str, window: &mut Window, cx: &mut App| {
-            let value = parse_number(text);
-            if let Some(handler) = on_submit.as_ref() {
-                handler(&value, window, cx);
-            }
-        });
-
-        let input_change = change_handler.clone();
+        let value = Cell::new(parse_number(state.read(cx).value()));
+        let on_change = self.on_change;
+        let controlled = self.value.is_some();
         let mut input = TextInput::new(id.clone(), state.clone())
             .size(size)
-            .view(this.view)
-            .pin(this.pin)
-            .placeholder(this.placeholder.clone())
-            .on_change(move |text, window, cx| input_change(text, window, cx))
+            .view(self.view)
+            .pin(self.pin)
+            .placeholder(self.placeholder)
+            .disabled(self.disabled)
+            .read_only(self.read_only)
+            .invalid(self.invalid)
+            .clearable(self.clearable)
+            .on_change(move |text, window, cx| {
+                let parsed = parse_number(text);
+                if (text.is_empty() || parsed.is_some())
+                    && value.replace(parsed) != parsed
+                    && let Some(handler) = &on_change
+                {
+                    handler(&parsed, window, cx);
+                }
+                if controlled {
+                    window.refresh();
+                }
+            })
             .filter(TextInputFilter::Number {
-                allow_decimal: this.allow_decimal,
+                allow_decimal: self.allow_decimal,
             })
             .number_config(config);
-        {
-            let submit_handler = submit_handler.clone();
-            input = input.on_submit(move |text, window, cx| submit_handler(text, window, cx));
+        if let Some(handler) = self.on_submit {
+            input =
+                input.on_submit(move |text, window, cx| handler(&parse_number(text), window, cx));
         }
-        if let Some(label) = this.label.clone() {
+        if let Some(label) = self.label {
             input = input.label(label);
         }
-        if let Some(hint) = this.hint.clone() {
+        if let Some(hint) = self.hint {
             input = input.hint(hint);
         }
-        if this.invalid {
-            input = match this.error_message.clone() {
-                Some(message) => input.error(message),
-                None => input.invalid(true),
-            };
-        }
-        if this.disabled {
-            input = input.disabled(true);
-        }
-        if this.read_only {
-            input = input.read_only(true);
+        if let Some(start) = self.start_content {
+            input = input.start_content(start);
         }
 
-        if !this.hidden_controls {
-            let current = state.read(cx).value().to_string();
-            let parsed = parse_number(&current);
-            let can_increment = parsed.unwrap_or(config.min) < config.max;
-            let can_decrement = parsed.unwrap_or(config.max) > config.min;
-            let enabled = !this.disabled && !this.read_only;
-            let separator_color: gpui::Hsla = if this.invalid {
+        let mut trailing = h_flex()
+            .when(rtl, |row| row.flex_row_reverse())
+            .items_center();
+        let mut has_trailing = self.end_content.is_some() || config.has_controls;
+        if self.invalid
+            && let Some(message) = self.error_message
+        {
+            if self.error_inside {
+                has_trailing = true;
+                let icon_size = if matches!(size, TextInputSize::Xs | TextInputSize::S) {
+                    12.0
+                } else {
+                    16.0
+                };
+                trailing =
+                    trailing.child(
+                        Popover::new(format!("{id}-number-error"))
+                            .placement(if rtl {
+                                PopupPlacement::Left
+                            } else {
+                                PopupPlacement::Right
+                            })
+                            .arrow(true)
+                            .max_width(px(300.0))
+                            .trigger(div().text_color(theme.color.text_danger).child(
+                                Icon::new(IconName::TriangleExclamation).size(px(icon_size)),
+                            ))
+                            .content(move |_, _| {
+                                Alert::new("number-input-validation")
+                                    .theme(AlertTheme::Clear)
+                                    .message(message.clone())
+                                    .into_any_element()
+                            }),
+                    );
+            } else {
+                input = input.error(message);
+            }
+        }
+        if let Some(end) = self.end_content {
+            let focus = state.clone();
+            trailing = trailing.child(
+                div()
+                    .id(ElementId::Name(format!("{id}-number-end").into()))
+                    .when(!self.disabled, |element| {
+                        element.on_click(move |_, window, cx| {
+                            if !focus.read(cx).is_focused(window)
+                                && focus.read(cx).selected_range().is_empty()
+                            {
+                                focus.read(cx).focus(window);
+                            }
+                        })
+                    })
+                    .child(end),
+            );
+        }
+
+        if config.has_controls {
+            let enabled = !self.disabled && !self.read_only;
+            let separator_color: gpui::Hsla = if self.view == TextInputView::Clear {
+                gpui::Hsla::transparent_black()
+            } else if self.invalid {
                 theme.color.line_danger.into()
             } else {
                 theme.color.line_generic.into()
             };
+            let corners = if self.view == TextInputView::Clear {
+                CornerRadii::none()
+            } else {
+                self.pin.corners(size, &theme).0
+            };
+            let mut up_corners = CornerRadii {
+                top_right: corners.top_right,
+                ..CornerRadii::none()
+            };
+            let mut down_corners = CornerRadii {
+                bottom_right: corners.bottom_right,
+                ..CornerRadii::none()
+            };
+            if rtl {
+                std::mem::swap(&mut up_corners.top_left, &mut up_corners.top_right);
+                std::mem::swap(
+                    &mut down_corners.bottom_left,
+                    &mut down_corners.bottom_right,
+                );
+            }
+            let button_height = arrow_button_height(size);
             let up_state = state.clone();
-            let down_state = state.clone();
             let up = arrow_button(
-                ElementId::Name(format!("{id}-number-up").into()),
+                format!("{id}-number-up"),
                 IconName::ChevronUp,
-                can_increment && enabled,
-                &theme,
-                move |_event, window, cx| {
-                    up_state.update(cx, |state, cx| state.step_by(1, false, window, cx));
+                enabled,
+                button_height,
+                up_corners,
+                move |event, window, cx| {
+                    up_state.update(cx, |state, cx| {
+                        state.focus(window);
+                        state.step_by(1, event.modifiers().shift, window, cx);
+                    });
                 },
             );
             let down = arrow_button(
-                ElementId::Name(format!("{id}-number-down").into()),
+                format!("{id}-number-down"),
                 IconName::ChevronDown,
-                can_decrement && enabled,
-                &theme,
-                move |_event, window, cx| {
-                    down_state.update(cx, |state, cx| state.step_by(-1, false, window, cx));
+                enabled,
+                button_height,
+                down_corners,
+                move |event, window, cx| {
+                    state.update(cx, |state, cx| {
+                        state.focus(window);
+                        state.step_by(-1, event.modifiers().shift, window, cx);
+                    });
                 },
             );
-            let button_height = arrow_button_height(size);
-            let stepper = v_flex()
-                .w(px(24.0))
-                .flex_shrink_0()
-                .justify_center()
-                .border_l_1()
-                .border_color(separator_color)
-                .child(div().h(button_height).w_full().child(up))
-                .child(div().w_full().h(px(1.0)).bg(separator_color))
-                .child(div().h(button_height).w_full().child(down));
-            input = input.end_content(stepper);
+            trailing = trailing.child(
+                v_flex()
+                    .w(px(24.0))
+                    .when(rtl, |arrows| {
+                        arrows.mr(size.additional_content_padding()).border_r_1()
+                    })
+                    .when(!rtl, |arrows| {
+                        arrows.ml(size.additional_content_padding()).border_l_1()
+                    })
+                    .flex_shrink_0()
+                    .border_color(separator_color)
+                    .child(up)
+                    .child(div().w_full().h(px(1.0)).bg(separator_color))
+                    .child(down),
+            );
         }
 
+        if has_trailing {
+            input = input.end_content(trailing);
+        }
         input
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -454,11 +623,38 @@ mod tests {
 
     #[test]
     fn normalizes_bounds_and_steps() {
-        let input = NumberInput::new("n").min(10.0).max(0.0).step(0.0);
-        let input = input.normalized();
-        assert_eq!(input.min, 0.0);
-        assert_eq!(input.max, 10.0);
-        assert_eq!(input.step, 1.0);
+        let config = NumberInput::new("n").min(10.0).max(0.0).step(0.0).config();
+        assert_eq!(config.min, Some(0.0));
+        assert_eq!(config.max, Some(10.0));
+        assert_eq!(config.step, 1.0);
+    }
+
+    #[test]
+    fn steps_on_the_minimum_anchored_grid() {
+        let config = NumberInput::new("n").min(-2.0).max(10.0).step(5.0).config();
+        assert_eq!(config.step_by(2.0, 1, false), Some(3.0));
+        assert_eq!(config.step_by(4.0, -1, false), Some(3.0));
+        assert_eq!(config.step_by(10.0, 1, false), None);
+        assert_eq!(config.step_by(0.0, 1, true), Some(8.0));
+        assert_eq!(config.bound(false), Some(-2.0));
+        assert_eq!(config.bound(true), Some(8.0));
+    }
+
+    #[test]
+    fn keeps_decimal_precision_and_skips_implicit_decimal_blur_clamping() {
+        let input = NumberInput::new("n").allow_decimal(true).max(3.0);
+        assert!(!input.config().snap_on_blur);
+        let config = input.step(0.1).config();
+        assert!(config.snap_on_blur);
+        assert_eq!(config.step_by(0.2, 1, false), Some(0.3));
+        assert_eq!(config.clamp(1.37, None), 1.4);
+        assert_eq!(config.clamp(1.15, None), 1.1);
+        assert_eq!(config.clamp(1.25, None), 1.3);
+        assert_eq!(config.clamp(-1.25, None), -1.3);
+        let large_value = 7_573_011_985_865_387.0;
+        assert_eq!(step_precision(large_value, 1.25), large_value);
+        let large_tie = 562_949_953_421_312.125;
+        assert_eq!(step_precision(large_tie, 1.25), large_tie);
     }
 
     #[test]

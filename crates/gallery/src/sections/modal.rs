@@ -1,94 +1,566 @@
 //! Gallery section: Modal.
-//!
-//! Mirrors the Gravity UI Storybook "Modal" stories: a centered dialog over the veil backdrop.
-//! The modal starts open so the screenshot captures it; closing it reveals the trigger row.
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, IntoElement, Pixels, Render, RenderOnce, SharedString, Window, div, prelude::*,
+    px,
+};
 
+use gravity_uikit::popup::PopupPlacement;
 use gravity_uikit::prelude::*;
-use gravity_uikit::{Button, ButtonView, Modal};
+use gravity_uikit::theme::{direction, spacing};
+use gravity_uikit::{
+    Button, ButtonSize, ButtonView, Loader, Modal, Popup, Select, SelectOption, SelectWidth,
+    TextInput, TextInputState, Toast, ToasterHost,
+};
+
+#[derive(IntoElement)]
+struct DraftField;
+
+impl RenderOnce for DraftField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state("modal-draft-state", cx, |_, cx| {
+            TextInputState::new(cx, "Quarterly review")
+        });
+        TextInput::new("modal-draft-name", state).label("Draft name")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ModalStory {
+    Default,
+    PageScroll,
+    PanelScroll,
+    NestedScroll,
+    WidePage,
+    WidePanel,
+    Instant,
+    RetainedDraft,
+    Mobile,
+    BoundedMobile,
+    Popup,
+    Select,
+    Nested,
+}
 
 struct ModalDemo {
+    story: ModalStory,
     open: bool,
+    popup_open: bool,
+    child_open: bool,
+    workspace: Vec<SharedString>,
 }
 
 impl ModalDemo {
-    fn new() -> Self {
-        Self { open: true }
+    fn close(&mut self) {
+        self.open = false;
+        self.popup_open = false;
+        self.child_open = false;
+    }
+
+    fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match self.story {
+            ModalStory::Select => "Workspace settings",
+            ModalStory::Instant => "Modal without transition",
+            ModalStory::RetainedDraft => "Retained draft",
+            ModalStory::Mobile | ModalStory::BoundedMobile => "Mobile modal",
+            _ => "Project settings",
+        };
+        v_flex()
+            .gap(spacing::X3)
+            .p(spacing::X6)
+            .child(Text::new(title).variant(TextVariant::Subheader3))
+            .when(
+                matches!(
+                    self.story,
+                    ModalStory::PageScroll | ModalStory::PanelScroll | ModalStory::NestedScroll
+                ),
+                |content| {
+                    content.children(
+                        [
+                            ("Profile", "Name, avatar, and contact information."),
+                            ("Workspace", "Language, timezone, and workspace defaults."),
+                            (
+                                "Membership",
+                                "Members, teams, roles, and pending invitations.",
+                            ),
+                            ("Permissions", "Access policies and shared resources."),
+                            (
+                                "Security",
+                                "Sign-in methods, active sessions, and audit history.",
+                            ),
+                            (
+                                "Notifications",
+                                "Email digests, mentions, and system alerts.",
+                            ),
+                            (
+                                "Integrations",
+                                "Connected services, API keys, and webhooks.",
+                            ),
+                            ("Billing", "Subscription, invoices, and payment methods."),
+                            (
+                                "Retention",
+                                "Archive inactive projects and configure data retention.",
+                            ),
+                            ("Exports", "Download project data for backup and migration."),
+                            ("Appearance", "Change the color theme and contrast."),
+                        ]
+                        .map(|(title, description)| {
+                            v_flex()
+                                .flex_shrink_0()
+                                .gap(spacing::X1)
+                                .py(spacing::X3)
+                                .child(Text::new(title).variant(TextVariant::Subheader2))
+                                .child(Text::new(description).color(TextColor::Secondary))
+                        }),
+                    )
+                },
+            )
+            .when(self.story == ModalStory::Default, |content| {
+                content.child(Text::new(
+                    "Project settings apply to everyone in the workspace.",
+                ))
+            })
+            .when(self.story == ModalStory::Instant, |content| {
+                content.child(Text::new("This modal opens and closes immediately."))
+            })
+            .when(self.story == ModalStory::RetainedDraft, |content| {
+                content.child(DraftField)
+            })
+            .when(self.story == ModalStory::Select, |content| {
+                content.child(
+                    Select::new("modal-workspace")
+                        .label("Workspace")
+                        .width(SelectWidth::Max)
+                        .options([
+                            SelectOption::new("design", "Design"),
+                            SelectOption::new("engineering", "Engineering"),
+                            SelectOption::new("operations", "Operations"),
+                        ])
+                        .value(self.workspace.clone())
+                        .on_change(cx.listener(|this, values: &[SharedString], _, cx| {
+                            this.workspace = values.to_vec();
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                h_flex()
+                    .when(direction(cx).is_rtl(), |row| row.flex_row_reverse())
+                    .justify_end()
+                    .child(
+                        Button::new("modal-done")
+                            .label(
+                                if matches!(
+                                    self.story,
+                                    ModalStory::Instant
+                                        | ModalStory::Mobile
+                                        | ModalStory::BoundedMobile
+                                ) {
+                                    "Close"
+                                } else {
+                                    "Done"
+                                },
+                            )
+                            .view(ButtonView::Action)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close();
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn popup_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dismiss_popup = cx.weak_entity();
+        div().p(px(100.0)).child(
+            Popup::new("modal-popup")
+                .open(self.popup_open)
+                .placement(PopupPlacement::Top)
+                .trigger(
+                    Button::new("open-modal-popup")
+                        .label("Open popup")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.popup_open = !this.popup_open;
+                            cx.notify();
+                        })),
+                )
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_popup.update(cx, |this, cx| {
+                        this.popup_open = false;
+                        cx.notify();
+                    });
+                })
+                .child(div().p(px(10.0)).child(Text::new("Popup content"))),
+        )
+    }
+
+    fn wide_content(&self, viewport_width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .when(direction(cx).is_rtl(), |content| content.flex_row_reverse())
+            .w(viewport_width + px(200.0))
+            .justify_between()
+            .items_center()
+            .gap(spacing::X6)
+            .p(spacing::X6)
+            .child(Text::new("Wide modal content"))
+            .child(
+                Button::new("close-wide-modal")
+                    .label("Close")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn nested_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let close_child = cx.weak_entity();
+        div()
+            .p(px(100.0))
+            .child(
+                Button::new("open-child-modal")
+                    .label("Open modal")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.child_open = true;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Modal::new("gallery-child-modal")
+                    .open(self.child_open)
+                    .on_close(move |_, cx| {
+                        let _ = close_child.update(cx, |this, cx| {
+                            this.child_open = false;
+                            cx.notify();
+                        });
+                    })
+                    .child(div().p(px(10.0)).child(Text::new("Modal content"))),
+            )
     }
 }
 
 impl Render for ModalDemo {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = cx.entity();
-        let close = cx.entity();
-        let close_footer = cx.entity();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut buttons = h_flex().gap(spacing::X2).flex_wrap();
+        for (story, label) in [
+            (ModalStory::Default, "Open modal"),
+            (ModalStory::PageScroll, "Scroll the page"),
+            (ModalStory::PanelScroll, "Scroll the panel"),
+            (ModalStory::NestedScroll, "Scroll panel and overlay"),
+            (ModalStory::WidePage, "Scroll wide overlay"),
+            (ModalStory::WidePanel, "Scroll wide panel"),
+            (ModalStory::Popup, "Show modal with popup"),
+            (ModalStory::Nested, "Show modal with modal"),
+            (ModalStory::Select, "Show modal with select"),
+            (ModalStory::Instant, "Show modal without transition"),
+            (ModalStory::RetainedDraft, "Open retained draft"),
+            (ModalStory::Mobile, "Show mobile modal"),
+            (ModalStory::BoundedMobile, "Show smaller mobile modal"),
+        ] {
+            buttons = buttons.child(Button::new(label).label(label).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.story = story;
+                    this.open = true;
+                    cx.notify();
+                },
+            )));
+        }
 
-        v_flex()
-            .gap(px(16.0))
-            .child(
-                Text::new(
-                    "The modal is rendered inside the scrolled gallery section, but paints in a \
-                     deferred window-level layer, so the veil covers the whole window.",
+        let close = cx.weak_entity();
+        let modal = Modal::new("gallery-modal")
+            .open(self.open)
+            .on_close(move |_, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.close();
+                    cx.notify();
+                });
+            });
+        let modal = match self.story {
+            ModalStory::Popup => modal.child(self.popup_content(cx)),
+            ModalStory::Nested => modal.child(self.nested_content(cx)),
+            ModalStory::NestedScroll => modal
+                .width(px(420.0))
+                .height(window.viewport_size().height + px(120.0))
+                .max_height(window.viewport_size().height + px(120.0))
+                .scrollable(true)
+                .child(self.settings(cx)),
+            ModalStory::WidePage | ModalStory::WidePanel => modal
+                .scrollable(self.story == ModalStory::WidePanel)
+                .child(self.wide_content(window.viewport_size().width, cx)),
+            _ => modal
+                .width(px(420.0))
+                .when(
+                    matches!(self.story, ModalStory::Mobile | ModalStory::BoundedMobile),
+                    |modal| modal.mobile(true),
                 )
-                .color(TextColor::Secondary),
-            )
-            .child(
-                h_flex().gap(px(12.0)).child(
-                    Button::new("modal-trigger").label("Open modal").on_click(
-                        move |_, _window, cx| {
-                            open.update(cx, |this, cx| {
-                                this.open = true;
-                                cx.notify();
-                            });
-                        },
-                    ),
-                ),
-            )
-            .child(
-                Modal::new("gallery-modal")
-                    .open(self.open)
-                    .width(px(420.0))
-                    .on_close(move |_window, cx| {
-                        close.update(cx, |this, cx| {
-                            this.open = false;
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .p(px(24.0))
-                            .child(Text::new("Modal title").variant(TextVariant::Subheader2))
-                            .child(
-                                Text::new(
-                                    "Gravity modals render an opaque surface on the sfx-veil \
-                                     backdrop, centered in the window, with Escape and backdrop \
-                                     click dismissal.",
-                                )
-                                .color(TextColor::Secondary),
-                            )
-                            .child(
-                                h_flex().justify_end().gap(px(8.0)).child(
-                                    Button::new("modal-ok")
-                                        .label("Got it")
-                                        .view(ButtonView::Action)
-                                        .on_click(move |_, _window, cx| {
-                                            close_footer.update(cx, |this, cx| {
-                                                this.open = false;
-                                                cx.notify();
-                                            });
-                                        }),
-                                ),
-                            ),
-                    ),
-            )
+                .when(self.story == ModalStory::BoundedMobile, |modal| {
+                    modal
+                        .max_width(px(270.0))
+                        .max_height(px(220.0))
+                        .margin(px(24.0))
+                        .radius(px(5.0))
+                })
+                .scrollable(self.story == ModalStory::PanelScroll)
+                .keep_mounted(self.story == ModalStory::RetainedDraft)
+                .disable_transition(self.story == ModalStory::Instant)
+                .child(self.settings(cx)),
+        };
+        div().child(buttons).child(modal)
     }
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let demo = window.use_keyed_state("section-modal", cx, |_window, _cx| ModalDemo::new());
-    demo
+    window.use_keyed_state("section-modal", cx, |_, _| ModalDemo {
+        story: ModalStory::Default,
+        open: true,
+        popup_open: false,
+        child_open: false,
+        workspace: vec!["design".into()],
+    })
+}
+
+pub(super) const EXAMPLES: &[super::ExampleInfo] = &[super::ExampleInfo {
+    id: "default",
+    title: "Default",
+}];
+
+pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    debug_assert_eq!(id, "default");
+    window.use_keyed_state("modal-default-story", cx, |_, cx| ModalStories {
+        active: None,
+        child_open: false,
+        phase: 0,
+        timer: None,
+        toaster: cx.new(|cx| ToasterHost::new(cx)),
+        next_toast: 0,
+    })
+}
+
+fn story_paragraphs() -> impl Iterator<Item = gpui::Div> {
+    include_str!("../../../../assets/gravity/modal-story-paragraphs.txt")
+        .lines()
+        .map(|paragraph| div().p(px(10.0)).child(Text::new(paragraph)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalPreview {
+    Small,
+    Large,
+    Toast,
+    Popup,
+    Nested,
+    Dynamic,
+    Instant,
+}
+
+impl ModalPreview {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Show small modal",
+            Self::Large => "Show large modal",
+            Self::Toast => "Show modal with toast",
+            Self::Popup => "Show modal with popup",
+            Self::Nested => "Show modal with modal",
+            Self::Dynamic => "Show modal with dynamic content",
+            Self::Instant => "Show modal without transition",
+        }
+    }
+}
+
+struct ModalStories {
+    active: Option<ModalPreview>,
+    child_open: bool,
+    phase: u8,
+    timer: Option<gpui::Task<()>>,
+    toaster: gpui::Entity<ToasterHost>,
+    next_toast: u64,
+}
+
+impl ModalStories {
+    const ALL: [ModalPreview; 7] = [
+        ModalPreview::Small,
+        ModalPreview::Large,
+        ModalPreview::Toast,
+        ModalPreview::Popup,
+        ModalPreview::Nested,
+        ModalPreview::Dynamic,
+        ModalPreview::Instant,
+    ];
+
+    fn open(&mut self, preview: ModalPreview, cx: &mut Context<Self>) {
+        self.active = Some(preview);
+        if preview == ModalPreview::Dynamic {
+            self.phase = 0;
+            self.timer = Some(cx.spawn(async |story, cx| {
+                for phase in [1, 2] {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(2))
+                        .await;
+                    if story
+                        .update(cx, |story, cx| {
+                            story.phase = phase;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.active = None;
+        self.child_open = false;
+        self.timer = None;
+        cx.notify();
+    }
+
+    fn dynamic_content(&self) -> gpui::Div {
+        v_flex()
+            .w(px(280.0))
+            .p(px(40.0))
+            .gap(spacing::X6)
+            .child(Text::new("This is a dynamic modal content"))
+            .when(self.phase >= 1, |content| {
+                content.children(
+                    [
+                        "Content loaded",
+                        "This is the description",
+                        "More content to come",
+                    ]
+                    .map(Text::new),
+                )
+            })
+            .when(self.phase < 2, |content| {
+                content.child(
+                    h_flex()
+                        .justify_center()
+                        .child(Loader::new("modal-dynamic-loader")),
+                )
+            })
+            .when(self.phase == 2, |content| {
+                content.children(
+                    [
+                        "Second part loaded",
+                        "This is the description part 1",
+                        "This is the description part 2",
+                        "This is the description part 3",
+                        "No more content to load",
+                    ]
+                    .map(Text::new),
+                )
+            })
+    }
+
+    fn modal(&self, preview: ModalPreview, window: &Window, cx: &mut Context<Self>) -> Modal {
+        let close = cx.entity();
+        let modal = Modal::new(format!("modal-story-{}", preview.label()))
+            .open(self.active == Some(preview))
+            .on_close(move |_, cx| close.update(cx, Self::close));
+        let simple_content = || div().p(px(10.0)).child(Text::new("Modal content"));
+        match preview {
+            ModalPreview::Small => modal.child(simple_content()),
+            ModalPreview::Large => modal
+                .width((window.viewport_size().width - px(40.0)).max(px(1.0)))
+                .children(story_paragraphs()),
+            ModalPreview::Toast => modal.child(div().p(px(100.0)).child(
+                Button::new("modal-story-create-toast")
+                    .label("Create toast")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.next_toast += 1;
+                        let id = format!("modal-story-toast-{}", this.next_toast);
+                        this.toaster.update(cx, |host, cx| {
+                            host.push(
+                                Toast::normal("Tempus statua adnuo")
+                                    .id(id)
+                                    .description("Vulgo thesaurus consuasor numquam claudeo. Dignissimos aetas adfero derideo alienus."),
+                                cx,
+                            );
+                        });
+                    })),
+            )),
+            ModalPreview::Popup => {
+                let dismiss = cx.entity();
+                modal.child(div().p(px(100.0)).child(
+                    Popup::new("modal-story-inner-popup")
+                        .open(self.active == Some(preview) && self.child_open)
+                        .placement(PopupPlacement::Top)
+                        .trigger(
+                            Button::new("modal-story-open-popup")
+                                .label("Open popup")
+                                .on_click(cx.listener(|story, _, _, cx| {
+                                    story.child_open = !story.child_open;
+                                    cx.notify();
+                                })),
+                        )
+                        .on_dismiss(move |_, cx| dismiss.update(cx, |story, cx| {
+                            story.child_open = false;
+                            cx.notify();
+                        }))
+                        .child(div().p(px(10.0)).child(Text::new("Popup content"))),
+                ))
+            }
+            ModalPreview::Nested => {
+                let dismiss = cx.entity();
+                modal.child(
+                    div()
+                        .p(px(100.0))
+                        .child(
+                            Button::new("modal-story-open-child")
+                                .label("Open modal")
+                                .on_click(cx.listener(|story, _, _, cx| {
+                                    story.child_open = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Modal::new("modal-story-inner-modal")
+                                .open(self.active == Some(preview) && self.child_open)
+                                .on_close(move |_, cx| dismiss.update(cx, |story, cx| {
+                                    story.child_open = false;
+                                    cx.notify();
+                                }))
+                                .child(simple_content()),
+                        ),
+                )
+            }
+            ModalPreview::Dynamic => modal.child(self.dynamic_content()),
+            ModalPreview::Instant => modal.disable_transition(true).child(
+                v_flex()
+                    .max_w(px(420.0))
+                    .gap(spacing::X6)
+                    .p(spacing::X6)
+                    .child(Text::new("Modal without transition").variant(TextVariant::Subheader3))
+                    .child(Text::new(
+                        "This modal opens and closes immediately. It contains a title, body text, and a close button.",
+                    ))
+                    .child(h_flex().justify_end().child(
+                        Button::new("modal-story-close-instant")
+                            .label("Close")
+                            .size(ButtonSize::L)
+                            .on_click(cx.listener(|story, _, _, cx| story.close(cx))),
+                    )),
+            ),
+        }
+    }
+}
+
+impl Render for ModalStories {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut content = v_flex().items_center().gap(spacing::X3);
+        for preview in Self::ALL {
+            content = content.child(
+                Button::new(preview.label())
+                    .label(preview.label())
+                    .on_click(cx.listener(move |story, _, _, cx| story.open(preview, cx))),
+            );
+        }
+        div()
+            .child(content)
+            .children(Self::ALL.map(|preview| self.modal(preview, window, cx)))
+            .child(self.toaster.clone())
+    }
 }

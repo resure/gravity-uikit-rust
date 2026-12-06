@@ -10,7 +10,7 @@
 //! is available, otherwise a 40×40 file-type icon box), the file name and an optional
 //! description under it, the two views (`default` / compact 48×48), the `selected` outline, the
 //! clickable/focusable card and the row of raised circular action buttons that appears at the
-//! top-right corner.
+//! top-right corner. Desktop actions can open a URL. Mobile sheet actions use their click handlers.
 //!
 //! # File types
 //!
@@ -22,34 +22,19 @@
 //!
 //! # Deviations from the web component
 //!
-//! * `File` → file name + [`FileType`]; `imageSrc` URL → [`FilePreview::image_path`] (a local
-//!   file decoded by GPUI's `img()` element). The crate deliberately has no image-loading
-//!   dependency, so remote/data URLs are accepted through [`FilePreview::image_url`] and
-//!   [`FilePreviewImage`] for API parity but render the file-type icon placeholder instead of a
-//!   bitmap. Use a downloaded file with [`FilePreview::image_path`] to show a picture.
-//! * The mobile actions menu (an ellipsis button opening a `Sheet` with a `List`) and the mobile
-//!   full-screen image preview were removed from Gravity in v8.2 and are not ported: the desktop
-//!   actions panel is a row of icon buttons revealed on hover, exactly like the desktop web
-//!   component.
-//! * `useActionHandlers` keyboard activation becomes GPUI's built-in Enter/Space click for a
-//!   focused card. The web `:focus-visible`-only ring (`::after` with a 2px `line-misc` shadow)
-//!   becomes the standard [`Theme::shadows`] focus ring, which is also shown for mouse focus.
-//! * GPUI has no `:focus-within` selector. The action panel is revealed on hover (tracked with
-//!   `on_hover` + keyed window state), when the card itself is focused, and whenever one of the
-//!   action buttons is focused (the buttons track their own focus handles). A selected card
-//!   keeps no hover highlight, matching the SCSS' `_hoverable` rule.
+//! * Native file paths load through GPUI. HTTP(S) image URLs use the application's
+//!   configured GPUI HTTP client. Inline data URLs and HTTP responses support raster images
+//!   up to 8 MiB of source data and fall back to the file icon on failure.
+//! * [`FilePreview::mobile`] overrides the scoped setting for the mobile ellipsis trigger
+//!   and bottom sheet.
+//! * Clickable cards activate on Enter/Space keydown and use the Gravity keyboard focus color.
+//!   Hover and keyboard focus reveal the actions, and selected cards keep their unhighlighted
+//!   background.
 //! * `title` attributes on the name/description become GPUI tooltips; `className`, `data-qa`,
 //!   `aria-*` and `role` have no GPUI equivalent.
 //! * The `--_-box-shadow` custom property set by `.g-file-preview__card:hover` is not used by
 //!   any rule in v8.3.0 (dead custom property), so hovered cards paint no shadow.
-//! * Images are painted through GPUI's `img()` element with `object-fit: cover`. GPUI paints a
-//!   cover-fitted image on a quad that can be larger than the element, so the thumbnail's 4px
-//!   corner radius is only painted when the source already has the thumbnail's 3:2 ratio (GPUI
-//!   has no rounded rectangle clipping). The gallery uses a 3:2 source; pass a pre-cropped image
-//!   for pixel-exact web parity, otherwise the photo shows square corners inside its rounded
-//!   container.
-//! * Action `href` navigation is not implemented: every action calls `on_click`, like every
-//!   link in this port.
+//! * Raster thumbnails use a rounded center crop matching `object-fit: cover`.
 //!
 //! # Extensions (not part of Gravity v8.3.0)
 //!
@@ -69,28 +54,37 @@
 //!     .file_type(FileType::Pdf)
 //!     .description("Q4 2026")
 //!     .on_click(|_, _, _| {})
-//!     .action(FilePreviewAction::new("open", "Open", IconName::ArrowUpRightFromSquare))
+//!     .action(
+//!         FilePreviewAction::new("open", "Open", IconName::ArrowUpRightFromSquare)
+//!             .href("https://example.com/quarterly-report.pdf"),
+//!     )
 //!     .action(FilePreviewAction::new("delete", "Delete", IconName::TrashBin))
 //! # }
 //! ```
 
+use std::cell::Cell;
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, TextAlign,
-    Window, div, img, prelude::*, px,
+    App, Bounds, ClickEvent, Div, ElementId, Entity, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyboardButton, KeyboardClickEvent, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, TextAlign, Window, canvas, div, prelude::*,
+    px,
 };
 
 use crate::components::button::{Button, ButtonIcon, ButtonPin, ButtonSize, ButtonView};
 use crate::components::loading::Spinner;
-use crate::components::tooltip::Tooltip;
+use crate::components::raster_image::{RasterSource, RoundedCover};
+use crate::components::tooltip::{ActionTooltip, Tooltip};
 use crate::icons::{Icon, IconName};
-use crate::styling::{keyed_focus_handle, v_flex};
-use crate::theme::{ActiveTheme, Theme, spacing};
+use crate::styling::{keyboard_focus_ring, keyed_focus_handle, v_flex};
+use crate::theme::{ActiveTheme, Theme, direction, is_mobile, spacing};
 use crate::typography::{Text, TextColor};
+
+#[path = "file_preview/mobile_actions.rs"]
+mod mobile_actions;
 
 /// Card width of the default view (`$cardWidth`).
 const CARD_WIDTH: Pixels = px(120.0);
@@ -117,9 +111,7 @@ const ICON_BOX: Pixels = px(40.0);
 const ICON_RADIUS: Pixels = px(4.0);
 /// Glyph size of the file-type icon.
 const ICON_SIZE: Pixels = px(20.0);
-/// `--_-action-button-size` of the desktop actions panel.
-const ACTION_BUTTON_SIZE: Pixels = px(24.0);
-/// The actions panel overhangs the card by half a button on the top and right edges
+/// The actions panel overhangs the card by half a button on the top and inline-end edges
 /// (`DesktopActionsMenu.scss`: `inset-block-start`/`inset-inline-end: -12px`).
 const ACTION_OFFSET: Pixels = px(12.0);
 
@@ -331,9 +323,7 @@ impl FileType {
 pub enum FilePreviewImageSource {
     /// A local image file, decoded by GPUI's own `img()` element (no extra dependency).
     Path(PathBuf),
-    /// A remote or data URL. Accepted for parity with Gravity's `imageSrc` prop, but the crate
-    /// deliberately has no image-loading dependency: the file-type icon placeholder is painted
-    /// instead of a bitmap.
+    /// An HTTP(S) or inline raster data URL (Gravity `imageSrc`).
     Url(SharedString),
 }
 
@@ -406,6 +396,7 @@ pub struct FilePreviewAction {
     icon: ButtonIcon,
     disabled: bool,
     tooltip: bool,
+    href: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -425,11 +416,19 @@ impl FilePreviewAction {
             icon: icon.into(),
             disabled: false,
             tooltip: true,
+            href: None,
             on_click: None,
         }
     }
 
-    /// The click handler (Gravity `onClick`; `href` is not implemented, use this).
+    /// The URL opened by the desktop action (Gravity `href`).
+    pub fn href(mut self, href: impl Into<SharedString>) -> Self {
+        let href = href.into();
+        self.href = (!href.is_empty()).then_some(href);
+        self
+    }
+
+    /// The click handler (Gravity `onClick`).
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -470,7 +469,7 @@ impl fmt::Debug for FilePreviewAction {
 /// `.g-file-preview__icon-container` elements. It is exposed here so the same thumbnail can be
 /// used in custom cards and rows, and as the extension point for the explicit loading/error
 /// states (see the module docs).
-#[derive(Debug, IntoElement)]
+#[derive(Clone, Debug, IntoElement)]
 pub struct FilePreviewImage {
     id: SharedString,
     file_type: FileType,
@@ -491,7 +490,7 @@ impl FilePreviewImage {
         }
     }
 
-    /// The image source (a local path is decoded, a URL is kept as a documented placeholder).
+    /// The local path, HTTP(S) URL, or inline raster data URL for the thumbnail.
     pub fn source(mut self, source: impl Into<FilePreviewImageSource>) -> Self {
         self.source = Some(source.into());
         self
@@ -570,31 +569,35 @@ impl RenderOnce for FilePreviewImage {
             container = container.w(IMAGE_WIDTH).h(IMAGE_HEIGHT);
         }
 
-        let image_path = match (&self.state, &self.source) {
+        let source = match (&self.state, &self.source) {
             (FilePreviewImageState::Ready, Some(FilePreviewImageSource::Path(path))) => {
-                Some(path.clone())
+                Some(RasterSource::Path(path.clone()))
             }
-            // A URL cannot be decoded without an image-loading dependency: fall back to the
-            // file-type placeholder (documented deviation).
+            (FilePreviewImageState::Ready, Some(FilePreviewImageSource::Url(url))) => {
+                RasterSource::url(url)
+            }
             _ => None,
         };
 
-        if let Some(path) = image_path {
-            // The placeholder is painted underneath the image, so a file that GPUI cannot decode
-            // (or has not decoded yet) still shows the file-type icon instead of an empty box.
-            container
-                .rounded(ICON_RADIUS)
-                .overflow_hidden()
-                .child(self.icon_box(theme))
-                .child(
-                    img(path)
-                        .absolute()
-                        .inset_0()
-                        .w_full()
-                        .h_full()
-                        .rounded(ICON_RADIUS)
-                        .object_fit(ObjectFit::Cover),
-                )
+        if let Some(source) = source {
+            container.rounded(ICON_RADIUS).overflow_hidden().child(
+                div()
+                    .id(ElementId::Name(self.id.clone()))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .child(RoundedCover {
+                        source,
+                        radius: ICON_RADIUS,
+                        fallback: div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(self.icon_box(theme))
+                            .into_any_element(),
+                    }),
+            )
         } else {
             container.child(self.icon_box(theme))
         }
@@ -604,7 +607,7 @@ impl RenderOnce for FilePreviewImage {
 /// The row of circular action buttons of a [`FilePreview`], mirroring Gravity's desktop
 /// `FilePreviewActions/DesktopActionsMenu` (`.g-file-preview-actions-desktop`).
 ///
-/// The panel is absolutely positioned at the top-right corner of the preview, overhanging it by
+/// The panel is absolutely positioned at the top-end corner of the preview, overhanging it by
 /// half a button (12px on each side), with a 4px gap between the buttons. It is hidden until the
 /// preview is hovered or one of the buttons is focused; [`FilePreviewActions::visible`] forces it
 /// open (used by [`FilePreview::actions_visible`] and for screenshots).
@@ -613,6 +616,8 @@ pub struct FilePreviewActions {
     id: SharedString,
     actions: Vec<FilePreviewAction>,
     visible: bool,
+    preview_group: Option<SharedString>,
+    preview_hover: Option<Entity<bool>>,
 }
 
 impl FilePreviewActions {
@@ -625,6 +630,8 @@ impl FilePreviewActions {
             id: id.into(),
             actions: actions.into_iter().collect(),
             visible: false,
+            preview_group: None,
+            preview_hover: None,
         }
     }
 
@@ -634,8 +641,21 @@ impl FilePreviewActions {
         self
     }
 
-    fn button_id(id: &str, action_id: &str) -> ElementId {
-        ElementId::Name(format!("{id}-action-{action_id}").into())
+    fn focus_handles(&self, window: &mut Window, cx: &mut App) -> Vec<FocusHandle> {
+        self.actions
+            .iter()
+            .map(|action| {
+                let id = ElementId::Name(format!("{}-action-{}", self.id, action.id).into());
+                keyed_focus_handle(id, window, cx).0
+            })
+            .collect()
+    }
+
+    fn has_focus(&self, handles: &[FocusHandle], window: &Window) -> bool {
+        self.actions
+            .iter()
+            .zip(handles)
+            .any(|(action, focus)| !action.disabled && focus.is_focused(window))
     }
 }
 
@@ -649,102 +669,87 @@ impl fmt::Debug for FilePreviewActions {
     }
 }
 
-impl RenderOnce for FilePreviewActions {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let theme = &theme;
+impl FilePreviewActions {
+    fn panel(self, handles: Vec<FocusHandle>, window: &Window, cx: &App) -> impl IntoElement {
+        let shown = self.visible || self.has_focus(&handles, window);
+        let rtl = direction(cx).is_rtl();
         let Self {
             id,
             actions,
-            visible,
+            preview_group,
+            preview_hover,
+            ..
         } = self;
 
-        // Hovering the panel (which overhangs the preview) keeps it open. GPUI has no
-        // `:focus-within`, so the panel hover and the button focus handles are tracked with keyed
-        // window state and the view is refreshed when they change.
-        let panel_hover: gpui::Entity<bool> = window.use_keyed_state(
-            ElementId::Name(format!("{id}-actions-hover").into()),
-            cx,
-            |_, _| false,
-        );
-        let panel_hovered = *panel_hover.read(cx);
-
-        let mut any_focused = false;
-        let mut focus_handles = Vec::with_capacity(actions.len());
-        for action in &actions {
-            let (handle, focused) =
-                keyed_focus_handle(Self::button_id(&id, &action.id), window, cx);
-            any_focused |= focused;
-            focus_handles.push(handle);
-        }
-
-        let shown = visible || panel_hovered || any_focused;
-        let mut panel = div()
-            .id(ElementId::Name(format!("{id}-actions").into()))
-            .absolute()
-            .top(-ACTION_OFFSET)
-            .right(-ACTION_OFFSET)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(spacing::X1)
-            .on_hover(move |hovered, window, cx| {
-                panel_hover.update(cx, |state, _| *state = *hovered);
-                window.refresh();
-            });
-        if !shown {
-            panel = panel.opacity(0.0);
-        }
-
-        for (action, focus_handle) in actions.into_iter().zip(focus_handles) {
+        let buttons = actions.into_iter().zip(handles).map(|(action, focus)| {
             let FilePreviewAction {
                 id: action_id,
                 title,
                 icon,
                 disabled,
                 tooltip,
+                href,
                 on_click,
             } = action;
-            let button_id = Self::button_id(&id, &action_id);
-
-            // The wrapper is the focusable element (keyed focus handle + focus ring + keyboard
-            // activation) while the nested [`Button`] supplies Gravity's `raised` circle skin.
-            let mut button = div()
-                .id(button_id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(ACTION_BUTTON_SIZE)
-                .h(ACTION_BUTTON_SIZE)
-                .track_focus(&focus_handle)
-                .focus(|style| style.shadow(theme.shadows.focus_ring.clone()));
-            if disabled {
-                button = button.cursor_default();
-            } else {
-                button = button.cursor_pointer();
-                if let Some(handler) = on_click {
-                    button = button.on_click(move |event, window, cx| handler(event, window, cx));
-                }
-            }
+            let button = Button::new(format!("{id}-action-{action_id}-button"))
+                .view(ButtonView::Raised)
+                .pin(ButtonPin::CircleCircle)
+                .size(ButtonSize::S)
+                .start_icon(icon)
+                .with_focus_handle(focus)
+                .disabled(disabled)
+                .when_some(href, Button::href)
+                .when_some(on_click, |button, handler| {
+                    button.on_click(move |event, window, cx| handler(event, window, cx))
+                });
             if tooltip {
-                let title = title.clone();
-                button =
-                    button.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx));
+                ActionTooltip::new(title)
+                    .trigger(format!("{id}-action-{action_id}-tooltip"), button)
+                    .into_any_element()
+            } else {
+                button.into_any_element()
             }
-            button = button.child(
-                Button::new(format!("{id}-action-{action_id}-button"))
-                    .view(ButtonView::Raised)
-                    .pin(ButtonPin::CircleCircle)
-                    .size(ButtonSize::S)
-                    .start_icon(icon)
-                    .focusable(false)
-                    .tab_stop(false)
-                    .disabled(disabled),
-            );
-            panel = panel.child(button);
+        });
+
+        let mut panel = div()
+            .id(ElementId::Name(format!("{id}-actions").into()))
+            .absolute()
+            .top(-ACTION_OFFSET)
+            .flex()
+            .flex_row()
+            .when_else(
+                rtl,
+                |panel| panel.left(-ACTION_OFFSET).flex_row_reverse(),
+                |panel| panel.right(-ACTION_OFFSET),
+            )
+            .items_center()
+            .gap(spacing::X1)
+            .when_some(preview_hover, |panel, hovered| {
+                panel.on_hover(move |value, _, cx| {
+                    hovered.update(cx, |hovered, cx| {
+                        *hovered = *value;
+                        cx.notify();
+                    });
+                })
+            })
+            .children(buttons);
+        if !shown {
+            panel = panel
+                .opacity(0.0)
+                .hover(|style| style.opacity(1.0))
+                .when_some(preview_group, |panel, group| {
+                    panel.group_hover(group, |style| style.opacity(1.0))
+                });
         }
 
         panel
+    }
+}
+
+impl RenderOnce for FilePreviewActions {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handles = self.focus_handles(window, cx);
+        self.panel(handles, window, cx)
     }
 }
 
@@ -771,6 +776,7 @@ pub struct FilePreview {
     view: FilePreviewView,
     actions: Vec<FilePreviewAction>,
     actions_visible: bool,
+    mobile: Option<bool>,
     on_click: Option<ClickHandler>,
 }
 
@@ -790,6 +796,7 @@ impl FilePreview {
             view: FilePreviewView::Default,
             actions: Vec::new(),
             actions_visible: false,
+            mobile: None,
             on_click: None,
         }
     }
@@ -812,10 +819,11 @@ impl FilePreview {
         self
     }
 
-    /// A remote/data image preview URL (Gravity `imageSrc`).
+    /// An HTTP(S) or inline raster data URL (Gravity `imageSrc`).
     ///
-    /// The crate deliberately has no image-loading dependency, so the URL is rendered as the
-    /// file-type placeholder; use [`FilePreview::image_path`] for a real picture.
+    /// HTTP(S) uses the GPUI application's configured HTTP client, including its redirect and
+    /// authentication policies. Invalid or unsupported sources and failed requests show the
+    /// file icon. Use [`Self::image_path`] for local files.
     pub fn image_url(mut self, url: impl Into<SharedString>) -> Self {
         self.image = Some(FilePreviewImageSource::Url(url.into()));
         self
@@ -857,6 +865,12 @@ impl FilePreview {
         self
     }
 
+    /// Uses the mobile ellipsis and bottom sheet for actions in the default view.
+    pub fn mobile(mut self, mobile: bool) -> Self {
+        self.mobile = Some(mobile);
+        self
+    }
+
     /// The card click handler (Gravity `onClick`). A clickable card is keyboard focusable and is
     /// activated with Enter/Space.
     pub fn on_click(
@@ -881,6 +895,7 @@ impl fmt::Debug for FilePreview {
             .field("view", &self.view)
             .field("actions", &self.actions)
             .field("actions_visible", &self.actions_visible)
+            .field("mobile", &self.mobile)
             .finish_non_exhaustive()
     }
 }
@@ -900,9 +915,11 @@ impl RenderOnce for FilePreview {
             view,
             actions,
             actions_visible,
+            mobile,
             on_click,
         } = self;
 
+        let mobile = mobile.unwrap_or_else(|| is_mobile(cx));
         let file_type = file_type.unwrap_or_else(|| FileType::from_file_name(file_name.as_ref()));
         let compact = view == FilePreviewView::Compact;
         let clickable = on_click.is_some();
@@ -910,38 +927,50 @@ impl RenderOnce for FilePreview {
         // text there.
         let has_actions = !compact && !actions.is_empty();
         // `.g-file-preview__card_hoverable`: a selected card does not highlight on hover.
-        let hoverable = !selected && (clickable || has_actions);
+        let hoverable = !mobile && !selected && (clickable || has_actions);
         let hover_background = theme.color.base_simple_hover;
-
+        let preview_group: SharedString = format!("{id}-preview").into();
+        let preview_id = ElementId::Name(preview_group.clone());
         let element_id = ElementId::Name(id.clone());
-        let focus_handle: Option<FocusHandle> = if clickable {
-            Some(keyed_focus_handle(element_id.clone(), window, cx).0)
+        let card_focus = clickable.then(|| {
+            keyed_focus_handle(element_id.clone(), window, cx)
+                .0
+                .tab_stop(true)
+        });
+        let (desktop_actions, mobile_actions) = if !has_actions {
+            (None, None)
+        } else if mobile {
+            let menu = mobile_actions::menu(
+                &id,
+                file_name.clone(),
+                actions,
+                image.is_some() && image_state == FilePreviewImageState::Ready,
+                window,
+                cx,
+            );
+            (None, Some(menu))
         } else {
-            None
-        };
-        let focused = focus_handle
-            .as_ref()
-            .map(|handle| handle.is_focused(window))
-            .unwrap_or(false);
-
-        // `root:hover` in the SCSS reveals the actions panel. GPUI has no descendant state
-        // propagation, so the card hover is mirrored into keyed window state; the view refresh
-        // re-renders the card with the panel visible. The panel also tracks its own hover (it
-        // overhangs the card) and the focus of its buttons.
-        let card_hover = if has_actions {
-            Some(window.use_keyed_state(
-                ElementId::Name(format!("{id}-hover").into()),
+            let mut panel = FilePreviewActions::new(id.clone(), actions).visible(actions_visible);
+            panel.preview_group = Some(preview_group.clone());
+            panel.preview_hover = Some(window.use_keyed_state(
+                ElementId::NamedInteger(id.clone(), 0),
                 cx,
                 |_, _| false,
-            ))
-        } else {
-            None
+            ));
+            let handles = panel.focus_handles(window, cx);
+            (Some((panel, handles)), None)
         };
-        let card_hovered = card_hover
+        let card_focused = card_focus
             .as_ref()
-            .map(|state| *state.read(cx))
-            .unwrap_or(false);
-
+            .is_some_and(|focus| focus.is_focused(window));
+        let focus_within = card_focused
+            || desktop_actions
+                .as_ref()
+                .is_some_and(|(panel, handles)| panel.has_focus(handles, window));
+        let actions_hovered = desktop_actions
+            .as_ref()
+            .and_then(|(panel, _)| panel.preview_hover.as_ref())
+            .is_some_and(|hovered| *hovered.read(cx));
         let mut card = v_flex()
             .id(element_id.clone())
             .relative()
@@ -958,23 +987,13 @@ impl RenderOnce for FilePreview {
                 .px(CARD_PADDING_X);
         }
         if hoverable {
-            card = card.hover(move |style| style.bg(hover_background));
-            // `:not(.g-file-preview_mobile):focus-within` sets the same background.
-            if focused {
-                card = card.bg(hover_background);
-            }
-        }
-        if clickable {
             card = card
-                .cursor_pointer()
-                .focus(move |style| style.shadow(theme.shadows.focus_ring.clone()));
-        }
-
-        if let Some(state) = card_hover.clone() {
-            card = card.on_hover(move |hovered, window, cx| {
-                state.update(cx, |state, _| *state = *hovered);
-                window.refresh();
-            });
+                .group_hover(preview_group.clone(), move |style| {
+                    style.bg(hover_background)
+                })
+                .when(focus_within || actions_hovered, |card| {
+                    card.bg(hover_background)
+                });
         }
 
         // `.g-file-preview__image-container` / `__icon-container`.
@@ -1026,40 +1045,77 @@ impl RenderOnce for FilePreview {
         }
 
         if selected {
-            // `.g-file-preview__card_selected`: a 1px `line-brand` outline. GPUI has no
-            // outside-of-layout outline, so it is painted as an absolutely positioned border
-            // overlay (same trick as the clear Label theme).
             card = card.child(
                 div()
                     .absolute()
-                    .inset_0()
-                    .rounded(CARD_RADIUS)
+                    .inset(px(-1.0))
+                    .rounded(CARD_RADIUS + px(1.0))
                     .border_1()
                     .border_color(theme.color.line_brand),
             );
         }
 
-        if let Some(handle) = focus_handle.as_ref() {
-            card = card.track_focus(handle);
-        }
-        if let Some(handler) = on_click {
-            card = card.on_click(move |event, window, cx| handler(event, window, cx));
+        if let (Some(handler), Some(focus)) = (on_click, card_focus) {
+            let bounds = Rc::new(Cell::new(Bounds::default()));
+            let measure = bounds.clone();
+            let pointer_handler = handler.clone();
+            card = keyboard_focus_ring(
+                card.track_focus(&focus).cursor_pointer(),
+                &focus,
+                theme.color.line_misc,
+                px(0.0),
+                window,
+                cx,
+            )
+            .child(
+                canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .on_click(move |event, window, cx| {
+                if matches!(event, ClickEvent::Mouse(_)) {
+                    pointer_handler(event, window, cx);
+                }
+            })
+            .on_key_down(move |event, window, cx| {
+                if !focus.is_focused(window) || window.default_prevented() {
+                    return;
+                }
+                let button = match event.keystroke.key.as_str() {
+                    "enter" => KeyboardButton::Enter,
+                    "space" => KeyboardButton::Space,
+                    _ => return,
+                };
+                window.prevent_default();
+                cx.stop_propagation();
+                handler(
+                    &ClickEvent::Keyboard(KeyboardClickEvent {
+                        button,
+                        bounds: bounds.get(),
+                    }),
+                    window,
+                    cx,
+                );
+            });
         }
 
-        let mut root = v_flex().relative().flex_shrink_0().w(if compact {
-            COMPACT_CARD_SIZE
-        } else {
-            CARD_WIDTH
-        });
+        let mut root = v_flex()
+            .id(preview_id)
+            .group(preview_group)
+            .relative()
+            .flex_shrink_0()
+            .w(if compact {
+                COMPACT_CARD_SIZE
+            } else {
+                CARD_WIDTH
+            });
         if compact {
             root = root.h(COMPACT_CARD_SIZE);
         }
-        root = root.child(card);
-        if has_actions {
-            root = root.child(
-                FilePreviewActions::new(id.clone(), actions)
-                    .visible(actions_visible || focused || card_hovered),
-            );
+        root = root.child(card).children(mobile_actions);
+        if let Some((mut panel, handles)) = desktop_actions {
+            panel.visible |= card_focused;
+            root = root.child(panel.panel(handles, window, cx));
         }
         root
     }
@@ -1135,7 +1191,7 @@ mod tests {
         assert_eq!(IMAGE_HEIGHT, px(64.0));
         assert_eq!(ICON_BOX, px(40.0));
         assert_eq!(ICON_RADIUS, px(4.0));
-        assert_eq!(ACTION_BUTTON_SIZE, px(24.0));
+        assert_eq!(ButtonSize::S.height(), px(24.0));
         assert_eq!(ACTION_OFFSET, px(12.0));
     }
 

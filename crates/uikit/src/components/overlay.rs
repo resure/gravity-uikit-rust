@@ -4,33 +4,46 @@
 //! drawers and sheets) and `Portal/` (content that is torn out of the normal layout flow and
 //! painted on top of everything else).
 //!
-//! # Portals in GPUI
-//!
-//! The web `Portal` appends its children to `document.body`, so they escape every scroll
-//! container and stacking context. GPUI has no DOM, so the port models a portal as a
-//! [`gpui::deferred`] + [`gpui::anchored`] layer:
-//!
-//! * [`gpui::deferred`] delays painting until after the whole element tree has been painted,
-//!   which also escapes the clipping mask of a scroll container;
-//! * [`gpui::anchored`] positions the layer in window coordinates.
-//!
-//! `window_layer` wraps those two elements and is the building block of [`crate::Modal`],
-//! [`crate::Drawer`], [`crate::Sheet`] and [`crate::Toaster`]. The floating components
-//! ([`crate::Popup`], [`crate::Popover`]) implement their own positioning element but use the
-//! same deferred-painting mechanism.
-//!
-//! The list of layer priorities below decides the stacking order of all overlays in a window
-//! (higher paints on top, mirroring the Gravity `z-index` scale).
+//! `window_layer` mounts overlays in window coordinates and preserves ordinary clipping inside
+//! each panel. Nested surfaces are drawn over their owning layer in the same GPUI deferred pass.
 
-use std::fmt;
+use std::{
+    fmt,
+    rc::{Rc, Weak},
+    sync::atomic::{AtomicIsize, Ordering},
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    AnyElement, App, Bounds, Deferred, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, RenderOnce, Styled, Window, anchored, deferred, div, point, prelude::*,
-    px,
+    AnyElement, App, Bounds, ElementId, FocusHandle, Global, Hsla, IntoElement, KeyDownEvent,
+    Keystroke, ParentElement, Pixels, RenderOnce, SharedString, Styled, Subscription, Window, div,
+    point, prelude::*, px,
 };
 
 use crate::theme::ActiveTheme;
+
+#[path = "overlay_layers.rs"]
+mod layers;
+
+pub(crate) use layers::{
+    InlineLayer, LayerArea, LayerFocus, defer_focused_layer, defer_layer, overlay_is_hidden,
+    scroll_element_offset, window_layer, with_hidden_overlay,
+};
+
+#[path = "overlay_tab_order.rs"]
+mod tab_order;
+
+pub(crate) use tab_order::{AnchoredTabOrder, on_anchored_tab};
+
+#[path = "overlay_motion.rs"]
+mod motion;
+
+pub(crate) use motion::{
+    FloatingMotion, MotionFrame, OverlayEasing, OverlayMotion, TransitionHandler, overlay_progress,
+};
+pub use motion::{
+    MotionPreference, OverlayTransition, prefers_reduced_motion, set_motion_preference,
+};
 
 /// Stacking priority of deferred overlay layers (higher paints on top).
 ///
@@ -42,7 +55,7 @@ pub mod layer {
     /// Modals: `z-index: 1000`.
     pub const MODAL: usize = 20;
     /// Drawers: `z-index: 990` (they sit below modals on the web).
-    pub const DRAWER: usize = 25;
+    pub const DRAWER: usize = 15;
     /// Sheets: `z-index: 100000`.
     pub const SHEET: usize = 30;
     /// Toasts: `z-index: 100000`.
@@ -84,6 +97,7 @@ pub enum OverlayBackground {
 /// ```
 #[derive(IntoElement)]
 pub struct Overlay {
+    id: Option<SharedString>,
     background: OverlayBackground,
     visible: bool,
     children: Vec<AnyElement>,
@@ -93,10 +107,17 @@ impl Overlay {
     /// An overlay with the given background style, hidden by default.
     pub fn new(background: OverlayBackground) -> Self {
         Self {
+            id: None,
             background,
             visible: false,
             children: Vec::new(),
         }
+    }
+
+    /// Give the overlay a stable identity for Gravity's 100 ms fade.
+    pub fn id(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     /// Toggles the visibility (Gravity `visible`, CSS `._visible`).
@@ -123,50 +144,129 @@ impl fmt::Debug for Overlay {
 }
 
 impl RenderOnce for Overlay {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let progress = if let Some(id) = &self.id {
+            let motion =
+                window.use_keyed_state(ElementId::NamedInteger(id.clone(), 0), cx, |_, _| {
+                    OverlayMotion::settled(self.visible)
+                });
+            let animate = !overlay_is_hidden();
+            let frame = motion.update(cx, |motion, _| {
+                motion.frame(
+                    self.visible,
+                    animate,
+                    Instant::now(),
+                    Duration::from_millis(100),
+                    OverlayEasing::Linear,
+                )
+            });
+            if frame.moving {
+                window.request_animation_frame();
+            }
+            frame.progress
+        } else if self.visible {
+            1.0
+        } else {
+            0.0
+        };
+
         let theme = cx.theme();
         let background = match self.background {
             OverlayBackground::Base => {
                 let mut color = Hsla::from(theme.color.base_background);
-                color.a = 0.8;
+                color.a *= 0.8;
                 color
             }
             OverlayBackground::Float => {
                 let mut color = Hsla::from(theme.color.base_float);
-                color.a = 0.8;
+                color.a *= 0.8;
                 color
             }
             OverlayBackground::Veil => theme.color.sfx_veil.into(),
         };
 
-        div()
+        let visible = self.visible || progress > 0.0;
+        let overlay = div()
             .absolute()
             .inset_0()
             .flex()
             .items_center()
             .justify_center()
-            .when(self.visible, |this| {
-                this.child(div().absolute().inset_0().bg(background))
-                    .children(self.children)
-            })
+            .when(visible, |overlay| overlay.occlude().opacity(progress))
+            .when(!visible, Styled::hidden)
+            .child(div().absolute().inset_0().bg(background))
+            .child(div().children(self.children));
+        if let Some(id) = self.id {
+            overlay.id(id).into_any_element()
+        } else {
+            overlay.into_any_element()
+        }
     }
 }
 
-/// Wraps `child` into a deferred, window-filling layer that paints above the app.
-///
-/// This is the GPUI equivalent of Gravity's `Portal`: the returned element is positioned at
-/// the window origin with the size of the current viewport and is painted after the regular
-/// element tree (see [`gpui::deferred`]), so it is not clipped by scroll containers.
-///
-/// `priority` selects the stacking order; use the constants in [`layer`].
-pub(crate) fn window_layer(window: &Window, priority: usize, child: impl IntoElement) -> Deferred {
-    let viewport = window.viewport_size();
-    deferred(
-        anchored()
-            .position(point(px(0.0), px(0.0)))
-            .child(div().w(viewport.width).h(viewport.height).child(child)),
-    )
-    .with_priority(priority)
+/// Paint content outside its parent's layout and clip, while retaining its scoped theme.
+#[derive(IntoElement)]
+pub struct Portal {
+    id: SharedString,
+    container: Option<Bounds<Pixels>>,
+    disabled: bool,
+    children: Vec<AnyElement>,
+}
+
+impl Portal {
+    /// Mount content in the window's portal layer.
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            container: None,
+            disabled: false,
+            children: Vec::new(),
+        }
+    }
+
+    /// Use a container's measured window-space bounds instead of the default window viewport.
+    pub fn container(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.container = Some(bounds);
+        self
+    }
+
+    /// Keep the content in its normal layout (Gravity `disablePortal`).
+    pub fn disable_portal(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl ParentElement for Portal {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Portal {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.disabled {
+            div()
+                .id(ElementId::NamedInteger(self.id, 1))
+                .children(self.children)
+                .into_any_element()
+        } else {
+            let focus = window
+                .use_keyed_state(ElementId::NamedInteger(self.id.clone(), 1), cx, |_, cx| {
+                    cx.focus_handle()
+                })
+                .read(cx)
+                .clone();
+            layers::portal_layer(
+                self.id,
+                layer::POPUP,
+                self.container.unwrap_or_else(|| viewport_bounds(window)),
+                focus,
+                self.children,
+            )
+            .into_any_element()
+        }
+    }
 }
 
 /// The bounds of the whole window, used to center modal surfaces.
@@ -177,64 +277,250 @@ pub(crate) fn viewport_bounds(window: &Window) -> Bounds<Pixels> {
     }
 }
 
-/// State kept in the window across frames to move focus into an overlay when it opens and to
-/// restore it when the overlay closes.
-#[derive(Clone)]
-pub(crate) struct OverlayFocusState {
-    /// Focus handle of the focusable surface of the overlay.
-    pub focus_handle: FocusHandle,
-    /// The focus that was active before the overlay opened.
-    previous_focus: Option<FocusHandle>,
-    /// Whether the overlay was open during the previous frame.
-    was_open: bool,
+#[derive(Clone, Default)]
+pub(crate) struct OverlayFocusOptions {
+    pub trap: bool,
+    pub initial: Option<FocusHandle>,
+    pub return_to: OverlayFocusReturn,
 }
 
-/// Ensures the overlay surface owns focus while the overlay is open and returns its
-/// [`FocusHandle`].
-///
-/// On the frame the overlay opens the previously focused handle is remembered and the overlay
-/// surface receives focus; on the frame it closes focus is given back. The handlers are stored
-/// in window keyed state under `id` so stateless [`RenderOnce`] components can use this.
-///
-/// The surface must call [`gpui::Styled::track_focus`] with the returned handle for the focus
-/// to be observable, and be focusable (a [`gpui::KeyDownEvent`] listener on it handles Escape).
+#[derive(Clone, Default)]
+pub(crate) enum OverlayFocusReturn {
+    #[default]
+    Previous,
+    Target(FocusHandle),
+    None,
+}
+
+impl OverlayFocusReturn {
+    pub(super) fn restore_previous(enabled: bool) -> Self {
+        if enabled { Self::Previous } else { Self::None }
+    }
+
+    pub(super) fn resolve(&self, previous: Option<FocusHandle>) -> Option<FocusHandle> {
+        match self {
+            Self::Previous => previous,
+            Self::Target(target) => Some(target.clone()),
+            Self::None => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct OverlayScope {
+    pub surface: FocusHandle,
+    pub area: LayerArea,
+    pub guards: Option<Rc<FocusGuards>>,
+}
+
+struct OverlayFocusState {
+    scope: OverlayScope,
+    previous: Option<FocusHandle>,
+    was_visible: bool,
+    was_active: bool,
+}
+
+pub(crate) struct FocusGuards {
+    pub before: FocusHandle,
+    pub after: FocusHandle,
+    pub tab_group: isize,
+    surface: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
+
+static NEXT_TAB_GROUP: AtomicIsize = AtomicIsize::new(isize::MAX / 2);
+
+fn next_tab_group() -> isize {
+    NEXT_TAB_GROUP.fetch_sub(1, Ordering::Relaxed)
+}
+
+impl FocusGuards {
+    pub(super) fn new(surface: &FocusHandle, window: &mut Window, cx: &mut App) -> Rc<Self> {
+        let before = cx.focus_handle().tab_stop(true).tab_index(isize::MIN);
+        let after = cx.focus_handle().tab_stop(true).tab_index(isize::MAX);
+        let subscriptions = [
+            Self::wrap(&before, &after, surface, true, window, cx),
+            Self::wrap(&after, &before, surface, false, window, cx),
+        ];
+        let guards = Rc::new(Self {
+            before,
+            after,
+            tab_group: next_tab_group(),
+            surface: surface.clone(),
+            _subscriptions: subscriptions,
+        });
+        let live = &mut cx.default_global::<TabGuards>().0;
+        live.retain(|entry| entry.strong_count() > 0);
+        live.push(Rc::downgrade(&guards));
+        guards
+    }
+
+    pub(super) fn has_focus(&self, window: &Window) -> bool {
+        self.before.is_focused(window) || self.after.is_focused(window)
+    }
+
+    fn wrap(
+        guard: &FocusHandle,
+        other: &FocusHandle,
+        surface: &FocusHandle,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Subscription {
+        let boundary = guard.clone();
+        let other = other.clone();
+        let surface = surface.clone();
+        window.on_focus_in(guard, cx, move |window, _| {
+            if !boundary.is_focused(window) {
+                return;
+            }
+            Self::cycle(window, &boundary, &other, &surface, backwards);
+        })
+    }
+
+    fn cycle(
+        window: &mut Window,
+        boundary: &FocusHandle,
+        other: &FocusHandle,
+        surface: &FocusHandle,
+        backwards: bool,
+    ) {
+        window.focus(other);
+        step_focus(window, backwards);
+        if other.is_focused(window) || boundary.is_focused(window) {
+            window.focus(surface);
+        }
+    }
+}
+
+#[derive(Default)]
+struct TabGuards(Vec<Weak<FocusGuards>>);
+
+impl Global for TabGuards {}
+
+/// Advances Tab focus through anchored overlays and wraps inside a modal overlay.
+/// Applications with their own Tab key handler can use this in place of GPUI's focus traversal.
+pub fn traverse_focus(window: &mut Window, cx: &App, backwards: bool) {
+    if tab_order::traverse(window, cx, backwards) {
+        window.prevent_default();
+    } else {
+        step_modal_focus(window, cx, backwards);
+    }
+}
+
+fn step_modal_focus(window: &mut Window, cx: &App, backwards: bool) {
+    step_focus(window, backwards);
+    let Some(live) = cx.try_global::<TabGuards>() else {
+        return;
+    };
+    for guards in live.0.iter().filter_map(Weak::upgrade) {
+        let (boundary, other) = if backwards {
+            (&guards.before, &guards.after)
+        } else {
+            (&guards.after, &guards.before)
+        };
+        if boundary.is_focused(window) {
+            FocusGuards::cycle(window, boundary, other, &guards.surface, backwards);
+            break;
+        }
+    }
+}
+
+fn step_focus(window: &mut Window, backwards: bool) {
+    if backwards {
+        window.focus_prev();
+    } else {
+        window.focus_next();
+    }
+}
+
 pub(crate) fn sync_overlay_focus(
     id: impl Into<ElementId>,
     open: bool,
+    options: OverlayFocusOptions,
     window: &mut Window,
     cx: &mut App,
-) -> FocusHandle {
+) -> OverlayScope {
+    sync_overlay_focus_when(id, open, open, options, window, cx)
+}
+
+pub(super) fn sync_overlay_focus_when(
+    id: impl Into<ElementId>,
+    visible: bool,
+    active: bool,
+    options: OverlayFocusOptions,
+    window: &mut Window,
+    cx: &mut App,
+) -> OverlayScope {
+    let hidden = overlay_is_hidden();
+    let visible = visible && !hidden;
+    let active = active && !hidden;
     let state = window.use_keyed_state(id, cx, |_, cx| OverlayFocusState {
-        focus_handle: cx.focus_handle(),
-        previous_focus: None,
-        was_open: false,
+        scope: OverlayScope {
+            surface: cx.focus_handle(),
+            area: LayerArea::default(),
+            guards: None,
+        },
+        previous: None,
+        was_visible: false,
+        was_active: false,
     });
-    let mut snapshot = state.read(cx).clone();
-    let handle = snapshot.focus_handle.clone();
-
-    if open && !snapshot.was_open {
-        snapshot.previous_focus = window.focused(cx);
-        snapshot.was_open = true;
-        state.update(cx, |state, _| *state = snapshot);
-        window.focus(&handle);
-    } else if !open && snapshot.was_open {
-        let previous = snapshot.previous_focus.take();
-        snapshot.was_open = false;
-        state.update(cx, |state, _| *state = snapshot);
-        if let Some(previous) = previous {
-            if !previous.is_focused(window) {
-                window.focus(&previous);
-            }
+    state.update(cx, |state, cx| {
+        if active && options.trap && state.scope.guards.is_none() {
+            state.scope.guards = Some(FocusGuards::new(&state.scope.surface, window, cx));
         }
-    }
 
-    handle
+        let mut scope = state.scope.clone();
+        if !active || !options.trap {
+            scope.guards = None;
+        }
+
+        if visible && !state.was_visible {
+            state.previous = window.focused(cx);
+        }
+        if active && !state.was_active {
+            let focused_inside = state.was_visible
+                && (scope.surface.contains_focused(window, cx)
+                    || scope.area.contains_focus(window, cx));
+            if !focused_inside {
+                window.focus(options.initial.as_ref().unwrap_or(&scope.surface));
+            }
+        } else if !visible && state.was_visible {
+            let previous = state.previous.take();
+            let in_scope = scope.surface.contains_focused(window, cx)
+                || scope.area.contains_focus(window, cx)
+                || state
+                    .scope
+                    .guards
+                    .as_ref()
+                    .is_some_and(|guards| guards.has_focus(window));
+
+            if in_scope {
+                if let Some(target) = options.return_to.resolve(previous) {
+                    window.focus(&target);
+                } else {
+                    window.blur();
+                }
+            }
+            scope.area.clear();
+        }
+        if !active || !options.trap {
+            state.scope.guards = None;
+        }
+        state.was_visible = visible;
+        state.was_active = active;
+        scope
+    })
 }
 
 /// Whether `event` is the bare Escape keystroke that dismisses overlays.
 pub(crate) fn is_escape(event: &KeyDownEvent) -> bool {
-    let modifiers = event.keystroke.modifiers;
-    event.keystroke.key == "escape"
+    is_escape_key(&event.keystroke)
+}
+
+pub(super) fn is_escape_key(keystroke: &Keystroke) -> bool {
+    let modifiers = keystroke.modifiers;
+    keystroke.key == "escape"
         && !modifiers.control
         && !modifiers.alt
         && !modifiers.shift

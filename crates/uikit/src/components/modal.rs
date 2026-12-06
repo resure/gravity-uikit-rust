@@ -9,8 +9,8 @@
 //! * `--g-modal-width/height/min-*/max-*` sizing, with a 20px window margin
 //!   (`$modal-default-margin`);
 //! * controlled [`Modal::open`], dismissal via [`Modal::on_close`] (Escape and, optionally, a
-//!   backdrop click) and focus management: the surface takes focus when the modal opens and the
-//!   previously focused element gets it back when the modal closes.
+//!   backdrop click) and focus management: the surface takes focus after entering and the
+//!   previously focused element gets it back after the modal exits.
 //!
 //! The layer is painted by a deferred window-level draw, so a modal rendered anywhere in the
 //! element tree (even inside a scroll container) covers the whole window and is not clipped.
@@ -32,32 +32,117 @@
 //!
 //! # Deviations from the web component
 //!
-//! * Enter/leave transitions and `keepMounted` are omitted (GPUI overlays render instantly).
-//! * `FloatingOverlay`'s body scroll lock, the focus guards and the visually-hidden dismiss
-//!   button are omitted; instead the modal surface is focusable and owns Escape.
-//! * Nested focus trapping across stacked modals is not implemented; each open modal restores
-//!   the focus it saw when it opened.
+//! * The desktop fade is ported. GPUI has no whole-element scale transform for the opening surface.
+//! * The modal traps Tab and Shift+Tab and restores focus by default when it closes.
+//! * The web visually-hidden dismiss button is omitted.
 //! * ARIA props and the `container`/`disablePortal` props have no GPUI equivalent.
 
-use std::{fmt, rc::Rc};
+use std::{
+    cell::RefCell,
+    fmt,
+    rc::{Rc, Weak},
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    AnyElement, App, ElementId, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    RenderOnce, Window, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, ElementId, FocusHandle, Global, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, RenderOnce, ScrollHandle, Window, div, point, prelude::*, px,
 };
 
 use crate::components::button::{Button, ButtonSize, ButtonView};
-use crate::components::overlay::{is_escape, layer, sync_overlay_focus, window_layer};
+use crate::components::overlay::{
+    FloatingMotion, OverlayEasing, OverlayFocusOptions, OverlayFocusReturn, OverlayScope,
+    OverlayTransition, TransitionHandler, is_escape, is_escape_key, layer, overlay_is_hidden,
+    prefers_reduced_motion, sync_overlay_focus_when, window_layer,
+};
+use crate::components::scrollbar::{
+    horizontal_scroll_origin, overlay_scroll, scroll_handle_on_wheel, scroll_panel_on_key,
+    two_axis_scroll_region,
+};
 use crate::icons::IconName;
-use crate::theme::ActiveTheme;
+use crate::theme::{
+    ActiveTheme, DEFAULT_MODAL_BORDER_RADIUS, DEFAULT_MODAL_MARGIN, Direction, direction, is_mobile,
+};
 
 /// Gravity's default margin between the modal surface and the window edges
 /// (`$modal-default-margin: 20px`).
-pub const MODAL_MARGIN: Pixels = px(20.0);
+pub const MODAL_MARGIN: Pixels = DEFAULT_MODAL_MARGIN;
 /// Gravity's default modal border radius (`$modal-default-border-radius`).
-pub const MODAL_BORDER_RADIUS: Pixels = px(5.0);
+pub const MODAL_BORDER_RADIUS: Pixels = DEFAULT_MODAL_BORDER_RADIUS;
 
-type CloseHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+const FADE_DURATION: Duration = Duration::from_millis(150);
+
+type CloseHandler = Rc<dyn Fn(ModalCloseReason, &mut Window, &mut App) + 'static>;
+
+#[derive(Default)]
+struct ModalState {
+    motion: FloatingMotion,
+    visible: bool,
+    engaged: bool,
+    opening_escape: Option<(OverlayScope, CloseHandler)>,
+    outer_scroll_direction: Option<Direction>,
+    panel_scroll_direction: Option<Direction>,
+}
+
+impl ModalState {
+    fn sync(&mut self, visible: bool, open: bool, moving: bool) -> bool {
+        self.engaged = visible && (self.engaged || (open && !moving));
+        let was_visible = std::mem::replace(&mut self.visible, visible);
+        visible && !was_visible
+    }
+}
+
+#[derive(Default)]
+struct ModalStack(Vec<(AnyWindowHandle, Weak<RefCell<ModalState>>)>);
+
+impl Global for ModalStack {}
+
+impl ModalStack {
+    fn push(modal: &Rc<RefCell<ModalState>>, window: &Window, cx: &mut App) {
+        if !cx.has_global::<Self>() {
+            cx.intercept_keystrokes(|event, window, cx| {
+                if !is_escape_key(&event.keystroke) {
+                    return;
+                }
+                let dismiss =
+                    Self::top(window, cx).and_then(|modal| modal.borrow().opening_escape.clone());
+                if let Some((scope, handler)) = dismiss
+                    && !scope.surface.contains_focused(window, cx)
+                    && !scope.area.contains_focus(window, cx)
+                {
+                    handler(ModalCloseReason::EscapeKey, window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .detach();
+        }
+        let entries = &mut cx.default_global::<Self>().0;
+        entries.retain(|(_, entry)| {
+            entry
+                .upgrade()
+                .is_some_and(|entry| !Rc::ptr_eq(&entry, modal) && entry.borrow().visible)
+        });
+        entries.push((window.window_handle(), Rc::downgrade(modal)));
+    }
+
+    fn top(window: &Window, cx: &App) -> Option<Rc<RefCell<ModalState>>> {
+        cx.try_global::<Self>()?
+            .0
+            .iter()
+            .rev()
+            .filter(|(owner, _)| *owner == window.window_handle())
+            .filter_map(|(_, modal)| modal.upgrade())
+            .find(|modal| modal.borrow().visible)
+    }
+}
+
+/// Why an open modal asked its caller to close it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModalCloseReason {
+    EscapeKey,
+    OutsidePress,
+    CloseButton,
+}
 
 /// A centered Gravity modal dialog.
 #[derive(IntoElement)]
@@ -71,9 +156,19 @@ pub struct Modal {
     height: Option<Pixels>,
     min_height: Option<Pixels>,
     max_height: Option<Pixels>,
+    margin: Option<Pixels>,
+    radius: Option<Pixels>,
     dismissible: bool,
     close_on_escape: bool,
     close_button: bool,
+    scrollable: bool,
+    mobile: Option<bool>,
+    keep_mounted: bool,
+    disable_transition: bool,
+    on_transition: Option<TransitionHandler>,
+    initial_focus: Option<FocusHandle>,
+    focus_surface: bool,
+    return_focus: OverlayFocusReturn,
     children: Vec<AnyElement>,
 }
 
@@ -101,9 +196,19 @@ impl Modal {
             height: None,
             min_height: None,
             max_height: None,
+            margin: None,
+            radius: None,
             dismissible: true,
             close_on_escape: true,
             close_button: false,
+            scrollable: false,
+            mobile: None,
+            keep_mounted: false,
+            disable_transition: false,
+            on_transition: None,
+            initial_focus: None,
+            focus_surface: false,
+            return_focus: OverlayFocusReturn::Previous,
             children: Vec::new(),
         }
     }
@@ -116,7 +221,15 @@ impl Modal {
 
     /// Called when the modal wants to close (Escape, backdrop click or the close button).
     /// The modal does not close itself — update [`Modal::open`] and re-render.
-    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn on_close(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close_with_reason(move |_, window, cx| handler(window, cx))
+    }
+
+    /// Receives the user's dismissal reason (Gravity's `onOpenChange` reason).
+    pub fn on_close_with_reason(
+        mut self,
+        handler: impl Fn(ModalCloseReason, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_close = Some(Rc::new(handler));
         self
     }
@@ -152,8 +265,21 @@ impl Modal {
     }
 
     /// The maximum content height (Gravity `--g-modal-max-height`).
+    /// A desktop panel taller than the window can scroll inside the surrounding overlay.
     pub fn max_height(mut self, max_height: impl Into<Pixels>) -> Self {
         self.max_height = Some(max_height.into());
+        self
+    }
+
+    /// Override the space around the surface (Gravity `--g-modal-margin`).
+    pub fn margin(mut self, margin: impl Into<Pixels>) -> Self {
+        self.margin = Some(margin.into());
+        self
+    }
+
+    /// Override the surface corner radius (Gravity `--g-modal-border-radius`).
+    pub fn radius(mut self, radius: impl Into<Pixels>) -> Self {
+        self.radius = Some(radius.into());
         self
     }
 
@@ -177,6 +303,67 @@ impl Modal {
         self.close_button = close_button;
         self
     }
+
+    /// Scroll within the surface (Gravity `contentOverflow="auto"`).
+    /// By default, the overlay scrolls around the full-sized surface.
+    pub fn scrollable(mut self, scrollable: bool) -> Self {
+        self.scrollable = scrollable;
+        self
+    }
+
+    /// Override the inherited mobile layout and bottom-entry transition.
+    pub fn mobile(mut self, mobile: bool) -> Self {
+        self.mobile = Some(mobile);
+        self
+    }
+
+    pub fn keep_mounted(mut self, keep_mounted: bool) -> Self {
+        self.keep_mounted = keep_mounted;
+        self
+    }
+
+    /// Skip entering and leaving animations (Gravity `disableTransition`).
+    pub fn disable_transition(mut self, disable_transition: bool) -> Self {
+        self.disable_transition = disable_transition;
+        self
+    }
+
+    /// Receives opening, opened, closing, and closed notifications.
+    pub fn on_transition(
+        mut self,
+        handler: impl Fn(OverlayTransition, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_transition = Some(Rc::new(handler));
+        self
+    }
+
+    /// Override the surface focus on open (Gravity `initialFocus`).
+    pub fn initial_focus(mut self, handle: FocusHandle) -> Self {
+        self.initial_focus = Some(handle);
+        self
+    }
+
+    pub(crate) fn focus_surface(mut self, focus_surface: bool) -> Self {
+        self.focus_surface = focus_surface;
+        self
+    }
+
+    /// Override the focus target on close (Gravity `returnFocus`).
+    pub fn return_focus(mut self, handle: FocusHandle) -> Self {
+        self.return_focus = OverlayFocusReturn::Target(handle);
+        self
+    }
+
+    /// Set to `false` to skip focus restoration on close (Gravity `returnFocus={false}`).
+    pub fn restore_focus(mut self, enabled: bool) -> Self {
+        self.return_focus = OverlayFocusReturn::restore_previous(enabled);
+        self
+    }
+
+    pub(super) fn focus_return(mut self, policy: OverlayFocusReturn) -> Self {
+        self.return_focus = policy;
+        self
+    }
 }
 
 impl ParentElement for Modal {
@@ -197,92 +384,358 @@ impl RenderOnce for Modal {
             height,
             min_height,
             max_height,
+            margin,
+            radius,
             dismissible,
             close_on_escape,
             close_button,
+            scrollable,
+            mobile,
+            keep_mounted,
+            disable_transition,
+            on_transition,
+            initial_focus,
+            focus_surface,
+            return_focus,
             children,
         } = self;
 
-        let focus_handle = sync_overlay_focus(
-            ElementId::Name(format!("{id}-focus").into()),
+        let mobile = mobile.unwrap_or_else(|| is_mobile(cx));
+        let direction = direction(cx);
+        let scrollable = scrollable || mobile;
+        let hidden_by_ancestor = overlay_is_hidden();
+        let keep_mounted = keep_mounted || (hidden_by_ancestor && open);
+        let open = open && !hidden_by_ancestor;
+        let state = window
+            .use_keyed_state(ElementId::Name(format!("{id}-modal").into()), cx, |_, _| {
+                Rc::new(RefCell::new(ModalState::default()))
+            })
+            .read(cx)
+            .clone();
+        let animated = !hidden_by_ancestor && !disable_transition;
+        let frame = state.borrow_mut().motion.update(
             open,
+            animated,
+            Instant::now(),
+            FADE_DURATION,
+            OverlayEasing::EaseOut,
+        );
+        let progress = frame.progress;
+        let moving = frame.moving;
+        let motion = state.clone();
+        frame.schedule(window, move |_| motion.borrow_mut().motion.ready_to_open());
+        frame.notify(on_transition, window, cx);
+        let visible = open || moving;
+        let (became_visible, engaged) = {
+            let mut state = state.borrow_mut();
+            let became_visible = state.sync(visible, open, moving);
+            (became_visible, state.engaged)
+        };
+        let focus = sync_overlay_focus_when(
+            ElementId::Name(format!("{id}-focus").into()),
+            visible,
+            engaged,
+            OverlayFocusOptions {
+                trap: true,
+                initial: initial_focus,
+                return_to: return_focus,
+            },
             window,
             cx,
         );
-
-        if !open {
+        state.borrow_mut().opening_escape = if open && !engaged && close_on_escape {
+            on_close.clone().map(|handler| (focus.clone(), handler))
+        } else {
+            None
+        };
+        if became_visible {
+            ModalStack::push(&state, window, cx);
+        }
+        if open && focus_surface {
+            window.focus(&focus.surface);
+        }
+        if !visible && !keep_mounted {
+            let mut state = state.borrow_mut();
+            state.outer_scroll_direction = None;
+            state.panel_scroll_direction = None;
             return div().into_any_element();
         }
+        let (outer_direction, panel_direction) = if visible {
+            let mut state = state.borrow_mut();
+            (
+                std::mem::replace(
+                    &mut state.outer_scroll_direction,
+                    (!mobile).then_some(direction),
+                ),
+                std::mem::replace(
+                    &mut state.panel_scroll_direction,
+                    scrollable.then_some(direction),
+                ),
+            )
+        } else {
+            (None, None)
+        };
 
-        let theme = cx.theme();
+        let (outer_scroll, outer_scrollbar) = overlay_scroll(&id, window, cx);
         let viewport = window.viewport_size();
-        let max_window_width = viewport.width - MODAL_MARGIN * 2.0;
-        let max_window_height = viewport.height - MODAL_MARGIN * 2.0;
-
-        let mut surface = div()
-            .id(ElementId::Name(format!("{id}-surface").into()))
-            .occlude()
-            .track_focus(&focus_handle)
+        let outer_gutters = if mobile {
+            Default::default()
+        } else {
+            outer_scrollbar.reserved_scrollbars()
+        };
+        let outer_width = (viewport.width - outer_gutters.width).max(Pixels::ZERO);
+        let outer_height = (viewport.height - outer_gutters.height).max(Pixels::ZERO);
+        let panel_scroll = scrollable.then(|| overlay_scroll(&format!("{id}-panel"), window, cx));
+        let theme = cx.theme();
+        let style = &theme.modal;
+        let desktop = |value| if mobile { None } else { value };
+        let margin = margin.unwrap_or(if mobile { Pixels::ZERO } else { style.margin });
+        let radius = radius.unwrap_or(if mobile {
+            Pixels::ZERO
+        } else {
+            style.border_radius
+        });
+        let available_width = (outer_width - margin * 2.0).max(Pixels::ZERO);
+        let available_height = (viewport.height - margin * 2.0).max(Pixels::ZERO);
+        let resolve_width =
+            |length: crate::theme::ModalLength| length.resolve(viewport, available_width);
+        let resolve_height =
+            |length: crate::theme::ModalLength| length.resolve(viewport, available_height);
+        let width = width.or(desktop(style.width).map(resolve_width));
+        let min_width = min_width.or_else(|| {
+            if scrollable {
+                None
+            } else {
+                style.min_width.map(resolve_width)
+            }
+        });
+        let max_width = max_width.or(style.max_width.map(resolve_width));
+        let height = height.or(desktop(style.height).map(resolve_height));
+        let min_height = min_height.or(desktop(style.min_height).map(resolve_height));
+        let max_height = max_height.or(desktop(style.max_height).map(resolve_height));
+        let width = width.or_else(|| mobile.then_some(viewport.width));
+        let (min_width, max_width) = if scrollable {
+            let max_width = max_width.unwrap_or(available_width).min(available_width);
+            (min_width.map(|min| min.min(max_width)), Some(max_width))
+        } else {
+            let max_width = max_width.map(|max| min_width.map_or(max, |min| max.max(min)));
+            (min_width, max_width)
+        };
+        let max_height = match (mobile, scrollable) {
+            (true, _) => Some(max_height.unwrap_or(available_height).min(available_height)),
+            (false, true) => Some(max_height.unwrap_or(available_height)),
+            _ => max_height,
+        };
+        let min_height = if mobile {
+            min_height.map(|min| min.min(available_height))
+        } else {
+            min_height
+        };
+        let max_height = max_height.map(|max| min_height.map_or(max, |min| max.max(min)));
+        let height = if mobile {
+            Some(
+                height
+                    .unwrap_or(viewport.height)
+                    .min(max_height.unwrap_or(viewport.height))
+                    .max(min_height.unwrap_or(Pixels::ZERO)),
+            )
+        } else {
+            height
+        };
+        let content = div()
+            .id(ElementId::Name(format!("{id}-surface-content").into()))
             .relative()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .m(MODAL_MARGIN)
-            .rounded(MODAL_BORDER_RADIUS)
-            .bg(theme.color.base_modal)
-            .max_w(max_window_width)
-            .max_h(max_window_height)
-            .when_some(width, |this, width| this.w(width))
-            .when_some(min_width, |this, width| this.min_w(width))
-            .when_some(max_width, |this, width| this.max_w(width))
-            .when_some(height, |this, height| this.h(height))
-            .when_some(min_height, |this, height| this.min_h(height))
-            .when_some(max_height, |this, height| this.max_h(height))
             .children(children);
+
+        let mut surface = if let Some((scroll, scrollbar)) = panel_scroll {
+            let wheel_scroll = scroll.clone();
+            let key_scroll = scroll.clone();
+            let key_focus = focus.surface.clone();
+            let origin = horizontal_scroll_origin(&scroll, panel_direction, direction);
+            let content =
+                content
+                    .track_scroll(&scroll)
+                    .on_scroll_wheel(move |event, window, cx| {
+                        scroll_handle_on_wheel(&wheel_scroll, event, window, cx);
+                    });
+            two_axis_scroll_region(content, scroll, scrollbar, theme, direction, radius)
+                .id(ElementId::Name(format!("{id}-surface").into()))
+                .max_w_full()
+                .on_key_down(move |event, window, cx| {
+                    scroll_modal_on_key(&key_scroll, &key_focus, event, window, cx)
+                })
+                .child(origin)
+        } else {
+            content
+        }
+        .flex_shrink_0()
+        .overflow_hidden()
+        .rounded(radius)
+        .bg(theme.color.base_modal)
+        .when_some(max_width, |surface, width| surface.max_w(width))
+        .when_some(width, |surface, width| surface.w(width))
+        .when_some(min_width, |surface, width| surface.min_w(width))
+        .when_some(height, |surface, height| surface.h(height))
+        .when_some(min_height, |surface, height| surface.min_h(height))
+        .when_some(max_height, |surface, height| surface.max_h(height))
+        .block_mouse_except_scroll()
+        .track_focus(&focus.surface)
+        .when(mobile, |surface| {
+            let reveal = if prefers_reduced_motion(cx) {
+                f32::from(open)
+            } else {
+                progress
+            };
+            surface.top(height.unwrap_or(viewport.height) * (1.0 - reveal))
+        })
+        .when(!open, |surface| {
+            surface
+                .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
+        });
 
         if close_button {
             let on_close = on_close.clone();
             surface = surface.child(
-                div().absolute().top(px(12.0)).right(px(16.0)).child(
-                    Button::icon(format!("{id}-close"), IconName::Xmark)
-                        .view(ButtonView::Flat)
-                        .size(ButtonSize::L)
-                        .on_click(move |_, window, cx| {
-                            if let Some(handler) = on_close.as_ref() {
-                                handler(window, cx);
-                            }
-                        }),
-                ),
+                div()
+                    .absolute()
+                    .top(px(12.0))
+                    .when_else(
+                        direction == Direction::Rtl,
+                        |button| button.left(px(16.0)),
+                        |button| button.right(px(16.0)),
+                    )
+                    .child(
+                        Button::icon(format!("{id}-close"), IconName::Xmark)
+                            .view(ButtonView::Flat)
+                            .size(ButtonSize::L)
+                            .on_click(move |_, window, cx| {
+                                if let Some(handler) = on_close.as_ref() {
+                                    handler(ModalCloseReason::CloseButton, window, cx);
+                                }
+                            }),
+                    ),
             );
         }
 
-        if let Some(handler) = on_close.clone() {
-            if close_on_escape {
-                surface = surface.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if is_escape(event) {
-                        handler(window, cx);
-                    }
-                });
-            }
+        if open
+            && close_on_escape
+            && let Some(handler) = on_close.clone()
+        {
+            surface = surface.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if is_escape(event)
+                    && ModalStack::top(window, cx).is_some_and(|top| Rc::ptr_eq(&top, &state))
+                {
+                    cx.stop_propagation();
+                    handler(ModalCloseReason::EscapeKey, window, cx);
+                }
+            });
         }
 
-        let mut backdrop = div()
+        let mut veil = div()
             .id(ElementId::Name(format!("{id}-backdrop").into()))
-            .size_full()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme.color.sfx_veil);
+        if open
+            && dismissible
+            && let Some(handler) = on_close
+        {
+            veil = veil.on_any_mouse_down(move |_, window, cx| {
+                cx.stop_propagation();
+                handler(ModalCloseReason::OutsidePress, window, cx);
+            });
+        }
+
+        let aligner = div()
+            .min_w(outer_width)
+            .min_h(outer_height)
+            .when(mobile, |aligner| aligner.h(viewport.height))
+            .when(scrollable, |aligner| aligner.w_full())
+            .p(margin)
             .flex()
+            .flex_shrink_0()
             .items_center()
             .justify_center()
-            .bg(theme.color.sfx_veil);
-        if dismissible {
-            if let Some(handler) = on_close {
-                backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    handler(window, cx);
-                });
-            }
-        }
-
-        window_layer(window, layer::MODAL, backdrop.child(surface)).into_any_element()
+            .child(surface);
+        let key_scroll = outer_scroll.clone();
+        let key_focus = focus.surface.clone();
+        let content = div()
+            .id(ElementId::Name(format!("{id}-scroll").into()))
+            .flex()
+            .items_start()
+            .when(!mobile, |content| {
+                let mut content = content
+                    .overflow_scroll()
+                    .track_scroll(&outer_scroll)
+                    .on_key_down(move |event, window, cx| {
+                        scroll_modal_on_key(&key_scroll, &key_focus, event, window, cx)
+                    });
+                content.style().allow_concurrent_scroll = Some(true);
+                content
+            })
+            .child(aligner);
+        let content = if mobile {
+            content.size_full().into_any_element()
+        } else {
+            let origin = horizontal_scroll_origin(&outer_scroll, outer_direction, direction);
+            two_axis_scroll_region(
+                content,
+                outer_scroll,
+                outer_scrollbar,
+                theme,
+                direction,
+                Pixels::ZERO,
+            )
+            .size_full()
+            .child(origin)
+            .into_any_element()
+        };
+        let backdrop = div()
+            .size_full()
+            .opacity(progress)
+            .child(veil)
+            .child(content);
+        window_layer(id, layer::MODAL, Some(focus), backdrop)
+            .hide(!visible)
+            .into_any_element()
     }
+}
+
+fn scroll_modal_on_key(
+    scroll: &ScrollHandle,
+    focus: &FocusHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    scroll_panel_on_key(scroll, event, window, cx);
+    if !focus.is_focused(window) {
+        return;
+    }
+    let key = &event.keystroke;
+    let maximum = scroll.max_offset().width;
+    if maximum <= Pixels::ZERO || key.modifiers.modified() {
+        return;
+    }
+    let step = match key.key.as_str() {
+        "left" => px(40.0),
+        "right" => px(-40.0),
+        _ => return,
+    };
+    let current = scroll.offset();
+    let target = (current.x + step).clamp(-maximum, Pixels::ZERO);
+    if target == current.x {
+        return;
+    }
+    scroll.set_offset(point(target, current.y));
+    window.prevent_default();
+    window.refresh();
+    cx.stop_propagation();
 }
 
 #[cfg(test)]
@@ -296,5 +749,26 @@ mod tests {
         assert!(modal.dismissible);
         assert!(modal.close_on_escape);
         assert!(!modal.close_button);
+    }
+
+    #[test]
+    fn modal_focus_lasts_from_completed_entry_through_exit() {
+        let mut focus = ModalState::default();
+        assert!(focus.sync(true, true, true));
+        assert!(!focus.engaged);
+        assert!(!focus.sync(true, false, true));
+        assert!(!focus.engaged);
+        assert!(!focus.sync(true, true, true));
+        assert!(!focus.engaged);
+        assert!(!focus.sync(true, true, false));
+        assert!(focus.engaged);
+        assert!(!focus.sync(true, false, true));
+        assert!(focus.engaged);
+        assert!(!focus.sync(true, true, true));
+        assert!(focus.engaged);
+        assert!(!focus.sync(false, false, false));
+        assert!(!focus.engaged);
+        assert!(focus.sync(true, true, false));
+        assert!(focus.engaged);
     }
 }

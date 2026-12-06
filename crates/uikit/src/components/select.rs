@@ -1,4 +1,4 @@
-//! Gravity [`Select`] — a single/multiple select with an anchored option popup.
+//! Gravity [`Select`] — an option popup or bottom sheet for single and multiple selection.
 //!
 //! Ports `@gravity-ui/uikit` v8.3.0 `src/components/Select/`: `Select.tsx`,
 //! `components/SelectControl/` (`SelectControl.scss`, `.g-select-control`), `components/SelectClear/`
@@ -44,63 +44,109 @@
 //!
 //! # State and keyboard
 //!
-//! Like the web component the value is controlled (`value` + `on_change`); unlike it, the open
-//! state and the filter string are owned by the component in window keyed state (the same pattern
-//! as [`crate::Popover`]): [`Select::default_open`] is applied on the first render and
-//! [`Select::on_open_change`] reports changes. The component owns one [`TextInputState`] per id for
+//! Selection starts empty unless initialized with [`Select::default_value`] or controlled with
+//! [`Select::value`]. [`Select::default_open`] sets initial visibility and [`Select::on_open_change`]
+//! reports changes. In a mobile theme scope, the options appear in a bottom sheet with XL rows.
+//! The component owns one [`TextInputState`] per id for
 //! the filter field, so editing, selection and IME work exactly like in [`crate::TextInput`].
 //!
 //! * Clicking the control toggles the popup; a click outside or Escape closes it (the [`Popup`]
 //!   handles both); the selected value is applied by clicking an option or pressing Enter.
-//! * With the popup closed the control handles Enter/Space (open) and ArrowDown/ArrowUp (open and
-//!   highlight the first/last option); with it open ArrowUp/Down move the highlight, Home/End jump,
-//!   Enter applies the highlighted option and Escape closes.
+//! * Opening highlights the first selected, enabled option or the first enabled option. The list
+//!   keeps the highlight in view when opening and navigating with the keyboard.
+//! * Enter, Space and ArrowUp/Down open the popup. While open ArrowUp/Down move the highlight,
+//!   PageUp/PageDown move ten options, Home/End jump from the trigger and Escape closes. Enter
+//!   applies the highlighted option. In plain lists, typing jumps to a matching prefix without
+//!   changing the selection. Repeated letters cycle through matches, and a pause resets the search.
 //! * Hover moves the highlight, so Enter applies what the mouse points at. Single select closes
 //!   the popup on apply, multiple select stays open (like the web component) and toggles options.
-//! * `filterable` selects focus the filter field when the popup opens, so typing filters the list
-//!   immediately; the arrow/Enter keys are handled by the list-level handler after the input.
+//! * The desktop popup focuses the filter when it opens. The mobile sheet keeps focus on its
+//!   content until the user enters the filter. Arrow and Enter keys navigate and apply options.
+//! * [`Select::virtualization`] enables viewport-based rendering for long lists. Its threshold
+//!   counts options before filtering, without group headers. Use [`SelectOption::height`] for
+//!   custom content that needs a taller row.
+//! * Overflowing lists use the scrollbar width and colors from Gravity's scrollbar mixin.
+//! * [`Select::loading`] appends a loader, and [`Select::on_load_more`] observes it for paging.
+//! * The surrounding theme direction controls inline placement and the reading order of controls.
+//!   Use [`Select::inline`] when the desktop popup should stay inside an ancestor's clip.
 //!
 //! # Deviations from the web component
 //!
-//! * **No virtualization / async loading.** The whole filtered list is laid out; `loading`,
-//!   `onLoadMore`, `renderOption` and the rest of the render-prop surface are replaced by the
-//!   [`SelectOption`] builder (label, optional icon and description, custom content). The list
-//!   scrolls inside the popup.
-//! * **No `pin`, `renderControl`, `renderPopup`, hidden form input, `errorPlacement="inside"`,
-//!   mobile `Sheet` and ARIA props**: the desktop component always renders the `round-round`
-//!   control, the error message below the control (the web default `"outside"`), and lists
-//!   options inline.
-//! * The popup width follows its content; the web `sameWidthMiddleware` (min width = control
-//!   width) is approximated by [`Select::popup_width`] / the natural content width, because GPUI
-//!   cannot size a deferred panel from the anchor's measured width.
+//! * Option render props are replaced by the [`SelectOption`] builder (label, optional icon and
+//!   description, custom content).
+//! * Hidden HTML form fields and ARIA properties are browser-specific.
+//! * A virtualized popup follows the control width with a 100px minimum. Without virtualization
+//!   the popup follows its content with the trigger width as a minimum. [`Select::popup_width`] and
+//!   [`Select::match_popup_width`] set the width explicitly.
 //! * The web `Select` can be used with `children` (`<Select.Option>`); here options and groups are
 //!   builder values.
 //! * The web `Select` keeps a `filter`/`onFilterChange` controlled pair; the port owns the filter
 //!   in keyed state (call [`Select::on_filter_change`] to observe it).
-//! * The web `hasClear` clear button is focusable with its own outline; the port paints it as a
-//!   mouse target (the whole control is the keyboard target).
 
+use std::cell::Cell;
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ElementId, Entity, FocusHandle, FontWeight, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::*,
-    px,
+    AnyElement, App, Axis, Bounds, ClickEvent, DispatchPhase, ElementId, Entity, FocusHandle,
+    FontWeight, Hsla, IntoElement, KeyboardButton, Keystroke, MouseButton, MouseExitEvent,
+    MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Styled, TextAlign,
+    Window, canvas, div, point, prelude::*, px, relative,
 };
 
+use super::list::{Typeahead, matches_typeahead};
+use super::list_virtualizer::{
+    VirtualRow, VirtualRowKind, VirtualizationScope, capture_virtualization_scope,
+};
+use crate::components::alert::{Alert, AlertSize, AlertTheme};
+use crate::components::list::{
+    ListSelectionMode, SelectionGesture, SelectionRange, SelectionRow, update_selection,
+};
+use crate::components::loader::Loader;
+use crate::components::overlay::{OverlayEasing, OverlayMotion, OverlayTransition};
+use crate::components::popover::{Popover, PopoverTrigger};
 use crate::components::popup::{Popup, PopupPlacement};
-use crate::components::text_input::{TextInput, TextInputSize, TextInputState};
+use crate::components::scroll_container::{ScrollAxes, container_scrollbar, track_scroll_input};
+use crate::components::scrollbar::ScrollbarState;
+use crate::components::sheet::{SHEET_MAX_HEIGHT_COEFFICIENT, SHEET_TOP_BAR_HEIGHT, Sheet};
+use crate::components::text_input::{
+    Down, SelectDown, SelectUp, Submit, TextInput, TextInputPin, TextInputSize, TextInputState, Up,
+};
+use crate::components::virtualizer::{nearest_scroll_offset, reveal_measured_row};
 use crate::icons::{Icon, IconName};
-use crate::styling::{h_flex, keyed_focus_handle, v_flex};
-use crate::theme::{ActiveTheme, Theme, control_heights, spacing};
+use crate::styling::{
+    RoundCorners, h_flex, keyboard_focus_ring, keyboard_focus_visible, keyed_focus_handle, v_flex,
+};
+use crate::theme::{ActiveTheme, Theme, control_heights, direction, is_mobile, spacing};
 use crate::typography::{Text, TextColor, TextVariant};
+
+const POPUP_VIEWPORT_PADDING: Pixels = px(10.0);
+const POPUP_CROSS_OFFSET: Pixels = px(1.0);
+const TRIGGER_PRESS_DURATION: Duration = Duration::from_millis(100);
+const TRIGGER_PRESSED_SCALE: f32 = 0.96;
 
 type SelectHandler = Rc<dyn Fn(&[SharedString], &mut Window, &mut App) + 'static>;
 type OpenChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 type FilterChangeHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+type LoadMoreHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+type OptionSelectHandler = Rc<dyn Fn(SharedString, bool, &mut Window, &mut App)>;
 type OptionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
-type OptionHighlightHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App) + 'static>;
+type OptionFilter = Box<dyn Fn(&SelectOption, &str) -> bool>;
+type SelectionRenderer = Box<dyn FnOnce(&[SharedString], &[SharedString], &App) -> AnyElement>;
+type CounterRenderer = Box<dyn FnOnce(usize, bool, &App) -> Option<AnyElement>>;
+type PopupRenderer = Box<dyn FnOnce(SelectPopupParts, &App) -> AnyElement>;
+
+const OPTIONS_PER_PAGE: usize = 10;
+
+fn range_key(stroke: &Keystroke, multiple: bool) -> bool {
+    let mods = stroke.modifiers;
+    multiple
+        && mods.shift
+        && !(mods.alt || mods.control || mods.platform || mods.function)
+        && matches!(stroke.key.as_str(), "up" | "down")
+}
 
 /// The size of the select control, mirroring Gravity's `SelectSize` (`s`/`m`/`l`/`xl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -266,6 +312,16 @@ impl SelectView {
     }
 }
 
+/// Placement of a validation message (Gravity `errorPlacement`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectErrorPlacement {
+    /// Shows the message below the control.
+    #[default]
+    Outside,
+    /// Shows a focusable warning icon that opens the message in a popover.
+    Inside,
+}
+
 /// The width strategy of the control.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum SelectWidth {
@@ -291,6 +347,7 @@ pub struct SelectOption {
     icon: Option<IconName>,
     description: Option<SharedString>,
     disabled: bool,
+    height: Option<Pixels>,
 }
 
 impl fmt::Debug for SelectOption {
@@ -315,6 +372,7 @@ impl SelectOption {
             icon: None,
             description: None,
             disabled: false,
+            height: None,
         }
     }
 
@@ -335,6 +393,23 @@ impl SelectOption {
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
+    }
+
+    /// A fixed row height, corresponding to Gravity's `getOptionHeight`.
+    pub fn height(mut self, height: impl Into<Pixels>) -> Self {
+        self.height = valid_row_height(height.into());
+        self
+    }
+
+    fn row_height(&self, size: SelectSize) -> Pixels {
+        self.height.unwrap_or_else(|| {
+            size.height()
+                + if self.description.is_some() {
+                    size.row_line_height()
+                } else {
+                    Pixels::ZERO
+                }
+        })
     }
 
     /// Disabled options cannot be selected.
@@ -367,6 +442,7 @@ impl SelectOption {
 pub struct SelectGroup {
     title: SharedString,
     options: Vec<SelectOption>,
+    height: Option<Pixels>,
 }
 
 impl SelectGroup {
@@ -375,6 +451,7 @@ impl SelectGroup {
         Self {
             title: title.into(),
             options: Vec::new(),
+            height: None,
         }
     }
 
@@ -387,6 +464,12 @@ impl SelectGroup {
     /// Appends several options.
     pub fn options(mut self, options: impl IntoIterator<Item = SelectOption>) -> Self {
         self.options.extend(options);
+        self
+    }
+
+    /// A fixed header or separator height, corresponding to Gravity's `getOptionGroupHeight`.
+    pub fn height(mut self, height: impl Into<Pixels>) -> Self {
+        self.height = valid_row_height(height.into());
         self
     }
 
@@ -419,9 +502,115 @@ impl From<SelectGroup> for SelectEntry {
 
 /// A row of the rendered option list (after filtering).
 enum SelectRow {
-    GroupHeader { title: SharedString, first: bool },
-    Separator,
+    GroupHeader {
+        title: SharedString,
+        first: bool,
+        height: Option<Pixels>,
+    },
+    Separator(Option<Pixels>),
     Option(SelectOption),
+    Loading,
+}
+
+impl SelectRow {
+    fn apply_estimate(&mut self, scope: &VirtualizationScope) {
+        match self {
+            Self::GroupHeader { title, height, .. } => {
+                *height = height.or_else(|| {
+                    scope.estimate(VirtualRow {
+                        kind: VirtualRowKind::Section,
+                        key: None,
+                        title: Some(title),
+                        description: None,
+                    })
+                });
+            }
+            Self::Option(option) => {
+                option.height = option.height.or_else(|| {
+                    scope.estimate(VirtualRow {
+                        kind: VirtualRowKind::Item,
+                        key: Some(&option.value),
+                        title: Some(&option.label),
+                        description: option
+                            .description
+                            .as_ref()
+                            .map(|description| description.as_ref()),
+                    })
+                });
+            }
+            Self::Loading => {}
+            Self::Separator(height) => {
+                *height = height.or_else(|| {
+                    scope.estimate(VirtualRow {
+                        kind: VirtualRowKind::Section,
+                        key: None,
+                        title: None,
+                        description: None,
+                    })
+                });
+            }
+        }
+    }
+
+    fn height(&self, size: SelectSize) -> Pixels {
+        match self {
+            Self::GroupHeader { first, height, .. } => {
+                height.unwrap_or(size.height() + if *first { Pixels::ZERO } else { spacing::X2 })
+            }
+            Self::Separator(height) => height.unwrap_or(spacing::X2 + px(1.0)),
+            Self::Option(option) => option.row_height(size),
+            Self::Loading => size.height(),
+        }
+    }
+}
+
+fn valid_row_height(height: Pixels) -> Option<Pixels> {
+    (f32::from(height).is_finite() && height > Pixels::ZERO).then_some(height)
+}
+
+struct SelectRowWindow {
+    range: Range<usize>,
+    height: Pixels,
+    scroll_top: Pixels,
+    leading: Pixels,
+    trailing: Pixels,
+}
+
+impl SelectRowWindow {
+    fn new(
+        offsets: &[Pixels],
+        max_height: Pixels,
+        scroll_top: Pixels,
+        reveal: Option<usize>,
+        overscan: usize,
+    ) -> Self {
+        let count = offsets.len() - 1;
+        let total_height = offsets[count] + spacing::X2;
+        let height = total_height.min(max_height);
+        let scroll_top = if let Some(index) = reveal {
+            let start = offsets[index] + spacing::X1;
+            let end = offsets[index + 1] + spacing::X1;
+            nearest_scroll_offset(start, end, scroll_top, height)
+        } else {
+            scroll_top
+        };
+        let scroll_top = scroll_top.clamp(Pixels::ZERO, total_height - height);
+        let start = offsets[1..]
+            .partition_point(|end| *end <= scroll_top - spacing::X1)
+            .saturating_sub(overscan);
+        let end = offsets[..count]
+            .partition_point(|start| *start < scroll_top + height - spacing::X1)
+            .saturating_add(overscan)
+            .min(count);
+
+        Self {
+            range: start..end,
+            height,
+            scroll_top,
+            leading: offsets[start],
+            trailing: offsets[count] - offsets[end],
+        }
+    }
 }
 
 /// The visual style of a rendered option row.
@@ -471,30 +660,119 @@ fn row_colors(theme: &Theme, selected: bool, highlighted: bool, disabled: bool) 
 
 struct SelectState {
     open: bool,
+    closing_on_mobile: Option<bool>,
+    owned_value: Vec<SharedString>,
+    selection_range: Option<SelectionRange>,
     filter: String,
     highlighted: Option<SharedString>,
-    /// Whether the initial highlight of a `default_open` popup has been applied.
+    typeahead: Typeahead,
     initialized: bool,
+    reveal_highlighted: bool,
+    scroll: ScrollHandle,
+    scrollbar: Rc<ScrollbarState>,
     input: Entity<TextInputState>,
+    trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    trigger_held: bool,
+    trigger_motion: OverlayMotion,
+    open_width: Pixels,
+    loading_visible: Cell<bool>,
+}
+
+/// Viewport-based option rendering corresponding to Gravity's `ListVirtualizer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectVirtualization {
+    /// The minimum option count before filtering. The default is zero.
+    pub min_items_count: usize,
+    /// The number of extra rows to render on each side of the viewport. The default is five.
+    pub overscan: usize,
+}
+
+impl Default for SelectVirtualization {
+    fn default() -> Self {
+        Self {
+            min_items_count: 0,
+            overscan: 5,
+        }
+    }
+}
+
+impl SelectVirtualization {
+    fn applies_to(self, entries: &[SelectEntry]) -> bool {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                SelectEntry::Option(_) => 1,
+                SelectEntry::Group(group) => group.options.len(),
+            })
+            .sum::<usize>()
+            >= self.min_items_count
+    }
 }
 
 impl SelectState {
-    fn close(&mut self) {
+    fn close(&mut self, closing_on_mobile: Option<bool>) {
         self.open = false;
+        self.loading_visible.set(false);
+        self.closing_on_mobile = closing_on_mobile;
+        self.initialized = false;
+        self.typeahead = Typeahead::default();
+        if closing_on_mobile.is_some() {
+            return;
+        }
+        self.open_width = Pixels::ZERO;
         self.highlighted = None;
+        self.selection_range = None;
         self.filter.clear();
+        self.reveal_highlighted = false;
+        self.scroll = ScrollHandle::new();
+        self.scrollbar = Rc::default();
     }
+}
+
+#[derive(Clone, Copy)]
+enum PopupWidth {
+    Auto,
+    MatchControl,
+    Fixed(Pixels),
+}
+
+/// Built-in Select elements available to a custom popup renderer.
+pub struct SelectPopupParts {
+    pub filter: Option<AnyElement>,
+    pub list: AnyElement,
+    dismiss: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl SelectPopupParts {
+    /// Returns a handler that closes the Select popup.
+    pub fn dismiss_handler(&self) -> impl Fn(&mut Window, &mut App) + 'static {
+        let dismiss = self.dismiss.clone();
+        move |window, cx| dismiss(window, cx)
+    }
+}
+
+#[derive(Default)]
+struct SelectCustomization {
+    trigger: Option<AnyElement>,
+    clear_icon: Option<IconName>,
+    render_selection: Option<SelectionRenderer>,
+    render_counter: Option<CounterRenderer>,
+    render_popup: Option<PopupRenderer>,
+    filter_option: Option<OptionFilter>,
+    hide_selection: bool,
 }
 
 /// A Gravity select: a control with a popup list of options.
 ///
-/// The selected values are controlled (`value` + `on_change`); the open state and the filter are
-/// internal (see the [module docs](self)).
+/// The selection can be controlled with `value` and `on_change`. The open state and filter are
+/// internal.
 #[derive(IntoElement)]
 pub struct Select {
     id: SharedString,
     entries: Vec<SelectEntry>,
-    value: Vec<SharedString>,
+    value: Option<Vec<SharedString>>,
+    default_value: Vec<SharedString>,
+    mobile: Option<bool>,
     multiple: bool,
     placeholder: Option<SharedString>,
     label: Option<SharedString>,
@@ -504,16 +782,23 @@ pub struct Select {
     filterable: bool,
     filter_placeholder: Option<SharedString>,
     error_message: Option<SharedString>,
+    error_placement: SelectErrorPlacement,
     hint: Option<SharedString>,
     view: SelectView,
+    pin: TextInputPin,
     size: SelectSize,
     width: SelectWidth,
-    popup_width: Option<Pixels>,
-    placement: PopupPlacement,
+    popup_width: PopupWidth,
+    inline: bool,
+    virtualization: Option<SelectVirtualization>,
+    loading: bool,
+    on_load_more: Option<LoadMoreHandler>,
+    placement: Option<PopupPlacement>,
     default_open: bool,
     on_change: Option<SelectHandler>,
     on_open_change: Option<OpenChangeHandler>,
     on_filter_change: Option<FilterChangeHandler>,
+    customization: Option<Box<SelectCustomization>>,
 }
 
 impl Select {
@@ -522,7 +807,9 @@ impl Select {
         Self {
             id: id.into(),
             entries: Vec::new(),
-            value: Vec::new(),
+            value: None,
+            default_value: Vec::new(),
+            mobile: None,
             multiple: false,
             placeholder: None,
             label: None,
@@ -532,16 +819,23 @@ impl Select {
             filterable: false,
             filter_placeholder: None,
             error_message: None,
+            error_placement: SelectErrorPlacement::Outside,
             hint: None,
             view: SelectView::Normal,
+            pin: TextInputPin::RoundRound,
             size: SelectSize::M,
             width: SelectWidth::Auto,
-            popup_width: None,
-            placement: PopupPlacement::BottomStart,
+            popup_width: PopupWidth::Auto,
+            inline: false,
+            virtualization: None,
+            loading: false,
+            on_load_more: None,
+            placement: None,
             default_open: false,
             on_change: None,
             on_open_change: None,
             on_filter_change: None,
+            customization: None,
         }
     }
 
@@ -584,7 +878,24 @@ impl Select {
 
     /// The selected values (Gravity controlled `value`).
     pub fn value(mut self, value: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
-        self.value = value.into_iter().map(Into::into).collect();
+        self.value = Some(value.into_iter().map(Into::into).collect());
+        self.default_value.clear();
+        self
+    }
+
+    /// Starts with these values and lets the select manage subsequent selections.
+    pub fn default_value(
+        mut self,
+        value: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) -> Self {
+        self.default_value = value.into_iter().map(Into::into).collect();
+        self.value = None;
+        self
+    }
+
+    /// Overrides the enclosing theme scope's mobile setting for the options sheet.
+    pub fn mobile(mut self, mobile: bool) -> Self {
+        self.mobile = Some(mobile);
         self
     }
 
@@ -643,6 +954,12 @@ impl Select {
         self
     }
 
+    /// Places validation below the control or behind its warning icon.
+    pub fn error_placement(mut self, placement: SelectErrorPlacement) -> Self {
+        self.error_placement = placement;
+        self
+    }
+
     /// A neutral note below the control (extension, like [`crate::TextInput::hint`]).
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
         self.hint = Some(hint.into());
@@ -652,6 +969,12 @@ impl Select {
     /// The border view (Gravity `view`).
     pub fn view(mut self, view: SelectView) -> Self {
         self.view = view;
+        self
+    }
+
+    /// Sets the control's corner and side-border treatment.
+    pub fn pin(mut self, pin: TextInputPin) -> Self {
+        self.pin = pin;
         self
     }
 
@@ -669,13 +992,32 @@ impl Select {
 
     /// A fixed width for the popup panel (the web `popupWidth`).
     pub fn popup_width(mut self, width: impl Into<Pixels>) -> Self {
-        self.popup_width = Some(width.into());
+        self.popup_width = PopupWidth::Fixed(width.into());
+        self
+    }
+
+    /// Sets the popup width to the measured width of the control.
+    pub fn match_popup_width(mut self) -> Self {
+        self.popup_width = PopupWidth::MatchControl;
+        self
+    }
+
+    /// Keeps the desktop popup inside the surrounding layout and clipping region
+    /// (Gravity `disablePortal`). Mobile options still open in a bottom sheet.
+    pub fn inline(mut self, inline: bool) -> Self {
+        self.inline = inline;
+        self
+    }
+
+    /// Enables viewport-based option rendering. The default lays out every filtered row.
+    pub fn virtualization(mut self, virtualization: SelectVirtualization) -> Self {
+        self.virtualization = Some(virtualization);
         self
     }
 
     /// The floating placement of the popup (default `bottom-start`, Gravity's default).
     pub fn placement(mut self, placement: PopupPlacement) -> Self {
-        self.placement = placement;
+        self.placement = Some(placement);
         self
     }
 
@@ -712,6 +1054,74 @@ impl Select {
         self
     }
 
+    /// Appends Gravity's loader below the options, including when the list is empty.
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// Runs when the loading indicator enters view after at least one option. Load the first page
+    /// from the application when there are no options yet.
+    pub fn on_load_more(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_load_more = Some(Rc::new(handler));
+        self
+    }
+
+    fn customization(&mut self) -> &mut SelectCustomization {
+        self.customization.get_or_insert_with(Box::default)
+    }
+
+    /// Replaces the visible trigger while Select retains focus and keyboard handling.
+    pub fn trigger(mut self, content: impl IntoElement) -> Self {
+        self.customization().trigger = Some(content.into_any_element());
+        self
+    }
+
+    /// Replaces the clear action's icon.
+    pub fn clear_icon(mut self, icon: IconName) -> Self {
+        self.customization().clear_icon = Some(icon);
+        self
+    }
+
+    /// Renders the selected values and their labels in the standard trigger.
+    pub fn render_selection(
+        mut self,
+        render: impl FnOnce(&[SharedString], &[SharedString], &App) -> AnyElement + 'static,
+    ) -> Self {
+        self.customization().render_selection = Some(Box::new(render));
+        self
+    }
+
+    /// Renders the counter for a multiple selection.
+    pub fn render_counter(
+        mut self,
+        render: impl FnOnce(usize, bool, &App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.customization().render_counter = Some(Box::new(render));
+        self
+    }
+
+    /// Arranges the built-in filter and list with caller-provided popup content.
+    pub fn render_popup(
+        mut self,
+        render: impl FnOnce(SelectPopupParts, &App) -> AnyElement + 'static,
+    ) -> Self {
+        self.customization().render_popup = Some(Box::new(render));
+        self
+    }
+
+    /// Overrides the matching rule for a nonempty filter.
+    pub fn filter_option(mut self, filter: impl Fn(&SelectOption, &str) -> bool + 'static) -> Self {
+        self.customization().filter_option = Some(Box::new(filter));
+        self
+    }
+
+    /// Hides the built-in selection treatment when option content draws its own indicators.
+    pub fn hide_option_selection(mut self, hide: bool) -> Self {
+        self.customization().hide_selection = hide;
+        self
+    }
+
     fn find_label(entries: &[SelectEntry], value: &str) -> Option<SharedString> {
         for entry in entries {
             match entry {
@@ -732,9 +1142,16 @@ impl Select {
         None
     }
 
-    fn build_rows(entries: Vec<SelectEntry>, filter: &str) -> Vec<SelectRow> {
+    fn build_rows(
+        entries: Vec<SelectEntry>,
+        filter: &str,
+        custom_filter: Option<&OptionFilter>,
+    ) -> Vec<SelectRow> {
         let needle = filter.trim().to_lowercase();
         let matches = |option: &SelectOption| {
+            if let Some(custom_filter) = custom_filter {
+                return filter.is_empty() || custom_filter(option, filter);
+            }
             needle.is_empty()
                 || option.label.to_lowercase().contains(&needle)
                 || option
@@ -755,12 +1172,13 @@ impl Select {
                         group.options.into_iter().filter(matches).collect();
                     if group.title.is_empty() {
                         if !rows.is_empty() && !visible.is_empty() {
-                            rows.push(SelectRow::Separator);
+                            rows.push(SelectRow::Separator(group.height));
                         }
                     } else if !visible.is_empty() {
                         rows.push(SelectRow::GroupHeader {
                             title: group.title,
                             first: rows.is_empty(),
+                            height: group.height,
                         });
                     }
                     for option in visible {
@@ -791,13 +1209,22 @@ impl fmt::Debug for Select {
 fn render_option_row(
     option: SelectOption,
     size: SelectSize,
+    virtualized: bool,
     multiple: bool,
     selected: bool,
     highlighted: bool,
-    on_select: Option<OptionHandler>,
-    on_highlight: Option<OptionHighlightHandler>,
+    rtl: bool,
+    on_select: Option<OptionSelectHandler>,
+    on_highlight: Option<OptionHandler>,
     theme: &Theme,
 ) -> AnyElement {
+    let row_height = option.row_height(size);
+    let fixed_height = virtualized || option.height.is_some();
+    let block_padding = if fixed_height {
+        ((row_height - size.row_line_height()) / 2.0).clamp(Pixels::ZERO, size.row_padding_block())
+    } else {
+        size.row_padding_block()
+    };
     let SelectOption {
         value,
         label,
@@ -805,30 +1232,27 @@ fn render_option_row(
         icon,
         description,
         disabled,
+        ..
     } = option;
     // A multiple select uses `selectionStyle="check"`: the check slot shows the selection and the
     // row keeps the plain (non-`base-selection`) background.
     let colors = row_colors(theme, selected && !multiple, highlighted, disabled);
-    let row_height = size.height()
-        + if description.is_some() {
-            size.row_line_height()
-        } else {
-            px(0.0)
-        };
     let mut row = h_flex()
         .id(ElementId::Name(format!("select-option-{value}").into()))
         .flex_shrink_0()
         .items_center()
+        .when(rtl, |row| row.flex_row_reverse().text_right())
         .w_full()
         .min_h(row_height)
-        .py(size.row_padding_block())
+        .py(block_padding)
         .px(size.row_padding_inline())
         .rounded(size.row_radius(theme))
         .bg(colors.background)
         .text_color(colors.text)
-        .font_family(theme.font_sans)
+        .font_family(theme.body_font())
         .text_size(size.row_variant().metrics(theme).font_size)
-        .line_height(size.row_line_height());
+        .line_height(size.row_line_height())
+        .when(fixed_height, |row| row.h(row_height).overflow_hidden());
 
     // Multiple selection: the `selectionStyle="check"` slot (always reserved, brand check mark
     // when selected), followed by the row's normal content.
@@ -848,7 +1272,9 @@ fn render_option_row(
                 .justify_center()
                 .w(size.controls_size())
                 .h(size.controls_size())
-                .mr(px(8.0))
+                .my(-block_padding)
+                .when(rtl, |slot| slot.ml(spacing::X2))
+                .when(!rtl, |slot| slot.mr(spacing::X2))
                 .child(check),
         );
     }
@@ -857,7 +1283,8 @@ fn render_option_row(
         row = row.child(
             h_flex()
                 .flex_shrink_0()
-                .mr(px(8.0))
+                .when(rtl, |slot| slot.ml(spacing::X2))
+                .when(!rtl, |slot| slot.mr(spacing::X2))
                 .child(Icon::new(icon).size(px(16.0))),
         );
     }
@@ -894,14 +1321,16 @@ fn render_option_row(
         row = row.cursor_pointer();
         if let Some(on_select) = on_select {
             let option_value = value.clone();
-            row = row.on_click(move |_event, window, cx| {
-                on_select(option_value.clone(), window, cx);
+            row = row.on_click(move |event, window, cx| {
+                on_select(option_value.clone(), event.modifiers().shift, window, cx);
             });
         }
         if let Some(on_highlight) = on_highlight {
             let option_value = value.clone();
             row = row.on_hover(move |hovered, window, cx| {
-                on_highlight(hovered.then(|| option_value.clone()), window, cx);
+                if *hovered {
+                    on_highlight(option_value.clone(), window, cx);
+                }
             });
         }
         let hover_background = colors.background_hover;
@@ -918,6 +1347,8 @@ fn render_group_header(
     title: &SharedString,
     size: SelectSize,
     first: bool,
+    fixed_height: Option<Pixels>,
+    rtl: bool,
     theme: &Theme,
 ) -> AnyElement {
     let metrics = size.row_variant().metrics(theme);
@@ -927,17 +1358,26 @@ fn render_group_header(
         .relative()
         .flex()
         .items_center()
+        .when(rtl, |header| header.justify_end().text_right())
         .flex_shrink_0()
         .w_full()
         .min_h(size.height())
         .pt(block + extra)
         .pb(block)
         .px(size.row_padding_inline())
-        .font_family(theme.font_sans)
+        .font_family(theme.body_font())
         .text_size(metrics.font_size)
         .line_height(theme.typography.body_1.line_height)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.color.text_primary);
+        .text_color(theme.color.text_primary)
+        .when_some(fixed_height, |header, height| {
+            header
+                .min_h(height)
+                .h(height)
+                .pt(extra.min(height))
+                .pb(Pixels::ZERO)
+                .overflow_hidden()
+        });
     if !first {
         header = header.child(
             div()
@@ -952,13 +1392,99 @@ fn render_group_header(
     header.child(title.clone()).into_any_element()
 }
 
+fn render_loading_row(
+    id: &SharedString,
+    height: Option<Pixels>,
+    state: &Entity<SelectState>,
+    on_load_more: Option<LoadMoreHandler>,
+) -> impl IntoElement {
+    let indicator = h_flex()
+        .relative()
+        .h(px(20.0))
+        .w_full()
+        .items_center()
+        .justify_center()
+        .child(Loader::new(format!("{id}-loading")))
+        .when_some(on_load_more, |indicator, load_more| {
+            let state = state.downgrade();
+            indicator.child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let Some(state) = state.upgrade() else { return };
+                        let select = state.read(cx);
+                        let visible =
+                            select.open && bounds.intersects(&window.content_mask().bounds);
+                        let previously_visible = select.loading_visible.replace(visible);
+                        if visible && !previously_visible {
+                            let state = state.downgrade();
+                            let load_more = load_more.clone();
+                            window.defer(cx, move |window, cx| {
+                                if state.upgrade().is_some_and(|state| {
+                                    let select = state.read(cx);
+                                    select.open && select.loading_visible.get()
+                                }) {
+                                    load_more(window, cx);
+                                }
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+        });
+
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .py(spacing::X1)
+        .when_some(height, |row, height| row.h(height))
+        .child(indicator)
+}
+
+fn trigger_release_listener(state: Entity<SelectState>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            let release = move |cx: &mut App| {
+                if state.read(cx).trigger_held {
+                    state.update(cx, |state, cx| {
+                        state.trigger_held = false;
+                        cx.notify();
+                    });
+                }
+            };
+            let mouse_up = release.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    mouse_up(cx);
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    release(cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 impl RenderOnce for Select {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let direction = direction(cx);
+        let rtl = direction.is_rtl();
         let Self {
             id,
             entries,
             value,
+            default_value,
+            mobile,
             multiple,
             placeholder,
             label,
@@ -968,36 +1494,91 @@ impl RenderOnce for Select {
             filterable,
             filter_placeholder,
             error_message,
+            error_placement,
             hint,
             view,
+            pin,
             size,
             width,
             popup_width,
+            inline,
+            virtualization,
+            loading,
+            on_load_more,
             placement,
             default_open,
             on_change,
             on_open_change,
             on_filter_change,
+            customization,
         } = self;
+        let SelectCustomization {
+            trigger: custom_trigger,
+            clear_icon,
+            render_selection,
+            render_counter,
+            render_popup,
+            filter_option,
+            hide_selection,
+        } = customization
+            .map(|customization| *customization)
+            .unwrap_or_default();
+        let custom_control = custom_trigger.is_some();
+        let mobile = mobile.unwrap_or_else(|| is_mobile(cx));
 
+        let owned = value.is_none();
         let state: Entity<SelectState> = window.use_keyed_state(
             ElementId::Name(format!("{id}-select-state").into()),
             cx,
             |_, cx| SelectState {
                 open: default_open,
+                closing_on_mobile: None,
+                owned_value: default_value,
+                selection_range: None,
                 filter: String::new(),
                 highlighted: None,
+                typeahead: Typeahead::default(),
                 initialized: false,
+                reveal_highlighted: false,
+                scroll: ScrollHandle::new(),
+                scrollbar: Rc::default(),
                 input: cx.new(|cx| TextInputState::new(cx, "")),
+                trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+                trigger_held: false,
+                trigger_motion: OverlayMotion::default(),
+                open_width: Pixels::ZERO,
+                loading_visible: Cell::new(false),
             },
         );
-        let (open, filter, highlighted) = {
+        if state
+            .read(cx)
+            .closing_on_mobile
+            .is_some_and(|platform| platform != mobile)
+        {
+            let input = state.read(cx).input.clone();
+            state.update(cx, |state, _| state.close(None));
+            input.update(cx, |input, cx| input.set_value("", cx));
+        }
+        let (open, closing, filter, input, trigger_bounds, value) = {
             let state = state.read(cx);
-            (state.open, state.filter.clone(), state.highlighted.clone())
+            (
+                state.open && !disabled,
+                state.closing_on_mobile.is_some(),
+                state.filter.clone(),
+                state.input.clone(),
+                state.trigger_bounds.clone(),
+                value.unwrap_or_else(|| state.owned_value.clone()),
+            )
         };
-        let input = state.read(cx).input.clone();
         let filterable = filterable && !disabled;
         let enabled = !disabled;
+        let scope = virtualization
+            .is_none()
+            .then(capture_virtualization_scope)
+            .flatten();
+        let virtualization = virtualization
+            .or_else(|| scope.as_ref().map(|scope| scope.select()))
+            .filter(|config| config.applies_to(&entries));
 
         // The label of every selected value (the value itself when no option holds it).
         let selected_labels: Vec<SharedString> = value
@@ -1005,60 +1586,129 @@ impl RenderOnce for Select {
             .map(|value| Select::find_label(&entries, value).unwrap_or_else(|| value.clone()))
             .collect();
         // The option rows after the filter, and the enabled values in visual order.
-        let rows = Select::build_rows(entries, &filter);
-        let enabled_values: Vec<SharedString> = rows
+        let mut rows = Select::build_rows(entries, &filter, filter_option.as_ref());
+        if let Some(scope) = scope.filter(|_| virtualization.is_some()) {
+            for row in &mut rows {
+                row.apply_estimate(&scope);
+            }
+        }
+        let on_load_more = on_load_more.filter(|_| open && loading && !rows.is_empty());
+        if on_load_more.is_none() {
+            state.read(cx).loading_visible.set(false);
+        }
+        if loading {
+            rows.push(SelectRow::Loading);
+        }
+        let selection_rows: Rc<[SelectionRow]> = rows
             .iter()
             .filter_map(|row| match row {
-                SelectRow::Option(option) if !option.disabled => Some(option.value.clone()),
+                SelectRow::Option(option) => Some(SelectionRow {
+                    id: option.value.clone(),
+                    disabled: option.disabled,
+                }),
                 _ => None,
             })
             .collect();
+        let enabled_values: Vec<_> = selection_rows
+            .iter()
+            .filter(|row| !row.disabled)
+            .map(|row| row.id.clone())
+            .collect();
+        let searchable_labels = if filterable {
+            Vec::new()
+        } else {
+            rows.iter()
+                .filter_map(|row| match row {
+                    SelectRow::Option(option) if !option.disabled => Some(option.label.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         let enabled_values = Rc::new(enabled_values);
         let first_value = enabled_values.first().cloned();
         let last_value = enabled_values.last().cloned();
-        // A popup that starts open (`default_open`) gets the web component's initial cursor: the
-        // first enabled option.
-        if open && !state.read(cx).initialized {
-            let first_value = first_value.clone();
-            state.update(cx, |state, cx| {
-                state.initialized = true;
-                if state.highlighted.is_none() {
-                    state.highlighted = first_value;
+        let (just_opened, reveal_highlighted, highlighted, scroll, scrollbar) =
+            state.update(cx, |state, _| {
+                let just_opened = open && !state.initialized;
+                let mut reveal_highlighted = std::mem::take(&mut state.reveal_highlighted);
+                if open {
+                    state.initialized = true;
+                    let next = match state.highlighted.as_ref() {
+                        Some(current) if enabled_values.contains(current) => Some(current.clone()),
+                        Some(_) => first_value.clone(),
+                        None => enabled_values
+                            .iter()
+                            .find(|option| value.contains(option))
+                            .cloned()
+                            .or_else(|| first_value.clone()),
+                    };
+                    reveal_highlighted |= next != state.highlighted;
+                    state.highlighted = next;
                 }
-                cx.notify();
+                (
+                    just_opened,
+                    reveal_highlighted,
+                    state.highlighted.clone(),
+                    state.scroll.clone(),
+                    state.scrollbar.clone(),
+                )
             });
-        }
 
         // -- state transitions -------------------------------------------------------------
         let close = {
             let state = state.clone();
-            let input = input.clone();
             let on_open_change = on_open_change.clone();
             Rc::new(move |window: &mut Window, cx: &mut App| {
-                let was_open = state.read(cx).open;
+                if !state.read(cx).open {
+                    return;
+                }
                 state.update(cx, |state, cx| {
-                    state.close();
+                    state.close(Some(mobile));
                     cx.notify();
                 });
-                input.update(cx, |input, cx| input.set_value("", cx));
-                if was_open {
-                    if let Some(handler) = on_open_change.as_ref() {
-                        handler(false, window, cx);
-                    }
+                if let Some(handler) = on_open_change.as_ref() {
+                    handler(false, window, cx);
                 }
             })
         };
+        let finish_close = {
+            let state = state.downgrade();
+            let input = input.clone();
+            move |event, _: &mut Window, cx: &mut App| {
+                if event == OverlayTransition::Closed
+                    && let Some(state) = state.upgrade()
+                    && state.read(cx).closing_on_mobile == Some(mobile)
+                {
+                    state.update(cx, |state, cx| {
+                        state.close(None);
+                        cx.notify();
+                    });
+                    input.update(cx, |input, cx| input.set_value("", cx));
+                }
+            }
+        };
         let open_popup = {
             let state = state.clone();
+            let input = input.clone();
             let on_open_change = on_open_change.clone();
-            let first_value = first_value.clone();
             Rc::new(move |window: &mut Window, cx: &mut App| {
-                let was_open = state.read(cx).open;
+                let (was_open, was_closing) = {
+                    let state = state.read(cx);
+                    (state.open, state.closing_on_mobile.is_some())
+                };
                 state.update(cx, |state, cx| {
+                    if was_closing {
+                        state.close(None);
+                    }
+                    if !was_open {
+                        state.open_width = state.trigger_bounds.get().size.width;
+                    }
                     state.open = true;
-                    state.highlighted = first_value.clone();
                     cx.notify();
                 });
+                if was_closing {
+                    input.update(cx, |input, cx| input.set_value("", cx));
+                }
                 if !was_open {
                     if let Some(handler) = on_open_change.as_ref() {
                         handler(true, window, cx);
@@ -1079,49 +1729,79 @@ impl RenderOnce for Select {
             })
         };
         let current_value = Rc::new(value.clone());
-        let select = {
+        let select: OptionSelectHandler = {
             let close = close.clone();
             let on_change = on_change.clone();
             let value = current_value.clone();
-            Rc::new(
-                move |option_value: SharedString, window: &mut Window, cx: &mut App| {
-                    let mut next: Vec<SharedString> = value.as_ref().clone();
-                    if multiple {
-                        if let Some(index) = next.iter().position(|item| item == &option_value) {
-                            next.remove(index);
-                        } else {
-                            next.push(option_value);
-                        }
+            let state = state.clone();
+            Rc::new(move |option_value, extend, window, cx| {
+                if !enabled || !state.read(cx).open {
+                    return;
+                }
+                let Some(index) = selection_rows.iter().position(|row| row.id == option_value)
+                else {
+                    return;
+                };
+                let mode = if multiple {
+                    ListSelectionMode::Multiple
+                } else {
+                    ListSelectionMode::Single
+                };
+                let gesture = if extend {
+                    SelectionGesture::Extend(index)
+                } else {
+                    SelectionGesture::Toggle(index)
+                };
+                let next = state.update(cx, |state, cx| {
+                    let current = if owned {
+                        &state.owned_value
                     } else {
-                        next = vec![option_value];
+                        value.as_ref()
+                    };
+                    let next = update_selection(
+                        mode,
+                        &selection_rows,
+                        &mut state.selection_range,
+                        current,
+                        gesture,
+                    );
+                    if owned && let Some(next) = &next {
+                        state.owned_value.clone_from(next);
+                        cx.notify();
                     }
-                    if let Some(handler) = on_change.as_ref() {
-                        handler(&next, window, cx);
-                    }
-                    if !multiple {
-                        close(window, cx);
-                    }
-                },
-            )
+                    next
+                });
+                if let Some(next) = next
+                    && let Some(handler) = on_change.as_ref()
+                {
+                    handler(&next, window, cx);
+                }
+                if !multiple {
+                    close(window, cx);
+                }
+            })
         };
 
-        // -- the control -------------------------------------------------------------------
         let on_click_toggle = toggle.clone();
-        let on_click_select = select.clone();
         let on_hover_highlight = {
             let state = state.clone();
             Rc::new(
-                move |highlighted: Option<SharedString>, _window: &mut Window, cx: &mut App| {
+                move |highlighted: SharedString, _window: &mut Window, cx: &mut App| {
                     state.update(cx, |state, cx| {
-                        state.highlighted = highlighted;
+                        state.highlighted = Some(highlighted);
+                        state.reveal_highlighted = false;
                         cx.notify();
                     });
                 },
-            ) as OptionHighlightHandler
+            ) as OptionHandler
         };
 
         let control_focus_handle: Option<FocusHandle> = if enabled {
-            Some(keyed_focus_handle(ElementId::Name(format!("{id}-control").into()), window, cx).0)
+            Some(
+                keyed_focus_handle(ElementId::Name(format!("{id}-control").into()), window, cx)
+                    .0
+                    .tab_stop(true),
+            )
         } else {
             None
         };
@@ -1134,14 +1814,12 @@ impl RenderOnce for Select {
             } else {
                 c.text_primary.into()
             };
-            let border_color: Hsla = if disabled {
-                c.line_generic.into()
-            } else if error_message.is_some() {
+            let border_color: Hsla = if !disabled && error_message.is_some() {
                 c.line_danger.into()
-            } else if open {
-                c.line_generic_active.into()
             } else if view == SelectView::Clear {
                 Hsla::transparent_black()
+            } else if enabled && open {
+                c.line_generic_active.into()
             } else {
                 c.line_generic.into()
             };
@@ -1153,58 +1831,99 @@ impl RenderOnce for Select {
             (border_color, background, text_color)
         };
 
+        let trigger = trigger_bounds.get();
+        let can_animate = enabled && !custom_control && !crate::prefers_reduced_motion(cx);
+        let (scale, moving) = state.update(cx, |state, _| {
+            state.trigger_held &= can_animate;
+            let progress = state.trigger_motion.progress(
+                state.trigger_held,
+                can_animate,
+                Instant::now(),
+                TRIGGER_PRESS_DURATION,
+                OverlayEasing::EaseOut,
+            );
+            (
+                1.0 - (1.0 - TRIGGER_PRESSED_SCALE) * progress,
+                state.trigger_motion.is_transitioning(),
+            )
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+
         let control_metrics = size.control_variant().metrics(&theme);
-        let label_metrics = size.control_variant().metrics(&theme);
+        let text_end_padding = (size.padding_inline() - px(1.0)) * scale;
+        let (mut corners, mut remove_left, mut remove_right) =
+            pin.corners(size.filter_size(), &theme);
+        if rtl {
+            std::mem::swap(&mut corners.top_left, &mut corners.top_right);
+            std::mem::swap(&mut corners.bottom_left, &mut corners.bottom_right);
+            std::mem::swap(&mut remove_left, &mut remove_right);
+        }
+        corners.top_left *= scale;
+        corners.top_right *= scale;
+        corners.bottom_left *= scale;
+        corners.bottom_right *= scale;
         let mut control = h_flex()
             .id(ElementId::Name(format!("{id}-control").into()))
             .items_center()
+            .when(rtl, |control| control.flex_row_reverse().text_right())
             .flex_shrink_0()
-            .h(size.height())
-            .px(size.padding_inline())
+            .h(size.height() * scale)
+            .px(text_end_padding)
             .gap(px(0.0))
-            .rounded(size.radius(&theme))
-            .border_1()
+            .corners(corners)
+            .border(px(scale))
             .border_color(border_color)
+            .when(remove_left, |control| control.border_l_0())
+            .when(remove_right, |control| control.border_r_0())
             .bg(background)
+            .when(custom_control, |control| {
+                control
+                    .p_0()
+                    .border_0()
+                    .gap(px(6.0))
+                    .bg(Hsla::transparent_black())
+            })
             .text_color(text_color)
-            .font_family(theme.font_sans)
-            .text_size(control_metrics.font_size)
-            .line_height(control_metrics.line_height)
+            .font_family(theme.body_font())
+            .text_size(control_metrics.font_size * scale)
+            .line_height(control_metrics.line_height * scale)
             .when(enabled, |control| control.cursor_pointer())
             .when(!enabled, |control| control.cursor_default())
             .when_some(control_focus_handle.clone(), |control, handle| {
-                let focus_ring = if error_message.is_some() {
-                    theme.shadows.focus_ring_danger.clone()
+                let focus_color = if error_message.is_some() {
+                    theme.color.text_danger
                 } else {
-                    theme.shadows.focus_ring.clone()
+                    theme.color.line_focus
                 };
-                control
-                    .track_focus(&handle)
-                    .focus(move |control| control.shadow(focus_ring.clone()))
+                keyboard_focus_ring(
+                    control.track_focus(&handle),
+                    &handle,
+                    focus_color,
+                    px(-1.0),
+                    window,
+                    cx,
+                )
             });
 
         if enabled {
             let hover_background = theme.color.base_simple_hover;
             let hover_border = if error_message.is_some() {
                 theme.color.line_danger.into()
-            } else if open {
-                theme.color.line_generic_active.into()
             } else if view == SelectView::Clear {
                 Hsla::transparent_black()
+            } else if open {
+                theme.color.line_generic_active.into()
             } else {
                 theme.color.line_generic_hover.into()
             };
-            control = control
-                .hover(move |control| control.bg(hover_background).border_color(hover_border))
-                .on_mouse_down(MouseButton::Left, {
-                    let toggle = on_click_toggle.clone();
-                    move |_event, window, cx| toggle(window, cx)
-                });
+            if !custom_control {
+                control = control
+                    .hover(move |control| control.bg(hover_background).border_color(hover_border));
+            }
         }
 
-        // The keyboard handler: opens the popup from the control, moves the highlight and applies
-        // the highlighted option while open. The same handler is attached to the popup content
-        // (where the filter field lives), so navigation works in both focus locations.
         let on_key = {
             let state = state.clone();
             let open_popup = open_popup.clone();
@@ -1213,104 +1932,147 @@ impl RenderOnce for Select {
             let enabled_values = enabled_values.clone();
             let first_value = first_value.clone();
             let last_value = last_value.clone();
-            let filterable = filterable;
             Rc::new(
-                move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                    if event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    let key = event.keystroke.key.as_str();
+                move |key: &str, extend: bool, window: &mut Window, cx: &mut App| {
                     let (is_open, current) = {
                         let state = state.read(cx);
                         (state.open, state.highlighted.clone())
                     };
-                    let move_highlight = |cx: &mut App, target: Option<SharedString>| {
-                        state.update(cx, |state, cx| {
-                            state.highlighted = target;
-                            cx.notify();
-                        });
-                    };
-                    match key {
-                        "down" => {
-                            if is_open {
-                                let target = match &current {
-                                    Some(value) => enabled_values
-                                        .iter()
-                                        .position(|item| item == value)
-                                        .and_then(|index| enabled_values.get(index + 1).cloned())
-                                        .or_else(|| first_value.clone()),
-                                    None => first_value.clone(),
-                                };
-                                move_highlight(cx, target);
-                            } else {
-                                open_popup(window, cx);
-                            }
-                            cx.stop_propagation();
-                        }
-                        "up" => {
-                            if is_open {
-                                let target = match &current {
-                                    Some(value) => enabled_values
-                                        .iter()
-                                        .position(|item| item == value)
-                                        .and_then(|index| {
-                                            index
-                                                .checked_sub(1)
-                                                .map(|index| enabled_values[index].clone())
-                                        })
-                                        .or_else(|| last_value.clone()),
-                                    None => last_value.clone(),
-                                };
-                                move_highlight(cx, target);
-                            } else {
-                                open_popup(window, cx);
-                            }
-                            cx.stop_propagation();
-                        }
-                        "home" if is_open => {
-                            move_highlight(cx, first_value.clone());
-                            cx.stop_propagation();
-                        }
-                        "end" if is_open => {
-                            move_highlight(cx, last_value.clone());
-                            cx.stop_propagation();
-                        }
-                        "enter" => {
-                            if is_open {
-                                if let Some(value) = current {
-                                    select(value, window, cx);
-                                } else {
-                                    move_highlight(cx, first_value.clone());
-                                }
-                            } else {
-                                open_popup(window, cx);
-                            }
-                            cx.stop_propagation();
-                        }
-                        "space" if !is_open && !filterable => {
+                    if !is_open {
+                        if !extend && matches!(key, "up" | "down" | "enter" | "space") {
                             open_popup(window, cx);
                             cx.stop_propagation();
                         }
-                        "escape" if is_open => {
+                        return;
+                    }
+
+                    let current_index = || {
+                        current
+                            .as_ref()
+                            .and_then(|value| enabled_values.iter().position(|item| item == value))
+                    };
+                    let target = match key {
+                        "down" => current_index()
+                            .and_then(|index| enabled_values.get(index + 1).cloned())
+                            .or_else(|| {
+                                if extend {
+                                    current.clone()
+                                } else {
+                                    first_value.clone()
+                                }
+                            }),
+                        "up" => current_index()
+                            .and_then(|index| index.checked_sub(1))
+                            .map(|index| enabled_values[index].clone())
+                            .or_else(|| {
+                                if extend {
+                                    current.clone()
+                                } else {
+                                    last_value.clone()
+                                }
+                            }),
+                        "pagedown" => current_index()
+                            .map(|index| {
+                                enabled_values
+                                    [(index + OPTIONS_PER_PAGE).min(enabled_values.len() - 1)]
+                                .clone()
+                            })
+                            .or_else(|| first_value.clone()),
+                        "pageup" => current_index()
+                            .map(|index| {
+                                enabled_values[index.saturating_sub(OPTIONS_PER_PAGE)].clone()
+                            })
+                            .or_else(|| last_value.clone()),
+                        "home" => first_value.clone(),
+                        "end" => last_value.clone(),
+                        "enter" | "space" => {
+                            if let Some(value) = current {
+                                select(value, false, window, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                            first_value.clone()
+                        }
+                        "escape" => {
                             close(window, cx);
                             cx.stop_propagation();
+                            return;
                         }
-                        _ => {}
+                        _ => return,
+                    };
+                    if extend
+                        && target != current
+                        && let Some(target) = target.clone()
+                    {
+                        select(target, true, window, cx);
                     }
+                    state.update(cx, |state, cx| {
+                        state.highlighted = target;
+                        state.reveal_highlighted = true;
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
                 },
-            ) as Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>
+            )
         };
-        {
+        let on_typeahead = {
+            let state = state.clone();
+            let enabled_values = enabled_values.clone();
+            Rc::new(
+                move |stroke: &Keystroke, window: &mut Window, cx: &mut App| {
+                    if filterable || !state.read(cx).open {
+                        return false;
+                    }
+                    let now = Instant::now();
+                    let Some(ch) = state.read(cx).typeahead.character(stroke, now) else {
+                        return false;
+                    };
+                    state.update(cx, |state, cx| {
+                        let current = state.highlighted.as_ref().and_then(|value| {
+                            enabled_values.iter().position(|option| option == value)
+                        });
+                        if let Some(index) = state.typeahead.search(
+                            ch,
+                            now,
+                            current,
+                            searchable_labels.len(),
+                            |index, query| matches_typeahead(&searchable_labels[index], query),
+                        ) {
+                            state.highlighted = Some(enabled_values[index].clone());
+                            state.reveal_highlighted = true;
+                            cx.notify();
+                        }
+                    });
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    true
+                },
+            )
+        };
+        if let Some(focus) = control_focus_handle.clone() {
             let on_key = on_key.clone();
-            control = control.on_key_down(move |event, window, cx| on_key(event, window, cx));
+            let on_typeahead = on_typeahead.clone();
+            control = control.on_key_down(move |event, window, cx| {
+                let extend = range_key(&event.keystroke, multiple);
+                if focus.is_focused(window)
+                    && !on_typeahead(&event.keystroke, window, cx)
+                    && (extend || !event.keystroke.modifiers.modified())
+                {
+                    on_key(&event.keystroke.key, extend, window, cx);
+                }
+            });
         }
 
         // Label + value/placeholder.
-        let mut text = h_flex().items_center().min_w(px(0.0)).overflow_hidden();
+        let mut text = h_flex()
+            .items_center()
+            .when(rtl, |text| text.flex_row_reverse())
+            .min_w(px(0.0))
+            .overflow_hidden();
         if matches!(width, SelectWidth::Max | SelectWidth::Fixed(_)) {
             text = text.flex_1();
         }
-        if let Some(label) = label {
+        if let Some(label) = label.clone() {
             let label_color = if disabled {
                 theme.color.text_hint
             } else {
@@ -1319,21 +2081,33 @@ impl RenderOnce for Select {
             text = text.child(
                 div()
                     .flex_shrink_0()
-                    .mr(px(4.0))
+                    .when(rtl, |label| label.ml(spacing::X1 * scale))
+                    .when(!rtl, |label| label.mr(spacing::X1 * scale))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(label_color)
-                    .text_size(label_metrics.font_size)
+                    .text_size(control_metrics.font_size * scale)
                     .child(label),
             );
         }
         if has_value {
+            let content = render_selection
+                .map(|render| render(&value, &selected_labels, cx))
+                .unwrap_or_else(|| selected_labels.join(", ").into_any_element());
+            let padding = text_end_padding
+                + if disabled && has_clear {
+                    size.height() * scale
+                } else {
+                    Pixels::ZERO
+                };
             text = text.child(
                 div()
                     .min_w(px(0.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(selected_labels.join(", ")),
+                    .when(rtl, |text| text.pl(padding))
+                    .when(!rtl, |text| text.pr(padding))
+                    .child(content),
             );
         } else if let Some(placeholder) = placeholder {
             text = text.child(
@@ -1343,68 +2117,170 @@ impl RenderOnce for Select {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(theme.color.text_hint)
+                    .when(rtl, |text| text.pl(text_end_padding))
+                    .when(!rtl, |text| text.pr(text_end_padding))
                     .child(placeholder),
             );
         }
-        control = control.child(text);
+        control = match custom_trigger {
+            Some(content) => control.child(content),
+            None => control.child(text),
+        };
 
         // Counter (multiple selection).
-        if has_counter && multiple && !selected_labels.is_empty() {
-            let counter_color = if disabled {
-                theme.color.text_hint
+        if !custom_control && has_counter && multiple {
+            if let Some(render_counter) = render_counter {
+                control = control.children(render_counter(selected_labels.len(), disabled, cx));
             } else {
-                theme.color.text_primary
-            };
-            let count = selected_labels.len();
-            control = control.child(
-                h_flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .mx(spacing::X1)
-                    .h(size.counter_height())
-                    .min_w(size.counter_height())
-                    .rounded(size.counter_radius(&theme))
-                    .bg(theme.color.base_generic)
-                    .text_color(counter_color)
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .child(Text::new(count.to_string()).variant(TextVariant::Body1)),
-                    ),
-            );
+                let counter_color = if disabled {
+                    theme.color.text_hint
+                } else {
+                    theme.color.text_primary
+                };
+                let count = selected_labels.len();
+                let counter_metrics = TextVariant::Body1.metrics(&theme);
+                control = control.child(
+                    h_flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .mx(spacing::X1 * scale)
+                        .h(size.counter_height() * scale)
+                        .min_w(size.counter_height() * scale)
+                        .rounded(size.counter_radius(&theme) * scale)
+                        .bg(theme.color.base_generic)
+                        .text_color(counter_color)
+                        .child(
+                            div()
+                                .px(px(4.0) * scale)
+                                .text_size(counter_metrics.font_size * scale)
+                                .line_height(counter_metrics.line_height * scale)
+                                .child(count.to_string()),
+                        ),
+                );
+            }
         }
 
-        // Clear button.
-        if has_clear && has_value && enabled {
-            let clear_state = state.clone();
-            let clear_input = input.clone();
-            let on_change = on_change.clone();
-            control = control.child(
-                h_flex()
-                    .id(ElementId::Name(format!("{id}-clear").into()))
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .w(size.height())
-                    .h(size.height())
-                    .rounded(size.radius(&theme))
-                    .text_color(theme.color.text_secondary)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(theme.color.text_primary))
-                    .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-                        // The clear button sits inside the control: do not toggle the popup.
-                        cx.stop_propagation();
-                        clear_state.update(cx, |state, cx| {
-                            state.highlighted = None;
-                            cx.notify();
-                        });
-                        clear_input.update(cx, |input, cx| input.set_value("", cx));
-                        if let Some(handler) = on_change.as_ref() {
+        if has_clear && enabled {
+            let id = ElementId::Name(format!("{id}-clear").into());
+            let focus = keyed_focus_handle(id.clone(), window, cx).0;
+            if has_value {
+                let border = if keyboard_focus_visible(&focus, window, cx) {
+                    theme.color.line_generic_active.into()
+                } else {
+                    Hsla::transparent_black()
+                };
+                let clear = {
+                    let state = state.clone();
+                    let on_change = on_change.clone();
+                    Rc::new(move |window: &mut Window, cx: &mut App| {
+                        if owned {
+                            state.update(cx, |state, cx| {
+                                state.owned_value.clear();
+                                cx.notify();
+                            });
+                        }
+                        if let Some(handler) = &on_change {
                             handler(&[], window, cx);
                         }
                     })
-                    .child(Icon::new(IconName::Xmark).size(px(16.0))),
+                };
+                let clear_on_enter = clear.clone();
+                let pointer_focus = focus.clone();
+                control = control.child(
+                    h_flex()
+                        .id(id)
+                        .track_focus(&focus.tab_stop(true))
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .size(size.height() * scale)
+                        .rounded(size.radius(&theme) * scale)
+                        .border_1()
+                        .border_color(border)
+                        .text_color(theme.color.text_secondary)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(theme.color.text_primary))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            window.focus(&pointer_focus);
+                            cx.stop_propagation();
+                        })
+                        .on_key_down(move |event, window, cx| {
+                            if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                if !event.is_held {
+                                    clear_on_enter(window, cx);
+                                }
+                            }
+                        })
+                        .on_click(move |event, window, cx| {
+                            cx.stop_propagation();
+                            if !matches!(event, ClickEvent::Keyboard(event) if event.button == KeyboardButton::Enter) {
+                                clear(window, cx);
+                            }
+                        })
+                        .child(Icon::new(clear_icon.unwrap_or(IconName::Xmark)).size(px(16.0) * scale)),
+                );
+            } else if focus.is_focused(window) {
+                if open && filterable && !mobile {
+                    input.read(cx).focus(window);
+                } else {
+                    // Clearing removes the button but should leave Tab and Shift-Tab in sequence.
+                    control = control.child(div().size_0().track_focus(&focus.tab_stop(false)));
+                }
+            }
+        }
+
+        if error_placement == SelectErrorPlacement::Inside
+            && let Some(message) = error_message.clone()
+        {
+            let icon_size = px(if size == SelectSize::S { 12.0 } else { 16.0 }) * scale;
+            let icon_id = ElementId::Name(format!("{id}-validation-icon").into());
+            let focus = keyed_focus_handle(icon_id.clone(), window, cx)
+                .0
+                .tab_stop(true);
+            let warning = keyboard_focus_ring(
+                div()
+                    .id(icon_id)
+                    .track_focus(&focus)
+                    .px(spacing::X1 * scale)
+                    .text_color(theme.color.text_danger)
+                    .child(Icon::new(IconName::TriangleExclamation).size(icon_size)),
+                &focus,
+                theme.color.line_focus,
+                px(0.0),
+                window,
+                cx,
+            );
+            control = control.child(
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Popover::new(format!("{id}-validation"))
+                            .placement(if rtl {
+                                PopupPlacement::Left
+                            } else {
+                                PopupPlacement::Right
+                            })
+                            .trigger_mode(PopoverTrigger::All)
+                            .arrow(true)
+                            .max_width(px(300.0))
+                            .trigger(warning)
+                            .content(move |_, _| {
+                                Alert::new("select-validation")
+                                    .theme(AlertTheme::Clear)
+                                    .size(AlertSize::L)
+                                    .message(message.clone())
+                                    .when(rtl, |alert| {
+                                        alert.message_element(
+                                            div().text_right().child(message.clone()),
+                                        )
+                                    })
+                                    .into_any_element()
+                            }),
+                    ),
             );
         }
 
@@ -1414,39 +2290,111 @@ impl RenderOnce for Select {
         } else {
             theme.color.text_secondary
         };
-        control = control.child(
-            h_flex().flex_shrink_0().ml(gpui::auto()).child(
-                Icon::new(IconName::ChevronDown)
-                    .size(px(16.0))
-                    .color(chevron_color),
-            ),
-        );
+        control = control.when(!custom_control, |control| {
+            control.child(
+                h_flex()
+                    .flex_shrink_0()
+                    .when(rtl, |chevron| chevron.mr(gpui::auto()))
+                    .when(!rtl, |chevron| chevron.ml(gpui::auto()))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(16.0) * scale)
+                            .color(chevron_color),
+                    ),
+            )
+        });
 
-        // Width strategy.
-        control = match width {
-            SelectWidth::Auto => control,
-            SelectWidth::Max => control.w_full(),
-            SelectWidth::Fixed(width) => control.w(width),
+        let measured_width = trigger.size.width;
+        let scaling = scale != 1.0 && measured_width > Pixels::ZERO;
+        let frame = h_flex()
+            .id(ElementId::Name(format!("{id}-control-frame").into()))
+            .relative()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .h(size.height());
+        let frame = match width {
+            SelectWidth::Auto if scaling => frame.w(measured_width),
+            SelectWidth::Auto => frame,
+            SelectWidth::Max => frame.w_full(),
+            SelectWidth::Fixed(width) => frame.w(width),
         };
-
-        // -- the popup ---------------------------------------------------------------------
-        let popup_id = format!("{id}-popup");
-        let mut popup = Popup::new(popup_id)
-            .open(open)
-            .placement(placement)
-            .trigger(control)
-            .focus_on_open(false)
-            .dismiss_on_escape(true)
-            .dismiss_on_click_outside(true)
-            .on_dismiss({
-                let close = close.clone();
-                move |window, cx| close(window, cx)
+        let control = if scaling {
+            control.w(relative(scale))
+        } else if matches!(width, SelectWidth::Max | SelectWidth::Fixed(_)) {
+            control.w_full()
+        } else {
+            control
+        };
+        let mut control = frame.child(control);
+        if enabled {
+            let focus = control_focus_handle.clone();
+            control = control.on_click(move |event, window, cx| {
+                if !event.is_keyboard() && event.standard_click() {
+                    if let Some(focus) = &focus {
+                        window.focus(focus);
+                    }
+                    on_click_toggle(window, cx);
+                }
             });
-        if let Some(popup_width) = popup_width {
-            popup = popup.width(popup_width);
+        }
+        if can_animate {
+            let pressed = state.clone();
+            control = control
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    pressed.update(cx, |state, cx| {
+                        state.trigger_held = true;
+                        cx.notify();
+                    });
+                })
+                .child(trigger_release_listener(state.clone()));
         }
 
-        if open {
+        let control_width = match width {
+            SelectWidth::Fixed(width) => width,
+            _ => trigger.size.width,
+        };
+        let open_width = state.update(cx, |state, _| {
+            if open && state.open_width == Pixels::ZERO {
+                state.open_width = control_width;
+            }
+            if open || closing {
+                state.open_width
+            } else {
+                control_width
+            }
+        });
+        let resolved_popup_width = match popup_width {
+            PopupWidth::Fixed(width) => Some(width),
+            PopupWidth::MatchControl => (open_width > px(2.0)).then_some(open_width - px(2.0)),
+            PopupWidth::Auto => virtualization.map(|_| open_width.max(px(100.0))),
+        };
+        control = control.child(
+            canvas(
+                move |bounds, window, cx| {
+                    if trigger_bounds.replace(bounds) != bounds && open {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+
+        let mobile_focus = mobile.then(|| {
+            keyed_focus_handle(
+                ElementId::Name(format!("{id}-sheet-content").into()),
+                window,
+                cx,
+            )
+            .0
+            .tab_stop(!filterable)
+        });
+        let row_size = if mobile { SelectSize::Xl } else { size };
+        let focus_on_row = mobile && !filterable && highlighted.is_some();
+        let mut panel_content = None;
+        if open || closing {
             // The filter field (Gravity `SelectFilter`: padding `4px 4px 0`, the `.g-select-filter`
             // class keeps the input border on `line-generic-active`).
             let filter_height = if filterable {
@@ -1456,15 +2404,35 @@ impl RenderOnce for Select {
             };
             // `SelectPopup.scss`: `max-height: 90vh`; the list scrolls inside it.
             let viewport_height = window.viewport_size().height;
-            let list_max_height =
-                (viewport_height * 0.9 - filter_height - spacing::X2).max(px(120.0));
+            let list_max_height = if mobile {
+                let title_height = if label.is_some() {
+                    px(36.0)
+                } else {
+                    Pixels::ZERO
+                };
+                (viewport_height * SHEET_MAX_HEIGHT_COEFFICIENT
+                    - SHEET_TOP_BAR_HEIGHT
+                    - title_height
+                    - filter_height)
+                    .max(Pixels::ZERO)
+            } else {
+                let vertical_space = if trigger.size.height > Pixels::ZERO && placement.is_none() {
+                    trigger.top().max(viewport_height - trigger.bottom())
+                        - POPUP_VIEWPORT_PADDING
+                        - px(4.0)
+                } else {
+                    viewport_height - POPUP_VIEWPORT_PADDING * 2.0
+                };
+                ((viewport_height * 0.9).min(vertical_space) - filter_height).max(Pixels::ZERO)
+            };
 
-            let mut content = v_flex().flex_col().w_full().when(filterable, |content| {
+            let filter_field = filterable.then(|| {
                 let on_filter_change = on_filter_change.clone();
                 let state = state.clone();
-                let input = input.clone();
-                content.child(
-                    div().px(spacing::X1).pt(spacing::X1).child(
+                div()
+                    .px(spacing::X1)
+                    .pt(spacing::X1)
+                    .child(
                         TextInput::new(format!("{id}-filter"), input.clone())
                             .size(size.filter_size())
                             .placeholder(
@@ -1475,111 +2443,335 @@ impl RenderOnce for Select {
                             .on_change(move |value, window, cx| {
                                 state.update(cx, |state, cx| {
                                     state.filter = value.to_string();
-                                    state.highlighted = None;
+                                    state.reveal_highlighted = true;
                                     cx.notify();
                                 });
                                 if let Some(handler) = on_filter_change.as_ref() {
                                     handler(value, window, cx);
                                 }
                             }),
-                    ),
-                )
+                    )
+                    .into_any_element()
             });
 
             let mut list = v_flex()
                 .id(ElementId::Name(format!("{id}-list").into()))
                 .flex_col()
                 .p(spacing::X1)
+                .min_h_0()
                 .max_h(list_max_height)
-                .overflow_y_scroll();
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .when(rtl, |list| list.pl(spacing::X1 + scrollbar.gutter()))
+                .when(!rtl, |list| list.scrollbar_width(scrollbar.gutter()));
 
-            let row_on_select: Option<OptionHandler> = Some({
-                let select = on_click_select.clone();
-                Rc::new(move |value, window, cx| select(value, window, cx))
-            });
-            let row_on_highlight: Option<OptionHighlightHandler> = Some(on_hover_highlight.clone());
-
-            for row in rows {
-                match row {
-                    SelectRow::GroupHeader { title, first } => {
-                        list = list.child(render_group_header(&title, size, first, &theme));
+            let reveal = if reveal_highlighted {
+                rows.iter().position(|row| {
+                    matches!(row, SelectRow::Option(option) if highlighted.as_ref() == Some(&option.value))
+                })
+            } else {
+                None
+            };
+            let has_rows = !rows.is_empty();
+            let (range, trailing) =
+                if let Some(virtualization) = virtualization.filter(|_| has_rows) {
+                    let mut offsets = Vec::with_capacity(rows.len() + 1);
+                    offsets.push(Pixels::ZERO);
+                    for row in &rows {
+                        offsets.push(offsets[offsets.len() - 1] + row.height(row_size));
                     }
-                    SelectRow::Separator => {
+                    let visible = SelectRowWindow::new(
+                        &offsets,
+                        list_max_height,
+                        -scroll.offset().y,
+                        reveal,
+                        virtualization.overscan,
+                    );
+                    scroll.set_offset(point(Pixels::ZERO, -visible.scroll_top));
+                    list = list.h(visible.height).flex_shrink_0();
+                    if visible.leading > Pixels::ZERO {
+                        list = list.child(div().h(visible.leading).flex_shrink_0());
+                    }
+                    (visible.range, visible.trailing)
+                } else {
+                    if let Some(index) = reveal {
+                        reveal_measured_row(scroll.clone(), index, window, cx);
+                    }
+                    (0..rows.len(), Pixels::ZERO)
+                };
+            if loading && !range.contains(&(rows.len() - 1)) {
+                state.read(cx).loading_visible.set(false);
+            }
+            let row_on_select: Option<OptionSelectHandler> = Some({
+                let select = select.clone();
+                let highlight = on_hover_highlight.clone();
+                let filter = input.clone();
+                let focus = if mobile {
+                    mobile_focus.clone()
+                } else {
+                    control_focus_handle.clone()
+                };
+                Rc::new(move |value, extend, window, cx| {
+                    if multiple && enabled {
+                        let filter = filter.read(cx);
+                        if filterable && (!mobile || filter.is_focused(window)) {
+                            filter.focus(window);
+                        } else if let Some(focus) = &focus {
+                            window.focus(focus);
+                        }
+                    }
+                    highlight(value.clone(), window, cx);
+                    select(value, extend, window, cx);
+                })
+            });
+            let row_on_highlight = Some(on_hover_highlight);
+
+            for row in rows.into_iter().skip(range.start).take(range.len()) {
+                let virtual_height = virtualization.is_some().then(|| row.height(row_size));
+                match row {
+                    SelectRow::GroupHeader {
+                        title,
+                        first,
+                        height,
+                    } => {
+                        list = list.child(render_group_header(
+                            &title,
+                            row_size,
+                            first,
+                            height.or(virtual_height),
+                            rtl,
+                            &theme,
+                        ));
+                    }
+                    SelectRow::Separator(height) => {
                         list = list.child(
                             div()
                                 .flex_shrink_0()
                                 .w_full()
-                                .py(spacing::X1)
+                                .flex()
+                                .items_center()
+                                .h(height.or(virtual_height).unwrap_or(spacing::X2 + px(1.0)))
+                                .overflow_hidden()
                                 .child(div().w_full().h(px(1.0)).bg(theme.color.line_generic)),
                         );
+                    }
+                    SelectRow::Loading => {
+                        list = list.child(render_loading_row(
+                            &id,
+                            virtual_height,
+                            &state,
+                            on_load_more.clone(),
+                        ));
                     }
                     SelectRow::Option(option) => {
                         let selected = value.iter().any(|value| value == &option.value);
                         let highlighted = highlighted.as_ref() == Some(&option.value);
-                        list = list.child(render_option_row(
+                        let row = render_option_row(
                             option,
-                            size,
-                            multiple,
-                            selected,
+                            row_size,
+                            virtualization.is_some(),
+                            multiple && !hide_selection,
+                            selected && !hide_selection,
                             highlighted,
+                            rtl,
                             row_on_select.clone(),
                             row_on_highlight.clone(),
                             &theme,
-                        ));
+                        );
+                        if let Some(focus) = mobile_focus
+                            .as_ref()
+                            .filter(|_| focus_on_row && highlighted)
+                        {
+                            list = list.child(div().flex_shrink_0().track_focus(focus).child(row));
+                        } else {
+                            list = list.child(row);
+                        }
                     }
                 }
             }
+            if trailing > Pixels::ZERO {
+                list = list.child(div().h(trailing).flex_shrink_0());
+            }
 
-            if enabled_values.is_empty() && filter.is_empty() {
+            if !loading && (!has_rows || (virtualization.is_none() && enabled_values.is_empty())) {
+                let message = if filter.is_empty() {
+                    "No options"
+                } else {
+                    "Nothing found"
+                };
                 list = list.child(
                     div()
                         .m(spacing::X1)
                         .text_color(theme.color.text_hint)
-                        .child("No options"),
-                );
-            } else if enabled_values.is_empty() && !filter.is_empty() {
-                list = list.child(
-                    div()
-                        .m(spacing::X1)
-                        .pt(px(0.0))
-                        .text_color(theme.color.text_hint)
-                        .child("Nothing found"),
+                        .when(rtl, |empty| empty.text_right())
+                        .child(message),
                 );
             }
 
-            content = content.child(list);
-            // List-level keyboard handling (works while the filter field has the focus).
-            content = content.on_key_down(move |event, window, cx| on_key(event, window, cx));
-            popup = popup.child(content);
+            let (list, capture) = track_scroll_input(list, &scroll, ScrollAxes::Vertical);
+            let list = div()
+                .relative()
+                .child(list)
+                .child(capture)
+                .child(container_scrollbar(
+                    scroll,
+                    scrollbar,
+                    &theme,
+                    direction,
+                    Axis::Vertical,
+                ));
+            let contents = if let Some(render_popup) = render_popup {
+                vec![render_popup(
+                    SelectPopupParts {
+                        filter: filter_field,
+                        list: list.into_any_element(),
+                        dismiss: close.clone(),
+                    },
+                    cx,
+                )]
+            } else {
+                filter_field
+                    .into_iter()
+                    .chain([list.into_any_element()])
+                    .collect()
+            };
+            let mut content = v_flex()
+                .w_full()
+                .when_some(
+                    mobile_focus.as_ref().filter(|_| !focus_on_row),
+                    |content, focus| content.track_focus(focus),
+                )
+                .children(contents)
+                .when(open && filterable, |content| {
+                    let on_up = on_key.clone();
+                    let on_down = on_key.clone();
+                    let on_submit = on_key.clone();
+                    content
+                        .capture_action(move |_: &Up, window, cx| on_up("up", false, window, cx))
+                        .capture_action(move |_: &Down, window, cx| {
+                            on_down("down", false, window, cx)
+                        })
+                        .when(multiple, |content| {
+                            let on_up = on_key.clone();
+                            let on_down = on_key.clone();
+                            content
+                                .capture_action(move |_: &SelectUp, window, cx| {
+                                    on_up("up", true, window, cx)
+                                })
+                                .capture_action(move |_: &SelectDown, window, cx| {
+                                    on_down("down", true, window, cx)
+                                })
+                        })
+                        .capture_action(move |_: &Submit, window, cx| {
+                            if !window.modifiers().modified() {
+                                on_submit("enter", false, window, cx);
+                            }
+                        })
+                });
+            content = content.when(open && (filterable || mobile), |content| {
+                let input = input.clone();
+                content.on_key_down(move |event, window, cx| {
+                    let extend = range_key(&event.keystroke, multiple);
+                    if !on_typeahead(&event.keystroke, window, cx)
+                        && (extend || !event.keystroke.modifiers.modified())
+                        && (mobile && (!filterable || !input.read(cx).is_focused(window))
+                            || matches!(
+                                event.keystroke.key.as_str(),
+                                "pageup" | "pagedown" | "escape"
+                            ))
+                    {
+                        on_key(&event.keystroke.key, extend, window, cx);
+                    }
+                })
+            });
+            panel_content = Some(content.into_any_element());
         }
 
         // -- the field root: control + error/hint text --------------------------------------
         let mut root = v_flex().gap(px(2.0));
         root = match width {
             SelectWidth::Auto => root,
-            SelectWidth::Max => root.w_full(),
+            // A percentage width alone can collapse to the trigger's intrinsic width in flex layout.
+            SelectWidth::Max => root.min_w(relative(1.0)).max_w(relative(1.0)),
             SelectWidth::Fixed(width) => root.w(width),
         };
-        root = root.child(popup);
-        if let Some(message) = error_message.clone() {
+        if mobile {
+            let mut sheet = Sheet::new(format!("{id}-sheet"))
+                .open(open)
+                .on_close(move |window, cx| close(window, cx))
+                .on_transition(finish_close)
+                .children(panel_content);
+            if let Some(title) = label {
+                sheet = sheet.title(title);
+            }
+            if let Some(handle) = mobile_focus {
+                sheet = sheet.initial_focus(handle);
+            }
+            if let Some(handle) = control_focus_handle {
+                sheet = sheet.return_focus(handle);
+            }
+            root = root.child(control).child(sheet);
+        } else {
+            let viewport_width = window.viewport_size().width;
+            let max_width = (viewport_width * 0.9)
+                .max(control_width - px(2.0))
+                .min(viewport_width - POPUP_VIEWPORT_PADDING * 2.0)
+                .max(Pixels::ZERO);
+            let mut popup = Popup::new(format!("{id}-popup"))
+                .open(open)
+                .inline(inline)
+                .max_width(max_width)
+                .shift_inside_viewport(POPUP_VIEWPORT_PADDING, POPUP_CROSS_OFFSET)
+                .trigger(control)
+                .focus_on_open(false)
+                .dismiss_on_escape(true)
+                .dismiss_on_click_outside(true)
+                .dismiss_on_focus_out(true)
+                .on_dismiss(move |window, cx| close(window, cx))
+                .on_transition(finish_close)
+                .children(panel_content);
+            if matches!(width, SelectWidth::Max) {
+                popup = popup.stretch_trigger();
+            }
+            popup = if let Some(placement) = placement {
+                popup.placement(placement)
+            } else {
+                popup.placements([
+                    PopupPlacement::BottomStart,
+                    PopupPlacement::BottomEnd,
+                    PopupPlacement::TopStart,
+                    PopupPlacement::TopEnd,
+                ])
+            };
+            if let Some(width) = resolved_popup_width {
+                popup = popup.width(width);
+            } else if matches!(popup_width, PopupWidth::Auto) && open_width > px(2.0) {
+                popup = popup.min_width((open_width - px(2.0)).min(max_width));
+            }
+            root = root.child(popup);
+        }
+        if error_placement == SelectErrorPlacement::Outside
+            && let Some(message) = error_message
+        {
             root = root.child(
                 Text::new(message)
                     .variant(TextVariant::Body1)
-                    .color(TextColor::Danger),
+                    .color(TextColor::Danger)
+                    .when(rtl, |error| error.align(TextAlign::Right)),
             );
         }
         if let Some(hint) = hint.clone() {
             root = root.child(
                 Text::new(hint)
                     .variant(TextVariant::Body1)
-                    .color(TextColor::Secondary),
+                    .color(TextColor::Secondary)
+                    .when(rtl, |hint| hint.align(TextAlign::Right)),
             );
         }
 
-        // A filterable select moves the focus into the filter field while the popup is open, so
-        // typing filters the list (the popup itself never takes the focus).
-        if open && filterable {
-            input.read(cx).focus(window);
+        if just_opened && filterable && !mobile {
+            // Let Popup save the trigger's focus before the filter takes it.
+            window.defer(cx, move |window, cx| input.read(cx).focus(window));
         }
         root
     }
@@ -1627,7 +2819,7 @@ mod tests {
             ),
             SelectEntry::Group(SelectGroup::new("").option(SelectOption::new("d", "Date"))),
         ];
-        let all = Select::build_rows(entries, "");
+        let all = Select::build_rows(entries, "", None);
         assert!(matches!(all[0], SelectRow::Option(_)));
         assert!(matches!(
             all[1],
@@ -1642,7 +2834,7 @@ mod tests {
             ),
             SelectEntry::Option(SelectOption::new("a", "Apple")),
         ];
-        let filtered = Select::build_rows(entries, "lem");
+        let filtered = Select::build_rows(entries, "lem", None);
         assert_eq!(filtered.len(), 2);
         assert!(matches!(
             filtered[0],
@@ -1652,7 +2844,54 @@ mod tests {
         let entries = vec![SelectEntry::Group(
             SelectGroup::new("Citrus").option(SelectOption::new("b", "Lemon")),
         )];
-        assert!(Select::build_rows(entries, "zzz").is_empty());
+        assert!(Select::build_rows(entries, "zzz", None).is_empty());
+    }
+
+    #[test]
+    fn virtualization_threshold_counts_options_and_preserves_group_geometry() {
+        let entries = vec![
+            SelectEntry::Group(SelectGroup::new("Citrus").height(px(32.0)).options([
+                SelectOption::new("a", "Lemon").description("Tart"),
+                SelectOption::new("b", "Orange").height(px(60.0)),
+            ])),
+            SelectEntry::Group(SelectGroup::new("").option(SelectOption::new("c", "Date"))),
+        ];
+        let mut config = SelectVirtualization {
+            min_items_count: 4,
+            ..Default::default()
+        };
+        assert!(!config.applies_to(&entries));
+        config.min_items_count = 3;
+        assert!(config.applies_to(&entries));
+
+        let rows = Select::build_rows(entries, "", None);
+        let heights: Vec<_> = rows.iter().map(|row| row.height(SelectSize::M)).collect();
+        assert_eq!(heights, [px(32.0), px(46.0), px(60.0), px(9.0), px(28.0)]);
+    }
+
+    #[test]
+    fn virtual_window_reveals_far_selection_and_clamps_after_filtering() {
+        let offsets: Vec<_> = (0..=360).map(|index| px(index as f32 * 28.0)).collect();
+        let full = SelectRowWindow::new(&offsets, px(120.0), Pixels::ZERO, Some(231), 5);
+        assert!(full.range.contains(&231));
+        assert!(full.range.len() <= 16);
+        assert_eq!(full.scroll_top + full.height, offsets[232] + spacing::X1);
+        assert_eq!(full.leading, offsets[full.range.start]);
+        assert_eq!(full.trailing, offsets[360] - offsets[full.range.end]);
+
+        let filtered = SelectRowWindow::new(&offsets[..3], px(120.0), full.scroll_top, None, 5);
+        assert_eq!(filtered.scroll_top, Pixels::ZERO);
+        assert_eq!(filtered.range, 0..2);
+        assert_eq!(filtered.height, px(64.0));
+    }
+
+    #[test]
+    fn virtual_window_reveals_the_nearest_edge_of_an_oversized_option() {
+        let offsets = [px(0.0), px(200.0), px(840.0), px(940.0)];
+        let reveal = |top| SelectRowWindow::new(&offsets, px(480.0), px(top), Some(1), 0);
+        assert_eq!(reveal(0.0).scroll_top, px(204.0));
+        assert_eq!(reveal(450.0).scroll_top, px(364.0));
+        assert_eq!(reveal(260.0).scroll_top, px(260.0));
     }
 
     #[test]

@@ -1,8 +1,8 @@
-//! Gravity [`Popover`] — a click-toggled popup attached to a trigger.
+//! Gravity [`Popover`] — a floating panel attached to a trigger.
 //!
 //! Ports `@gravity-ui/uikit` v8.3.0 `Popover/` (`Popover.tsx`), which composes `Popup` with
-//! trigger interactions. This port keeps the same composition: [`Popover`] owns a small open
-//! flag (or takes a controlled one), renders a trigger that is the popup anchor, and uses
+//! trigger interactions. [`Popover`] accepts controlled or internal visibility and renders a trigger that
+//! anchors the panel, and uses
 //! [`crate::Popup`] for the floating panel itself.
 //!
 //! # Public API
@@ -23,30 +23,255 @@
 //!
 //! Interaction parity: clicking the trigger toggles the popover, a click outside or Escape
 //! dismisses it, and the panel occludes clicks so interacting with its content does not close
-//! it. The popover content is painted in a deferred window-level layer (like [`crate::Popup`]),
-//! so it is not clipped by scroll containers.
+//! it. The content uses a window-level layer by default. [`Popover::inline`] keeps it inside
+//! the trigger's scrolling and clipping ancestors.
 //!
 //! # Deviations from the web component
 //!
-//! * Hover opening (`trigger: 'all'`, `openDelay`/`closeDelay`/`rest`, safe polygons) is not
-//!   implemented: GPUI popovers open on click. This avoids timers and accidental opens.
-//! * The `modal` focus trap, focus guards and `initialFocus` ordering are omitted; the panel
-//!   takes focus on open and restores it on close (see [`crate::Popup::focus_on_open`]).
-//! * `keepMounted`/`container`/`disablePortal` have no GPUI equivalent (always deferred).
+//! * Use [`PopoverTrigger::All`] for Gravity hover and keyboard interaction.
+//!   The existing builder defaults to click activation.
+//! * Click and keyboard activation take panel focus by default and restore it on close. Use
+//!   [`Popover::modal`] to keep Tab inside the panel and its owned overlays.
+//! * The window is the portal container for deferred content.
 //! * ARIA props (`role`, `aria-label`, …) are omitted.
 
-use std::{fmt, rc::Rc};
+use std::{fmt, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, App, ElementId, Entity, IntoElement, MouseButton, ParentElement, RenderOnce,
-    SharedString, Window, div, prelude::*,
+    AnyElement, App, Context, ElementId, Entity, FocusHandle, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, Subscription, Task, Window, div,
+    prelude::*,
 };
 
-use crate::components::popup::{Popup, PopupPlacement};
+use crate::components::overlay::{OverlayFocusReturn, is_escape};
+use crate::components::popup::{
+    DEFAULT_POPUP_OFFSET, PlacementStrategy, Popup, PopupAutoAlignment, PopupHover, PopupPlacement,
+};
+
+type OpenChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum OpenOrigin {
+    #[default]
+    Programmatic,
+    Hover,
+    Activation,
+}
+
+#[derive(Clone, Copy)]
+struct HoverDelays {
+    open: Duration,
+    close: Duration,
+    rest: Duration,
+}
+
+impl Default for HoverDelays {
+    fn default() -> Self {
+        Self {
+            open: Duration::from_millis(500),
+            close: Duration::from_millis(250),
+            rest: Duration::ZERO,
+        }
+    }
+}
+
+enum HoverTimer {
+    Delay,
+    Rest,
+}
 
 #[derive(Default)]
 struct PopoverState {
     open: bool,
+    controlled: bool,
+    origin: OpenOrigin,
+    requested_origin: Option<OpenOrigin>,
+    hovered: bool,
+    dismissed: bool,
+    delay_timer: Option<Task<()>>,
+    rest_timer: Option<Task<()>>,
+    last_anchor_position: Option<Point<Pixels>>,
+    escape: Option<Subscription>,
+    on_open_change: Option<OpenChangeHandler>,
+}
+
+impl PopoverState {
+    fn sync(
+        &mut self,
+        open: Option<bool>,
+        hover_enabled: bool,
+        handler: Option<OpenChangeHandler>,
+    ) {
+        self.controlled = open.is_some();
+        self.on_open_change = handler;
+        let origin = self.requested_origin.take();
+        if let Some(open) = open
+            && self.open != open
+        {
+            self.set_open(open, origin.unwrap_or_default());
+        }
+        if !hover_enabled {
+            self.hovered = false;
+            self.dismissed = false;
+            self.last_anchor_position = None;
+            self.escape = None;
+            self.cancel_timers();
+            if !self.controlled && self.origin == OpenOrigin::Hover {
+                self.open = false;
+            }
+        }
+    }
+
+    fn cancel_timers(&mut self) {
+        self.delay_timer = None;
+        self.rest_timer = None;
+    }
+
+    fn set_open(&mut self, open: bool, origin: OpenOrigin) {
+        self.cancel_timers();
+        self.open = open;
+        self.origin = if open {
+            origin
+        } else {
+            OpenOrigin::Programmatic
+        };
+        self.dismissed = !open && self.hovered;
+    }
+
+    fn activate(state: &Entity<Self>, toggle: bool, window: &mut Window, cx: &mut App) {
+        let current = state.read(cx);
+        let open = !current.open || !toggle || current.origin == OpenOrigin::Hover;
+        Self::request(state, open, OpenOrigin::Activation, window, cx);
+    }
+
+    fn request(
+        state: &Entity<Self>,
+        open: bool,
+        origin: OpenOrigin,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let handler = state.update(cx, |state, cx| {
+            if state.open == open {
+                if open && origin == OpenOrigin::Activation && state.origin != origin {
+                    state.origin = origin;
+                    state.cancel_timers();
+                    cx.notify();
+                }
+                return None;
+            }
+            if state.controlled {
+                state.requested_origin = open.then_some(origin);
+                if origin != OpenOrigin::Hover {
+                    state.cancel_timers();
+                }
+            } else {
+                state.set_open(open, origin);
+            }
+            cx.notify();
+            state.on_open_change.clone()
+        });
+        if let Some(handler) = handler {
+            handler(open, window, cx);
+        }
+    }
+
+    fn hover(
+        state: &Entity<Self>,
+        pointer: PopupHover,
+        delays: HoverDelays,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let hovered = pointer.hovered;
+        let immediate = state.update(cx, |state, cx| {
+            let entered_or_left = state.hovered != hovered;
+            if entered_or_left {
+                state.hovered = hovered;
+                state.last_anchor_position = None;
+                state.cancel_timers();
+                if !hovered {
+                    state.dismissed = false;
+                }
+            }
+            if state.origin == OpenOrigin::Activation || state.dismissed || state.open == hovered {
+                return false;
+            }
+            if !delays.rest.is_zero()
+                && let Some(position) = pointer.anchor_position
+                && state
+                    .last_anchor_position
+                    .replace(position)
+                    .is_none_or(|previous| {
+                        let movement = position - previous;
+                        f32::from(movement.x).powi(2) + f32::from(movement.y).powi(2) >= 2.0
+                    })
+            {
+                state.rest_timer = Some(Self::wait_for(
+                    HoverTimer::Rest,
+                    true,
+                    delays.rest,
+                    window,
+                    cx,
+                ));
+            }
+            if !entered_or_left {
+                return false;
+            }
+            let delay = if hovered { delays.open } else { delays.close };
+            if delay.is_zero() {
+                return !hovered || delays.rest.is_zero();
+            }
+            state.delay_timer = Some(Self::wait_for(
+                HoverTimer::Delay,
+                hovered,
+                delay,
+                window,
+                cx,
+            ));
+            false
+        });
+        if immediate {
+            Self::request(state, hovered, OpenOrigin::Hover, window, cx);
+        }
+    }
+
+    fn wait_for(
+        timer: HoverTimer,
+        open: bool,
+        delay: Duration,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |state, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = cx.update(|window, cx| {
+                if let Some(state) = state.upgrade() {
+                    let ready = state.update(cx, |state, _| {
+                        match timer {
+                            HoverTimer::Delay => state.delay_timer = None,
+                            HoverTimer::Rest => state.rest_timer = None,
+                        }
+                        state.hovered == open
+                            && !state.dismissed
+                            && state.origin != OpenOrigin::Activation
+                    });
+                    if ready {
+                        Self::request(&state, open, OpenOrigin::Hover, window, cx);
+                    }
+                }
+            });
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopoverTrigger {
+    /// Mouse click or keyboard activation.
+    #[default]
+    Click,
+    /// Pointer hover or keyboard activation, matching Gravity's `trigger="all"`.
+    All,
 }
 
 type ContentBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
@@ -57,11 +282,26 @@ pub struct Popover {
     id: SharedString,
     trigger: Option<AnyElement>,
     content: Option<ContentBuilder>,
-    placement: PopupPlacement,
+    placement: PlacementStrategy,
     offset: gpui::Point<gpui::Pixels>,
+    gap: gpui::Pixels,
     arrow: bool,
+    trigger_mode: PopoverTrigger,
+    click_after_release: bool,
+    hover_delays: HoverDelays,
+    toggle: bool,
+    open: Option<bool>,
+    on_open_change: Option<OpenChangeHandler>,
+    safe_polygon: bool,
+    modal: bool,
+    inline: bool,
+    initial_focus: Option<FocusHandle>,
+    return_focus: OverlayFocusReturn,
     default_open: bool,
     disabled: bool,
+    focus_on_activation: bool,
+    tab_after_trigger: bool,
+    keep_mounted: bool,
     width: Option<gpui::Pixels>,
     max_width: Option<gpui::Pixels>,
 }
@@ -85,11 +325,26 @@ impl Popover {
             id: id.into(),
             trigger: None,
             content: None,
-            placement: PopupPlacement::BottomStart,
+            placement: PlacementStrategy::Preferred(PopupPlacement::BottomStart),
             offset: gpui::Point::default(),
+            gap: DEFAULT_POPUP_OFFSET,
             arrow: false,
+            trigger_mode: PopoverTrigger::Click,
+            click_after_release: false,
+            hover_delays: HoverDelays::default(),
+            toggle: true,
+            open: None,
+            on_open_change: None,
+            safe_polygon: false,
+            modal: false,
+            inline: false,
+            initial_focus: None,
+            return_focus: OverlayFocusReturn::Previous,
             default_open: false,
             disabled: false,
+            focus_on_activation: true,
+            tab_after_trigger: false,
+            keep_mounted: false,
             width: None,
             max_width: None,
         }
@@ -98,6 +353,111 @@ impl Popover {
     /// The element that toggles the popover and anchors the floating panel.
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
         self.trigger = Some(trigger.into_any_element());
+        self
+    }
+
+    /// Selects click or hover and keyboard activation.
+    pub fn trigger_mode(mut self, mode: PopoverTrigger) -> Self {
+        self.trigger_mode = mode;
+        self
+    }
+
+    /// Toggle on a completed pointer click instead of on mouse down.
+    pub fn click_after_release(mut self) -> Self {
+        self.click_after_release = true;
+        self
+    }
+
+    /// Delay before opening on hover (default 500 ms).
+    pub fn open_delay(mut self, delay: Duration) -> Self {
+        self.hover_delays.open = delay;
+        self
+    }
+
+    /// Delay before closing when the pointer leaves the trigger and panel (default 250 ms).
+    pub fn close_delay(mut self, delay: Duration) -> Self {
+        self.hover_delays.close = delay;
+        self
+    }
+
+    /// Opens after the pointer rests for this duration. An open delay can still open it first.
+    pub fn rest(mut self, duration: Duration) -> Self {
+        self.hover_delays.rest = duration;
+        self
+    }
+
+    /// Whether activating the trigger again closes an open popover (default true).
+    pub fn toggle(mut self, toggle: bool) -> Self {
+        self.toggle = toggle;
+        self
+    }
+
+    /// Sets controlled visibility. Update this value in response to visibility requests.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    /// Reports visibility requests from hover, trigger activation, and dismissal.
+    pub fn on_open_change(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// Keeps a hover popover open while the pointer travels toward the panel (Gravity `enableSafePolygon`).
+    pub fn enable_safe_polygon(mut self, enabled: bool) -> Self {
+        self.safe_polygon = enabled;
+        self
+    }
+
+    /// Keeps Tab focus inside the popover and its owned overlays.
+    pub fn modal(mut self, modal: bool) -> Self {
+        self.modal = modal;
+        self
+    }
+
+    /// Keeps the panel within the trigger's ancestor clip (Gravity `disablePortal`).
+    pub fn inline(mut self, inline: bool) -> Self {
+        self.inline = inline;
+        self
+    }
+
+    /// Focuses a specific child when opening.
+    pub fn initial_focus(mut self, handle: FocusHandle) -> Self {
+        self.initial_focus = Some(handle);
+        self
+    }
+
+    /// Whether activation moves focus to a non-modal panel when no initial focus is set.
+    pub fn focus_on_activation(mut self, focus_on_activation: bool) -> Self {
+        self.focus_on_activation = focus_on_activation;
+        self
+    }
+
+    /// Place non-modal popup controls after the trigger in the Tab order.
+    pub fn tab_after_trigger(mut self, enabled: bool) -> Self {
+        self.tab_after_trigger = enabled;
+        self
+    }
+
+    /// Restores focus to a specific element on close.
+    pub fn return_focus(mut self, handle: FocusHandle) -> Self {
+        self.return_focus = OverlayFocusReturn::Target(handle);
+        self
+    }
+
+    /// Set to `false` to skip focus restoration on close (Gravity `returnFocus={false}`).
+    pub fn restore_focus(mut self, enabled: bool) -> Self {
+        self.return_focus = OverlayFocusReturn::restore_previous(enabled);
+        self
+    }
+
+    /// Preserve keyed state in the panel while it is closed.
+    pub fn keep_mounted(mut self, keep_mounted: bool) -> Self {
+        self.keep_mounted = keep_mounted;
         self
     }
 
@@ -112,13 +472,31 @@ impl Popover {
 
     /// A floating-ui placement (default [`PopupPlacement::BottomStart`]).
     pub fn placement(mut self, placement: PopupPlacement) -> Self {
-        self.placement = placement;
+        self.placement = PlacementStrategy::Preferred(placement);
+        self
+    }
+
+    /// Gravity's ordered placement list. An empty list restores `BottomStart`.
+    pub fn placements(mut self, placements: impl IntoIterator<Item = PopupPlacement>) -> Self {
+        self.placement = PlacementStrategy::ordered(placements, PopupPlacement::BottomStart);
+        self
+    }
+
+    /// Gravity's `auto`, `auto-start` and `auto-end` placement modes.
+    pub fn auto_placement(mut self, alignment: PopupAutoAlignment) -> Self {
+        self.placement = PlacementStrategy::Automatic(alignment);
         self
     }
 
     /// An additional screen-space offset (the Gravity 4px gap is applied automatically).
     pub fn offset(mut self, offset: gpui::Point<gpui::Pixels>) -> Self {
         self.offset = offset;
+        self
+    }
+
+    /// Sets the anchor-to-panel gap along the resolved side.
+    pub fn gap(mut self, gap: gpui::Pixels) -> Self {
+        self.gap = gap;
         self
     }
 
@@ -161,9 +539,24 @@ impl RenderOnce for Popover {
             content,
             placement,
             offset,
+            gap,
             arrow,
+            trigger_mode,
+            click_after_release,
+            hover_delays,
+            toggle,
+            open: controlled_open,
+            on_open_change,
+            safe_polygon,
+            modal,
+            inline,
+            initial_focus,
+            return_focus,
             default_open,
             disabled,
+            focus_on_activation,
+            tab_after_trigger,
+            keep_mounted,
             width,
             max_width,
         } = self;
@@ -172,41 +565,125 @@ impl RenderOnce for Popover {
         let state: Entity<PopoverState> = window.use_keyed_state(
             ElementId::Name(format!("{id}-popover-state").into()),
             cx,
-            |_, _| PopoverState { open: default_open },
+            |_, _| PopoverState {
+                open: controlled_open.unwrap_or(default_open),
+                origin: if controlled_open.is_none() && default_open {
+                    OpenOrigin::Activation
+                } else {
+                    OpenOrigin::Programmatic
+                },
+                ..Default::default()
+            },
         );
+        let hover_enabled = trigger_mode == PopoverTrigger::All && !disabled;
+        state.update(cx, |state, _| {
+            state.sync(controlled_open, hover_enabled, on_open_change)
+        });
         let open = state.read(cx).open && !disabled;
+        let pinned = state.read(cx).origin == OpenOrigin::Activation && open;
+
+        if hover_enabled && open && !pinned && !modal && state.read(cx).escape.is_none() {
+            let weak = state.downgrade();
+            let owner = window.window_handle();
+            let escape = cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle() != owner
+                    || event.keystroke.key != "escape"
+                    || event.keystroke.modifiers.modified()
+                {
+                    return;
+                }
+                if let Some(state) = weak.upgrade()
+                    && state.read(cx).open
+                    && state.read(cx).origin != OpenOrigin::Activation
+                {
+                    PopoverState::request(&state, false, OpenOrigin::Programmatic, window, cx);
+                    cx.stop_propagation();
+                }
+            });
+            state.update(cx, |state, _| state.escape = Some(escape));
+        } else if (!open || pinned || modal) && state.read(cx).escape.is_some() {
+            state.update(cx, |state, _| state.escape = None);
+        }
 
         let mut trigger_container = div().flex().flex_shrink_0();
+        if open && !modal && !focus_on_activation && initial_focus.is_none() {
+            let dismiss_state = state.clone();
+            trigger_container = trigger_container.on_key_down(move |event, window, cx| {
+                if is_escape(event) {
+                    PopoverState::request(
+                        &dismiss_state,
+                        false,
+                        OpenOrigin::Programmatic,
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }
+            });
+        }
         if !disabled {
-            let state = state.clone();
-            trigger_container =
-                trigger_container.on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                    state.update(cx, |state, cx| {
-                        state.open = !state.open;
-                        cx.notify();
+            let keyboard_state = state.clone();
+            trigger_container = trigger_container.on_key_up(move |event, window, cx| {
+                let stroke = &event.keystroke;
+                if matches!(stroke.key.as_str(), "enter" | "space")
+                    && !stroke.modifiers.modified()
+                    && !window.default_prevented()
+                {
+                    PopoverState::activate(&keyboard_state, toggle, window, cx);
+                    cx.stop_propagation();
+                }
+            });
+            if !hover_enabled && !click_after_release {
+                let mouse_state = state.clone();
+                trigger_container =
+                    trigger_container.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        PopoverState::activate(&mouse_state, toggle, window, cx);
                     });
-                });
+            }
         }
         if let Some(trigger) = trigger {
             trigger_container = trigger_container.child(trigger);
         }
-
-        let dismiss_state = state.clone();
-        let on_dismiss = move |_window: &mut Window, cx: &mut App| {
-            dismiss_state.update(cx, |state, cx| {
-                state.open = false;
-                cx.notify();
-            });
+        let trigger_container = if !disabled && !hover_enabled && click_after_release {
+            let mouse_state = state.clone();
+            trigger_container
+                .id(ElementId::Name(format!("{id}-completed-click").into()))
+                .on_click(move |event, window, cx| {
+                    if event.mouse_position().is_some() && event.standard_click() {
+                        PopoverState::activate(&mouse_state, toggle, window, cx);
+                    }
+                })
+                .into_any_element()
+        } else {
+            trigger_container.into_any_element()
         };
 
+        let dismiss_state = state.clone();
         let mut popup = Popup::new(id.to_string())
             .open(open)
-            .placement(placement)
+            .placement_strategy(placement)
             .offset(offset)
+            .gap(gap)
             .arrow(arrow)
             .trigger(trigger_container)
-            .on_dismiss(on_dismiss)
-            .focus_on_open(true);
+            .on_dismiss(move |window, cx| {
+                PopoverState::request(&dismiss_state, false, OpenOrigin::Programmatic, window, cx);
+            })
+            .focus_on_open(pinned && focus_on_activation)
+            .focus_return(return_focus)
+            .tab_after_trigger(tab_after_trigger)
+            .dismiss_on_focus_out(pinned)
+            .keep_mounted(keep_mounted)
+            .inline(inline)
+            .modal(modal);
+        if let Some(handle) = initial_focus {
+            popup = popup.initial_focus(handle);
+        }
+        if hover_enabled {
+            popup = popup.on_hover_change(safe_polygon, move |pointer, window, cx| {
+                PopoverState::hover(&state, pointer, hover_delays, window, cx);
+            });
+        }
         if let Some(width) = width {
             popup = popup.width(width);
         }
@@ -214,7 +691,6 @@ impl RenderOnce for Popover {
             popup = popup.max_width(max_width);
         }
         if let Some(content) = content {
-            // The popup content is built lazily only while the popover is open.
             popup = popup.content(move |window, cx| content(window, cx));
         }
         popup
@@ -223,7 +699,19 @@ impl RenderOnce for Popover {
 
 #[cfg(test)]
 mod tests {
+    use super::{OpenOrigin, PopoverState};
     use crate::theme::Theme;
+
+    #[test]
+    fn closing_a_keyboard_pinned_popover_allows_the_next_hover() {
+        let mut state = PopoverState::default();
+        state.set_open(true, OpenOrigin::Activation);
+        state.hovered = true;
+        state.set_open(false, OpenOrigin::Activation);
+        assert!(!state.open);
+        assert!(state.origin != OpenOrigin::Activation);
+        assert!(state.dismissed);
+    }
 
     #[test]
     fn theme_has_popup_shadow_for_the_panel() {

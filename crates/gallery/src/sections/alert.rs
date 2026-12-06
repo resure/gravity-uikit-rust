@@ -3,12 +3,234 @@
 //! Mirrors the Gravity UI Storybook "Alert" stories: themes, views, sizes, layouts, corners,
 //! custom icons and actions.
 
-use gpui::{App, IntoElement, Window, prelude::*, px};
+use gpui::{
+    App, Context, Div, Entity, IntoElement, Render, SharedString, Window, prelude::*, px, rgb,
+};
 
 use gravity_uikit::prelude::*;
+use gravity_uikit::theme::direction;
 use gravity_uikit::{
-    Alert, AlertAction, AlertAlign, AlertCorners, AlertLayout, AlertSize, AlertTheme, AlertView,
+    Alert, AlertAction, AlertAlign, AlertCorners, AlertLayout, AlertSize, AlertStyle,
+    AlertTextStyle, AlertTheme, AlertView, ButtonWidth, TextArea, TextInputState,
 };
+
+use super::{ExampleInfo, indicator_story_item, indicator_story_row};
+
+pub const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "title-only",
+        title: "Title Only",
+    },
+    ExampleInfo {
+        id: "theme",
+        title: "Theme",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+    ExampleInfo {
+        id: "custom-icon",
+        title: "Custom Icon",
+    },
+    ExampleInfo {
+        id: "without-close-btn",
+        title: "Without Close Btn",
+    },
+    ExampleInfo {
+        id: "corners",
+        title: "Corners",
+    },
+    ExampleInfo {
+        id: "view",
+        title: "View",
+    },
+    ExampleInfo {
+        id: "layout",
+        title: "Layout",
+    },
+    ExampleInfo {
+        id: "content-width",
+        title: "Content Width",
+    },
+    ExampleInfo {
+        id: "actions-layout",
+        title: "Actions Layout",
+    },
+    ExampleInfo {
+        id: "actions",
+        title: "Actions",
+    },
+    ExampleInfo {
+        id: "align",
+        title: "Align",
+    },
+];
+
+const TITLE: &str = "Where will you go, hero?";
+const MESSAGE: &str = "Choose wisely: the end of the fairy tale depends on your decision";
+
+fn story_alert(id: impl Into<SharedString>) -> Alert {
+    close(Alert::new(id).title(TITLE).message(MESSAGE))
+}
+
+fn story_item(title: impl Into<SharedString>, width: f32, alert: Alert, rtl: bool) -> Div {
+    indicator_story_item(title, alert, rtl)
+        .w(px(width))
+        .max_w_full()
+}
+
+fn layout_alert(layout: AlertLayout) -> Alert {
+    story_alert(format!("alert-story-layout-{}", layout.name()))
+        .layout(layout)
+        .actions([
+            AlertAction::new("First action"),
+            AlertAction::new("Second action"),
+        ])
+}
+
+pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
+    let rtl = direction(cx).is_rtl();
+    let wrap = indicator_story_row(rtl);
+    let item = |name, width, alert| story_item(name, width, alert, rtl);
+    match id {
+        "default" => wrap.child(story_alert(id)),
+        "title-only" => wrap.child(close(Alert::new(id).title(TITLE))),
+        "without-close-btn" => wrap.child(Alert::new(id).title(TITLE).message(MESSAGE)),
+        "custom-icon" => wrap.child(story_alert(id).icon(Icon::new(IconName::Gear).size(16.0))),
+        "theme" => wrap.children(AlertTheme::ALL.map(|theme| {
+            let width = match theme {
+                AlertTheme::Normal | AlertTheme::Clear => 483.0,
+                _ => 513.0,
+            };
+            item(theme.name(), width, story_alert(theme.name()).theme(theme))
+        })),
+        "size" => wrap.children(AlertSize::ALL.into_iter().zip([471.0, 483.0, 555.0]).map(
+            |(size, width)| {
+                item(
+                    size.name(),
+                    width,
+                    story_alert(size.name())
+                        .size(size)
+                        .actions([AlertAction::new("First action")]),
+                )
+            },
+        )),
+        "corners" => wrap.children(
+            [
+                ("rounded", AlertCorners::Rounded),
+                ("square", AlertCorners::Square),
+            ]
+            .map(|(label, corners)| item(label, 483.0, story_alert(label).corners(corners))),
+        ),
+        "view" => wrap.children(AlertView::ALL.map(|view| {
+            let width = if view == AlertView::Outlined {
+                485.0
+            } else {
+                483.0
+            };
+            item(view.name(), width, story_alert(view.name()).view(view))
+        })),
+        "layout" => wrap.children(
+            [
+                (AlertLayout::Vertical, 483.0),
+                (AlertLayout::Horizontal, 619.0),
+            ]
+            .map(|(layout, width)| item(layout.name(), width, layout_alert(layout))),
+        ),
+        "actions-layout" => wrap.children(
+            [
+                (AlertLayout::Vertical, AlertLayout::Vertical, 483.0),
+                (AlertLayout::Vertical, AlertLayout::Horizontal, 483.0),
+                (AlertLayout::Horizontal, AlertLayout::Vertical, 619.0),
+                (AlertLayout::Horizontal, AlertLayout::Horizontal, 725.0),
+            ]
+            .map(|(layout, actions, width)| {
+                let title = format!(
+                    "Layout: {}, Actions layout: {}",
+                    layout.name(),
+                    actions.name()
+                );
+                let alert = story_alert(title.clone())
+                    .layout(layout)
+                    .actions_layout(actions)
+                    .actions([
+                        AlertAction::new("First action"),
+                        AlertAction::new("Second action"),
+                    ]);
+                story_item(title, width, alert, rtl)
+            }),
+        ),
+        "actions" => {
+            let to_right = "To the right (lose the horse)";
+            wrap.child(item(
+                "Full width action",
+                483.0,
+                story_alert("full-width-action")
+                    .actions([AlertAction::new(to_right).width(ButtonWidth::Max)]),
+            ))
+            .child(item(
+                "One action",
+                483.0,
+                story_alert("one-action")
+                    .actions([AlertAction::new(to_right).on_click(|_, _, _| {})]),
+            ))
+            .child(item(
+                "Tree actions via array",
+                608.0,
+                story_alert("array-actions").actions(
+                    ["To the left (CC 235.2)", "Straight (find a wife)", to_right]
+                        .map(AlertAction::new),
+                ),
+            ))
+        }
+        "align" => wrap.children(
+            [
+                ("center", AlertAlign::Center),
+                ("baseline", AlertAlign::Baseline),
+            ]
+            .map(|(label, align)| item(label, 483.0, story_alert(label).align(align))),
+        ),
+        "content-width" => {
+            let draft =
+                window.use_keyed_state("story-alert-draft", cx, |_, cx| TextInputState::empty(cx));
+            wrap.child(
+                v_flex().w(px(860.0)).max_w_full().child(
+                    Alert::new("story-content-width")
+                        .theme(AlertTheme::Info)
+                        .layout(AlertLayout::Horizontal)
+                        .title("Version 1 is not published yet")
+                        .message_element(
+                            v_flex()
+                                .w_full()
+                                .gap(px(8.0))
+                                .child(
+                                    TextArea::new("story-draft-description", draft)
+                                        .rows(3)
+                                        .placeholder("Edit draft description"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .when(rtl, |row| row.flex_row_reverse())
+                                        .gap(px(16.0))
+                                        .child(Button::new("story-alert-save").label("Save"))
+                                        .child(
+                                            Button::new("story-alert-cancel")
+                                                .label("Cancel")
+                                                .flat(),
+                                        ),
+                                ),
+                        ),
+                ),
+            )
+        }
+        _ => unreachable!(),
+    }
+}
 
 fn group(title: &'static str, body: impl IntoElement) -> impl IntoElement {
     v_flex()
@@ -21,7 +243,101 @@ fn close(alert: Alert) -> Alert {
     alert.on_close(|_, _, _| {})
 }
 
-pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
+struct AlertDemo {
+    open: bool,
+    choice: SharedString,
+    draft: Entity<TextInputState>,
+    saved: String,
+}
+
+impl Render for AlertDemo {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rtl = direction(cx).is_rtl();
+        let alert = if self.open {
+            let close_alert = cx.entity();
+            let choose = cx.entity();
+            Alert::new("alert-interactive")
+                .theme(AlertTheme::Info)
+                .title("Where will you go, hero?")
+                .message(self.choice.clone())
+                .actions([
+                    AlertAction::new("Go left").on_click(move |_, _, cx| {
+                        choose.update(cx, |demo, cx| {
+                            demo.choice = "You chose to go left.".into();
+                            cx.notify();
+                        });
+                    }),
+                    AlertAction::new("Go right").on_click(cx.listener(|demo, _, _, cx| {
+                        demo.choice = "You chose to go right.".into();
+                        cx.notify();
+                    })),
+                ])
+                .on_close(move |_, _, cx| {
+                    close_alert.update(cx, |demo, cx| {
+                        demo.open = false;
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+        } else {
+            Button::new("restore-alert")
+                .label("Show alert")
+                .on_click(cx.listener(|demo, _, _, cx| {
+                    demo.open = true;
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let draft = Alert::new("alert-draft")
+            .theme(AlertTheme::Info)
+            .layout(AlertLayout::Horizontal)
+            .title(if self.saved.is_empty() {
+                "Version 1 is not published yet"
+            } else {
+                "Draft saved"
+            })
+            .message_element(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(
+                        TextArea::new("alert-draft-description", self.draft.clone())
+                            .rows(3)
+                            .placeholder("Edit draft description"),
+                    )
+                    .child(
+                        h_flex()
+                            .when(rtl, |actions| actions.flex_row_reverse())
+                            .gap(px(16.0))
+                            .child(Button::new("save-alert-draft").label("Save").on_click(
+                                cx.listener(|demo, _, _, cx| {
+                                    demo.saved = demo.draft.read(cx).value().to_owned();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                Button::new("cancel-alert-draft")
+                                    .label("Cancel")
+                                    .flat()
+                                    .on_click(cx.listener(|demo, _, _, cx| {
+                                        let saved = demo.saved.clone();
+                                        demo.draft
+                                            .update(cx, |state, cx| state.set_value(saved, cx));
+                                    })),
+                            ),
+                    ),
+            );
+        v_flex().gap(px(12.0)).child(alert).child(draft)
+    }
+}
+
+pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let demo = window.use_keyed_state("alert-interactive-demo", cx, |_, cx| AlertDemo {
+        open: true,
+        choice: "Choose wisely: the end of the fairy tale depends on your decision".into(),
+        draft: cx.new(|cx| TextInputState::new(cx, "")),
+        saved: String::new(),
+    });
     // "Default" + "WithoutCloseBtn" stories.
     let basic = v_flex()
         .gap(px(12.0))
@@ -89,8 +405,9 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
         .child(close(
             Alert::new("alert-layout-horizontal")
                 .layout(AlertLayout::Horizontal)
+                .align(AlertAlign::Center)
                 .title("Horizontal layout")
-                .message("Content on the left, vertical actions on the right.")
+                .message("Content at the start, vertical actions at the end.")
                 .actions([
                     AlertAction::new("First action"),
                     AlertAction::new("Second action"),
@@ -153,8 +470,33 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
             .actions_layout(AlertLayout::Vertical),
     );
 
+    let custom_style = Alert::new("alert-style-override")
+        .theme(AlertTheme::Info)
+        .title("Where will you go, hero?")
+        .message("Choose wisely: the end of the fairy tale depends on your decision")
+        .style(AlertStyle {
+            padding: Some((px(4.0), px(4.0))),
+            border_radius: Some(px(2.0)),
+            icon_gap: Some(px(8.0)),
+            message_indent: Some(px(10.0)),
+            title: AlertTextStyle {
+                color: Some(rgb(0xff0000).into()),
+                font_size: Some(px(14.0)),
+                line_height: Some(px(16.0)),
+                ..Default::default()
+            },
+            message: AlertTextStyle {
+                color: Some(rgb(0x15803d).into()),
+                font_size: Some(px(14.0)),
+                line_height: Some(px(16.0)),
+                weight: Some(gpui::FontWeight::BOLD),
+            },
+            ..Default::default()
+        });
+
     v_flex()
         .gap(px(24.0))
+        .child(group("Interactive alerts", demo))
         .child(group("Default", basic))
         .child(group("Theme", themed))
         .child(group("View", views))
@@ -162,4 +504,5 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
         .child(group("Layout", layouts))
         .child(group("Corners / Icon / Align", misc))
         .child(group("Actions", actions))
+        .child(group("Style overrides", custom_style))
 }

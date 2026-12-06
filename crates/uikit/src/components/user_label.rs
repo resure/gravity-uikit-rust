@@ -12,29 +12,24 @@
 //!   `AvatarProps | string | ReactElement`. A custom avatar is not overridden by the `email`
 //!   type, unlike the web component where spreading `AvatarProps` after `icon={Envelope}` keeps
 //!   the envelope unless the custom avatar supplies an `imgUrl`/`icon`/`text`.
-//! * Image URLs are not decoded (the crate has no image-loading dependency); they render the
-//!   neutral picture placeholder of [`Avatar::img_url`].
-//! * Hover/focus visuals: GPUI has no CSS transitions, so the background/border colour switches
-//!   instantly. The web `:focus-visible` outline is drawn with the theme's focus ring shadow.
-//! * No `aria-label` on the close button (no DOM); text slots accept plain text only.
-//! * Overflowing text is clipped instead of ellipsized. `.g-user-label__text` relies on CSS
-//!   `text-overflow: ellipsis` inside a fit-content inline-flex chain; GPUI only draws the “…”
-//!   when a definite width reaches the text run, and the fit-content `max-width: 100%` chain of
-//!   the pill does not provide one. Put long labels into a container with an explicit width and
-//!   clip/truncate the surrounding layout instead.
+//! * Image URLs use [`Avatar::img_url`]. Text slots accept plain text.
 
 use std::fmt;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, ClickEvent, ElementId, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    StatefulInteractiveElement, Styled, TextAlign, Window, div, prelude::*, px,
 };
 
 use crate::components::avatar::{Avatar, AvatarSize};
+use crate::components::overlay::{OverlayEasing, prefers_reduced_motion};
 use crate::icons::{Icon, IconName};
-use crate::styling::keyed_focus_handle;
-use crate::theme::{ActiveTheme, spacing};
+use crate::styling::{
+    ColorMotion, keyboard_focus_ring, keyed_focus_handle, pointer_focus, transparent,
+};
+use crate::theme::{ActiveTheme, direction, spacing};
 use crate::typography::{Text, TextColor, TextVariant};
 
 /// The size of a [`UserLabel`], mirroring Gravity's `UserLabelSize` (the [`AvatarSize`] scale).
@@ -138,6 +133,15 @@ fn close_icon_size(size: UserLabelSize) -> Pixels {
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+#[derive(Default)]
+struct LabelMotion {
+    hovered: bool,
+    close_hovered: bool,
+    background: ColorMotion,
+    border: ColorMotion,
+    close: ColorMotion,
+}
 
 /// A compact user chip: avatar + text, optionally with a close button.
 ///
@@ -268,25 +272,56 @@ impl RenderOnce for UserLabel {
 
         let clickable = on_click.is_some();
         let closeable = on_close_click.is_some();
+        let rtl = direction(cx).is_rtl();
         let main_id = ElementId::Name(format!("{id}-main").into());
         let close_id = ElementId::Name(format!("{id}-close").into());
-        let main_focus = if clickable {
-            Some(keyed_focus_handle(main_id.clone(), window, cx).0)
-        } else {
-            None
-        };
-        let close_focus = if closeable {
-            Some(keyed_focus_handle(close_id.clone(), window, cx).0)
-        } else {
-            None
-        };
-
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let height = size.size();
         let padding = padding(size);
         let gap = gap(size);
-        let show_description = description.is_some() && !USER_LABEL_COMPACT_SIZES.contains(&size);
-        let group: SharedString = format!("user-label-{id}").into();
+        let description = description
+            .filter(|text| !text.is_empty() && !USER_LABEL_COMPACT_SIZES.contains(&size));
+        let motion = window.use_keyed_state(
+            ElementId::Name(format!("{id}-motion").into()),
+            cx,
+            |_, _| LabelMotion::default(),
+        );
+        let animate = !prefers_reduced_motion(cx);
+        let (background, border, close_color) = motion.update(cx, |motion, _| {
+            let now = Instant::now();
+            let duration = Duration::from_millis(100);
+            let ease = |progress| OverlayEasing::EaseInOut.at(progress);
+            let hovered = clickable && motion.hovered;
+            let background = if hovered {
+                theme.color.base_simple_hover.into()
+            } else {
+                transparent()
+            };
+            let border = if hovered {
+                transparent()
+            } else {
+                theme.color.line_generic_solid.into()
+            };
+            let close = if motion.close_hovered {
+                theme.color.text_primary
+            } else {
+                theme.color.text_secondary
+            };
+            let (background, background_moving) = motion
+                .background
+                .color_eased(background, now, duration, animate, ease);
+            let (border, border_moving) = motion
+                .border
+                .color_eased(border, now, duration, animate, ease);
+            let (close, close_moving) =
+                motion
+                    .close
+                    .color_eased(close.into(), now, duration, animate, ease);
+            if background_moving || border_moving || close_moving {
+                window.request_animation_frame();
+            }
+            (background, border, close)
+        });
 
         // The avatar: the custom one, the envelope for `email`, initials derived from the text
         // for `person`, nothing for `empty`. The label overrides the avatar's size and colours
@@ -311,104 +346,135 @@ impl RenderOnce for UserLabel {
         let has_avatar = avatar.is_some();
 
         let mut root = div()
+            .id(ElementId::Name(id))
             .relative()
             .flex()
+            .when(rtl, |root| root.flex_row_reverse())
             .items_center()
-            .flex_shrink_0()
+            .min_w_0()
             .max_w_full()
             .h(height)
             .rounded(PILL_RADIUS)
-            .group(group.clone());
+            .bg(background);
         if clickable {
-            root = root.hover(|style| style.bg(theme.color.base_simple_hover));
+            let hovered = motion.clone();
+            root = root.on_hover(move |value, window, cx| {
+                hovered.update(cx, |state, _| state.hovered = *value);
+                window.refresh();
+            });
         }
         if view == UserLabelView::Outlined {
-            // `::after` of `&_view_outlined` — a 1px outline that does not affect layout.
-            let mut outline = div()
-                .absolute()
-                .inset_0()
-                .rounded(PILL_RADIUS)
-                .border_1()
-                .border_color(theme.color.line_generic_solid);
-            if clickable {
-                outline = outline.group_hover(group.clone(), |style| {
-                    style.border_color(crate::styling::transparent())
-                });
-            }
-            root = root.child(outline);
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(PILL_RADIUS)
+                    .border_1()
+                    .border_color(border),
+            );
         }
 
         // `&__main` — the clickable content area.
+        let start_padding = if has_avatar { px(0.0) } else { padding };
+        let end_padding = if closeable { gap } else { padding };
+        let (left, right) = if rtl {
+            (end_padding, start_padding)
+        } else {
+            (start_padding, end_padding)
+        };
         let mut main = div()
-            .id(main_id)
+            .id(main_id.clone())
             .flex()
+            .when(rtl, |main| main.flex_row_reverse())
+            .h_full()
             .items_center()
             .min_w_0()
             .rounded(PILL_RADIUS)
-            .pr(if closeable { gap } else { padding });
-        if !has_avatar {
-            main = main.pl(padding);
-        }
-        if clickable {
-            let focus_ring = theme.shadows.focus_ring.clone();
-            main = main
-                .cursor_pointer()
-                .track_focus(
-                    main_focus
-                        .as_ref()
-                        .expect("clickable label has a focus handle"),
-                )
-                .focus(move |style| style.shadow(focus_ring.clone()));
-            if let Some(handler) = on_click {
-                main = main.on_click(move |event, window, cx| handler(event, window, cx));
-            }
+            .pl(left)
+            .pr(right);
+        if let Some(handler) = on_click {
+            let focus = keyed_focus_handle(main_id, window, cx).0.tab_stop(true);
+            main = keyboard_focus_ring(
+                main.relative().track_focus(&focus).cursor_pointer(),
+                &focus,
+                theme.color.line_focus,
+                -px(1.0),
+                window,
+                cx,
+            )
+            .on_click(move |event, window, cx| handler(event, window, cx));
         }
         if let Some(avatar) = avatar {
-            main = main.child(div().flex().mr(gap).child(avatar));
+            let avatar_wrapper = div().flex().flex_shrink_0().child(avatar);
+            main = main.child(if rtl {
+                avatar_wrapper.ml(gap)
+            } else {
+                avatar_wrapper.mr(gap)
+            });
         }
-        let mut info = div().flex().flex_col().min_w_0();
+        let mut info = div().flex().flex_col().min_w_0().when(rtl, |info| {
+            info.text_align(if clickable {
+                TextAlign::Center
+            } else {
+                TextAlign::Right
+            })
+        });
         info = info.child(
             Text::new(text)
                 .variant(text_variant(size))
                 .color(TextColor::Primary)
+                .selectable(!clickable)
                 .ellipsis(),
         );
-        if show_description {
-            if let Some(description) = description {
-                // The description keeps `body-short` at every size (`--_--description-*`).
-                info = info.child(
-                    Text::new(description)
-                        .variant(TextVariant::BodyShort)
-                        .color(TextColor::Secondary)
-                        .ellipsis(),
-                );
-            }
+        if let Some(description) = description {
+            info = info.child(
+                Text::new(description)
+                    .variant(TextVariant::BodyShort)
+                    .color(TextColor::Secondary)
+                    .selectable(!clickable)
+                    .ellipsis(),
+            );
         }
         main = main.child(info);
         root = root.child(main);
 
         // `&__close` — the optional “x” button.
         if let Some(handler) = on_close_click {
-            let focus_ring = theme.shadows.focus_ring.clone();
+            let focus = keyed_focus_handle(close_id.clone(), window, cx)
+                .0
+                .tab_stop(true);
+            let icon_size = close_icon_size(size);
+            let icon = keyboard_focus_ring(
+                div()
+                    .relative()
+                    .size(icon_size)
+                    .rounded(px(2.0))
+                    .child(Icon::new(IconName::Xmark).size(icon_size)),
+                &focus,
+                theme.color.line_focus,
+                px(0.0),
+                window,
+                cx,
+            );
             let close = div()
                 .id(close_id)
                 .flex()
+                .h_full()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
                 .rounded(PILL_RADIUS)
-                .pr(padding)
+                .when_else(rtl, |close| close.pl(padding), |close| close.pr(padding))
                 .cursor_pointer()
-                .text_color(theme.color.text_secondary)
-                .hover(|style| style.text_color(theme.color.text_primary))
-                .track_focus(
-                    close_focus
-                        .as_ref()
-                        .expect("closeable label has a focus handle"),
-                )
-                .focus(move |style| style.shadow(focus_ring.clone()))
+                .text_color(close_color)
+                .track_focus(&focus)
+                .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
+                .on_hover(move |value, window, cx| {
+                    motion.update(cx, |state, _| state.close_hovered = *value);
+                    window.refresh();
+                })
                 .on_click(move |event, window, cx| handler(event, window, cx))
-                .child(Icon::new(IconName::Xmark).size(close_icon_size(size)));
+                .child(icon);
             root = root.child(close);
         }
 

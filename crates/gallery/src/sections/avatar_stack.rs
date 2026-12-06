@@ -4,16 +4,74 @@
 //! interaction (including the “omit the +1 badge” rule), all overlap sizes, the `counter`/`dots`
 //! more variants, every badge size and the clickable more button (`MoreButton`).
 //!
-//! Gravity's stories stack photographs; the gallery stacks themed initials/icon avatars with the
-//! same 1px ring the stories pass as `borderColor`, so the overlap is clearly visible.
+//! The default stack uses the pinned portrait. The size and overlap examples use initials.
 
 use gpui::{App, IntoElement, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
+use gravity_uikit::theme::direction;
 use gravity_uikit::{
-    AVATAR_STACK_DEFAULT_MAX, Avatar, AvatarSize, AvatarStack, AvatarStackMoreVariant,
-    AvatarStackOverlap, AvatarTheme,
+    AVATAR_STACK_DEFAULT_MAX, Avatar, AvatarSize, AvatarStack, AvatarStackMoreButton,
+    AvatarStackMoreVariant, AvatarStackOverlap, AvatarTheme, Tooltip,
 };
+
+use super::ExampleInfo;
+use super::avatar::{PORTRAIT_DATA_URL, STORY_IMAGE};
+
+pub const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "single-item",
+        title: "Single Item",
+    },
+    ExampleInfo {
+        id: "more-button",
+        title: "More Button",
+    },
+    ExampleInfo {
+        id: "total",
+        title: "Total",
+    },
+    ExampleInfo {
+        id: "more-button-omit",
+        title: "More Button Omit",
+    },
+    ExampleInfo {
+        id: "custom-more-button",
+        title: "Custom More Button",
+    },
+];
+
+pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    let count = match id {
+        "default" => 22,
+        "single-item" => 1,
+        "more-button" | "total" => 6,
+        "more-button-omit" => 4,
+        "custom-more-button" => 26,
+        _ => unreachable!(),
+    };
+    let ring = cx.theme().color.line_generic_solid;
+    let rtl = direction(cx).is_rtl();
+    let stack = AvatarStack::new(format!("story-avatar-stack-{id}"))
+        .avatars((0..count).map(|_| Avatar::img_url(STORY_IMAGE).border_color(ring)))
+        .when(id == "total", |stack| stack.total(12))
+        .when(id == "custom-more-button", |stack| {
+            stack.render_more(|count| {
+                Tooltip::new("Somehow display list of all other items").trigger(
+                    "avatar-stack-more-story-tooltip",
+                    AvatarStackMoreButton::new("avatar-stack-more-story-button", count),
+                )
+            })
+        });
+    v_flex()
+        .w_full()
+        .when_else(rtl, |row| row.items_end(), |row| row.items_start())
+        .child(stack)
+}
 
 /// A ringed avatar in one of the visible themes, used to make the overlap readable.
 fn avatar(text: &'static str, brand: bool, ring: gpui::Rgba) -> Avatar {
@@ -25,9 +83,9 @@ fn avatar(text: &'static str, brand: bool, ring: gpui::Rgba) -> Avatar {
     }
 }
 
-/// A labelled row: a caption on the left and the demo on the right.
-fn row(label: &'static str, demo: impl IntoElement) -> impl IntoElement {
+fn row(label: &'static str, demo: impl IntoElement, rtl: bool) -> impl IntoElement {
     h_flex()
+        .when(rtl, |row| row.w_full().flex_row_reverse().text_right())
         .items_center()
         .gap(px(16.0))
         .child(
@@ -48,6 +106,7 @@ impl Render for AvatarStackDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let ring = theme.color.line_generic_solid;
+        let rtl = direction(cx).is_rtl();
 
         let people = |brands: &[bool]| -> Vec<Avatar> {
             brands
@@ -60,8 +119,8 @@ impl Render for AvatarStackDemo {
                 .collect()
         };
 
-        let default_stack =
-            AvatarStack::new("stack-default").avatars(people(&[false, true, false, true, false]));
+        let default_stack = AvatarStack::new("stack-default")
+            .avatars((0..5).map(|_| Avatar::img_url(PORTRAIT_DATA_URL).border_color(ring)));
         let total_stack = AvatarStack::new("stack-total")
             .avatars(people(&[false, true, false, true, false, true]))
             .total(12);
@@ -72,7 +131,7 @@ impl Render for AvatarStackDemo {
             .avatars(people(&[false, true, false, true, false, true]))
             .more_variant(AvatarStackMoreVariant::Dots);
 
-        let overlap_row = h_flex().items_center().gap(px(28.0)).children(
+        let overlap_row = h_flex().flex_wrap().items_center().gap(px(28.0)).children(
             AvatarSize::ALL
                 .into_iter()
                 .filter(|size| {
@@ -119,19 +178,44 @@ impl Render for AvatarStackDemo {
                 cx.notify();
             }));
 
+        let custom_badge = AvatarStack::new("stack-custom-badge")
+            .avatars(people(&[false, true, false, true, false]))
+            .render_more(|count| {
+                Tooltip::new(format!("{count} more people")).trigger(
+                    "stack-custom-tooltip",
+                    AvatarStackMoreButton::new("stack-custom-button", count),
+                )
+            });
+
+        let on_wide_click = cx.listener(|this, _, _, cx| {
+            this.clicks += 1;
+            cx.notify();
+        });
+        let wide_badge = AvatarStack::new("stack-wide-badge")
+            .avatars(people(&[false, true, false, true, false]))
+            .render_more(move |count| {
+                Button::new("stack-wide-button")
+                    .label(format!("{count} more people"))
+                    .size(ButtonSize::L)
+                    .on_click(on_wide_click)
+            });
+        let wide_stack = h_flex()
+            .items_center()
+            .gap(px(8.0))
+            .when(rtl, |row| row.flex_row_reverse())
+            .child(wide_badge)
+            .child(Text::new(format!("{} clicks", self.clicks)).color(TextColor::Secondary));
+
         v_flex()
             .gap(px(16.0))
-            .child(row("default", default_stack))
-            .child(row("total = 12", total_stack))
-            .child(row("max = 3 (omit +1)", omit_stack))
-            .child(row("more: dots", dots_stack))
-            .child(row("overlap + size", overlap_row))
-            .child(row("clickable more", clickable_stack))
-            .child(
-                Text::new(format!("More button clicked {} time(s)", self.clicks))
-                    .variant(TextVariant::Body1)
-                    .color(TextColor::Secondary),
-            )
+            .child(row("default", default_stack, rtl))
+            .child(row("total = 12", total_stack, rtl))
+            .child(row("max = 3 (omit +1)", omit_stack, rtl))
+            .child(row("more: dots", dots_stack, rtl))
+            .child(row("overlap + size", overlap_row, rtl))
+            .child(row("custom more", custom_badge, rtl))
+            .child(row("clickable more", clickable_stack, rtl))
+            .child(row("wide custom more", wide_stack, rtl))
     }
 }
 

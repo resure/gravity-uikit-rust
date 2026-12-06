@@ -5,9 +5,8 @@
 //! corner radius, a 20px top bar with a 40×4 `line-generic` drag handle, a centered `body-2`
 //! title and scrollable content with 10px side padding.
 //!
-//! The mobile component is swipe-driven and capped at 90% of the viewport height; on desktop it
-//! is a dismissible bottom panel (Escape, backdrop click) that takes focus while open — the
-//! GPUI equivalent of the same interaction without touch gestures.
+//! The desktop sheet slides over a veil and takes focus while open. Users can dismiss it
+//! with Escape, a backdrop click, or by dragging down from the top handle.
 //!
 //! # Public API
 //!
@@ -25,28 +24,37 @@
 //!
 //! # Deviations from the web component
 //!
-//! * Swipe-to-dismiss, the URL hash integration (`id`/`useSheetHash`) and the enter/leave
-//!   transitions are not implemented; dismiss with Escape or a backdrop click.
-//! * The top bar is purely decorative (no drag resizing/collapse); use [`Sheet::hide_top_bar`]
-//!   to omit it.
-//! * `alwaysFullHeight`, `allowHideOnContentScroll`, `maxContentHeightCoefficient`'s resize
-//!   observers and ARIA props are simplified or omitted (see [`Sheet::max_height_coefficient`]).
+//! * Desktop drag starts at the top bar. Touch gestures, content swipes, the URL hash integration,
+//!   and ARIA dialogue attributes are web-only.
 //! * `container`/`disablePortal` have no GPUI equivalent (always a deferred window layer).
 //! * The sheet is always the full window width, like the web `width: 100%`; [`Sheet::max_width`]
 //!   is a desktop extension for apps that want a narrower panel (the Gravity web Sheet has no
 //!   max-width prop).
 
-use std::{fmt, rc::Rc};
+use std::{fmt, rc::Rc, time::Instant};
 
 use gpui::{
-    AnyElement, App, ElementId, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, RenderOnce, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, Entity, FocusHandle,
+    GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString,
+    Window, canvas, div, point, prelude::*, px,
 };
 
-use crate::components::overlay::{is_escape, layer, sync_overlay_focus, window_layer};
+use crate::components::overlay::{
+    OverlayFocusOptions, OverlayFocusReturn, OverlayTransition, TransitionHandler, is_escape,
+    layer, overlay_is_hidden, prefers_reduced_motion, sync_overlay_focus, window_layer,
+};
+use crate::components::scrollbar::{
+    overlay_scroll, scroll_panel_on_key, vertical_scrollbar_with_direction,
+};
 use crate::styling::h_flex;
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, direction};
 use crate::typography::{Text, TextColor, TextVariant};
+
+#[path = "sheet_motion.rs"]
+mod motion;
+
+use motion::SheetMotion;
 
 /// Default coefficient limiting the sheet height to 90% of the window height.
 pub const SHEET_MAX_HEIGHT_COEFFICIENT: f32 = 0.9;
@@ -62,13 +70,21 @@ type CloseHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 pub struct Sheet {
     id: String,
     open: bool,
+    keep_mounted: bool,
     on_close: Option<CloseHandler>,
     title: Option<SharedString>,
+    content_padding: Pixels,
     max_height_coefficient: f32,
     max_width: Option<Pixels>,
     hide_top_bar: bool,
+    always_full_height: bool,
+    drag_to_close: bool,
+    disable_transition: bool,
+    on_transition: Option<TransitionHandler>,
     dismissible: bool,
     close_on_escape: bool,
+    initial_focus: Option<FocusHandle>,
+    return_focus: OverlayFocusReturn,
     children: Vec<AnyElement>,
 }
 
@@ -88,13 +104,21 @@ impl Sheet {
         Self {
             id: id.into(),
             open: false,
+            keep_mounted: false,
             on_close: None,
             title: None,
+            content_padding: px(10.0),
             max_height_coefficient: SHEET_MAX_HEIGHT_COEFFICIENT,
             max_width: None,
             hide_top_bar: false,
+            always_full_height: false,
+            drag_to_close: true,
+            disable_transition: false,
+            on_transition: None,
             dismissible: true,
             close_on_escape: true,
+            initial_focus: None,
+            return_focus: OverlayFocusReturn::Previous,
             children: Vec::new(),
         }
     }
@@ -102,6 +126,11 @@ impl Sheet {
     /// Controlled visibility (Gravity `open`).
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    pub fn keep_mounted(mut self, keep_mounted: bool) -> Self {
+        self.keep_mounted = keep_mounted;
         self
     }
 
@@ -115,6 +144,12 @@ impl Sheet {
     /// The centered title shown under the top bar (Gravity `title`).
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Sets the horizontal content inset (Gravity's `--g-sheet-content-padding`).
+    pub fn content_padding(mut self, padding: Pixels) -> Self {
+        self.content_padding = padding.max(Pixels::ZERO);
         self
     }
 
@@ -137,6 +172,33 @@ impl Sheet {
         self
     }
 
+    /// Fills the available height even when the content is short (Gravity `alwaysFullHeight`).
+    pub fn always_full_height(mut self, full: bool) -> Self {
+        self.always_full_height = full;
+        self
+    }
+
+    /// Enables or disables mouse drag-to-close from the top bar.
+    pub fn drag_to_close(mut self, drag: bool) -> Self {
+        self.drag_to_close = drag;
+        self
+    }
+
+    /// Skips the slide and veil transitions.
+    pub fn disable_transition(mut self, disabled: bool) -> Self {
+        self.disable_transition = disabled;
+        self
+    }
+
+    /// Receives opening, opened, closing, and closed notifications.
+    pub fn on_transition(
+        mut self,
+        handler: impl Fn(OverlayTransition, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_transition = Some(Rc::new(handler));
+        self
+    }
+
     /// Whether a click on the veil closes the sheet (Gravity `disableOutsideClick`, inverted).
     pub fn dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = dismissible;
@@ -146,6 +208,24 @@ impl Sheet {
     /// Whether Escape closes the sheet (Gravity `disableEscapeKeyDown`, inverted).
     pub fn close_on_escape(mut self, close_on_escape: bool) -> Self {
         self.close_on_escape = close_on_escape;
+        self
+    }
+
+    /// Focuses a control in the sheet when it opens.
+    pub fn initial_focus(mut self, handle: FocusHandle) -> Self {
+        self.initial_focus = Some(handle);
+        self
+    }
+
+    /// Restores focus to this control when the sheet closes.
+    pub fn return_focus(mut self, handle: FocusHandle) -> Self {
+        self.return_focus = OverlayFocusReturn::Target(handle);
+        self
+    }
+
+    /// Set to `false` to skip focus restoration on close (Gravity `returnFocus={false}`).
+    pub fn restore_focus(mut self, enabled: bool) -> Self {
+        self.return_focus = OverlayFocusReturn::restore_previous(enabled);
         self
     }
 }
@@ -161,30 +241,83 @@ impl RenderOnce for Sheet {
         let Self {
             id,
             open,
+            keep_mounted,
             on_close,
             title,
+            content_padding,
             max_height_coefficient,
             max_width,
             hide_top_bar,
+            always_full_height,
+            drag_to_close,
+            disable_transition,
+            on_transition,
             dismissible,
             close_on_escape,
+            initial_focus,
+            return_focus,
             children,
         } = self;
 
-        let focus_handle = sync_overlay_focus(
+        let hidden_by_ancestor = overlay_is_hidden();
+        let keep_mounted = keep_mounted || (hidden_by_ancestor && open);
+        let open = open && !hidden_by_ancestor;
+        let focus = sync_overlay_focus(
             ElementId::Name(format!("{id}-focus").into()),
             open,
+            OverlayFocusOptions {
+                trap: true,
+                initial: initial_focus,
+                return_to: return_focus,
+            },
             window,
             cx,
         );
 
-        if !open {
+        let state = window.use_keyed_state(
+            ElementId::Name(format!("{id}-motion").into()),
+            cx,
+            |_, _| SheetMotion::default(),
+        );
+        let animate = !hidden_by_ancestor && !disable_transition;
+        let reduced_motion = prefers_reduced_motion(cx);
+        let now = Instant::now();
+        let drag_enabled = !hide_top_bar && drag_to_close && on_close.is_some();
+        let (frame, offset, moving, veil_opacity) = state.update(cx, |state, _| {
+            if !drag_enabled && state.dragging() {
+                state.cancel_drag(now);
+            }
+            let (frame, offset, moving) = state.frame(open, animate, now);
+            let veil_opacity = state.veil_opacity(frame.progress, offset);
+            (
+                frame,
+                state.panel_offset(offset, reduced_motion),
+                moving,
+                veil_opacity,
+            )
+        });
+        let reveal = frame.progress;
+        frame.notify(on_transition, window, cx);
+        if moving {
+            window.request_animation_frame();
+        }
+        let visible = open || reveal > 0.0;
+        if !visible && !keep_mounted {
             return div().into_any_element();
         }
 
+        let (scroll, scrollbar) = overlay_scroll(&id, window, cx);
         let theme = cx.theme();
+        let direction = direction(cx);
+        let rtl = direction.is_rtl();
         let viewport = window.viewport_size();
         let max_height = viewport.height * max_height_coefficient;
+        let top_height = if hide_top_bar {
+            Pixels::ZERO
+        } else {
+            SHEET_TOP_BAR_HEIGHT.min(max_height)
+        };
+        let content_height = (max_height - top_height).max(Pixels::ZERO);
 
         let mut panel = div()
             .id(ElementId::Name(format!("{id}-panel").into()))
@@ -195,60 +328,91 @@ impl RenderOnce for Sheet {
             .mx_auto()
             .w_full()
             .max_h(max_height)
+            .when(always_full_height, |panel| panel.h(max_height))
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded_t(SHEET_TOP_RADIUS)
+            .when(!hide_top_bar, |panel| panel.rounded_t(SHEET_TOP_RADIUS))
             .bg(theme.color.base_float)
+            .when(reduced_motion, |panel| panel.opacity(veil_opacity))
             .occlude()
-            .track_focus(&focus_handle);
+            .when(open, |panel| panel.track_focus(&focus.surface))
+            .when(!open, |panel| {
+                panel
+                    .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
+            });
         if let Some(max_width) = max_width {
             panel = panel.max_w(max_width);
         }
 
-        if let Some(handler) = on_close.clone() {
-            if close_on_escape {
-                panel = panel.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if is_escape(event) {
-                        handler(window, cx);
-                    }
-                });
-            }
+        if open {
+            let dismiss = on_close.clone();
+            let scroll = scroll.clone();
+            panel = panel.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if close_on_escape
+                    && is_escape(event)
+                    && let Some(handler) = &dismiss
+                {
+                    cx.stop_propagation();
+                    handler(window, cx);
+                    return;
+                }
+                scroll_panel_on_key(&scroll, event, window, cx);
+            });
         }
 
         if !hide_top_bar {
-            panel = panel.child(
-                div()
-                    .relative()
-                    .h(SHEET_TOP_BAR_HEIGHT)
-                    .w_full()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(40.0))
-                                    .h(px(4.0))
-                                    .rounded(px(4.0))
-                                    .bg(theme.color.line_generic),
-                            ),
-                    ),
-            );
+            let mut bar = div()
+                .id(ElementId::Name(format!("{id}-handle").into()))
+                .h(top_height)
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(40.0))
+                        .h(px(4.0))
+                        .rounded(px(4.0))
+                        .bg(theme.color.line_generic),
+                );
+            if open
+                && drag_to_close
+                && let Some(handler) = on_close.clone()
+            {
+                let drag_state = state.clone();
+                bar = bar
+                    .cursor_grab()
+                    .active(|style| style.cursor_grabbing())
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        drag_state.update(cx, |state, cx| {
+                            state.begin_drag(event.position.y, Instant::now(), animate);
+                            cx.notify();
+                        });
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .child(drag_events(state.clone(), handler));
+            }
+            panel = panel.child(bar);
         }
 
         let mut content = div()
             .id(ElementId::Name(format!("{id}-content").into()))
             .w_full()
+            .max_h(content_height)
             .flex()
             .flex_col()
             .flex_shrink()
             .overflow_y_scroll()
-            .px(px(10.0));
+            .track_scroll(&scroll)
+            .px(content_padding)
+            .when(rtl, |content| {
+                content.pl(content_padding + scrollbar.gutter())
+            })
+            .when(!rtl, |content| content.scrollbar_width(scrollbar.gutter()));
 
         if let Some(title) = title {
             content = content.child(
@@ -261,29 +425,177 @@ impl RenderOnce for Sheet {
                         h_flex().h(px(28.0)).w_full().justify_center().child(
                             Text::new(title)
                                 .variant(TextVariant::Body2)
-                                .color(TextColor::Primary),
+                                .color(TextColor::Primary)
+                                .ellipsis(),
                         ),
                     ),
             );
         }
         content = content.children(children);
-        panel = panel.child(content);
+        panel = panel.child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .flex_auto()
+                .w_full()
+                .child(content)
+                .child(vertical_scrollbar_with_direction(
+                    scroll, scrollbar, theme, direction,
+                )),
+        );
 
-        let veil: Hsla = theme.color.sfx_veil.into();
-        let mut backdrop = div()
+        let mut veil = div()
             .id(ElementId::Name(format!("{id}-backdrop").into()))
-            .size_full()
-            .bg(veil);
-        if dismissible {
-            if let Some(handler) = on_close {
-                backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    handler(window, cx);
-                });
-            }
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme.color.sfx_veil)
+            .opacity(veil_opacity);
+        if open
+            && !moving
+            && dismissible
+            && let Some(handler) = on_close
+        {
+            veil = veil.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                handler(window, cx);
+            });
         }
-        backdrop = backdrop.child(panel);
 
-        window_layer(window, layer::SHEET, backdrop).into_any_element()
+        let backdrop = div()
+            .size_full()
+            .overflow_hidden()
+            .child(veil)
+            .child(SheetSlide {
+                panel: panel.into_any_element(),
+                state,
+                reveal: if reduced_motion { 1.0 } else { reveal },
+                offset,
+            });
+        window_layer(id, layer::SHEET, open.then_some(focus), backdrop)
+            .hide(!visible)
+            .into_any_element()
+    }
+}
+
+fn drag_events(state: Entity<SheetMotion>, on_close: CloseHandler) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            let moving = state.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture || !moving.read(cx).dragging() {
+                    return;
+                }
+                moving.update(cx, |motion, cx| {
+                    if event.dragging() {
+                        motion.drag_to(event.position, Instant::now());
+                    } else {
+                        motion.cancel_drag(Instant::now());
+                    }
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            });
+            let released = state.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture
+                    || event.button != MouseButton::Left
+                    || !released.read(cx).dragging()
+                {
+                    return;
+                }
+                let close = released.update(cx, |motion, cx| {
+                    let close = motion.end_drag(Instant::now());
+                    cx.notify();
+                    close
+                });
+                cx.stop_propagation();
+                if close {
+                    on_close(window, cx);
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && state.read(cx).dragging() {
+                    state.update(cx, |motion, cx| {
+                        motion.cancel_drag(Instant::now());
+                        cx.notify();
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+struct SheetSlide {
+    panel: AnyElement,
+    state: Entity<SheetMotion>,
+    reveal: f32,
+    offset: Pixels,
+}
+
+impl IntoElement for SheetSlide {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for SheetSlide {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.panel.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.state.read(cx).height.set(bounds.size.height);
+        let distance = bounds.size.height * (1.0 - self.reveal) + self.offset * self.reveal;
+        self.panel.prepaint_at(
+            window.element_offset() + point(Pixels::ZERO, distance),
+            window,
+            cx,
+        );
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.panel.paint(window, cx);
     }
 }
 
@@ -298,5 +610,6 @@ mod tests {
         let sheet = Sheet::new("test");
         assert_eq!(sheet.max_height_coefficient, 0.9);
         assert!(!sheet.hide_top_bar);
+        assert!(!sheet.keep_mounted);
     }
 }

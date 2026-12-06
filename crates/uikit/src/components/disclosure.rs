@@ -9,32 +9,27 @@
 //!
 //! # Deviations from the web component
 //!
-//! * Controlled only: the web component also supports `defaultExpanded`; here the component is
-//!   stateless and always renders the `expanded` value the caller passes (pair it with
-//!   `on_update` and a gallery-side state entity, or let the app own the boolean).
-//! * `Disclosure.Summary` / `Disclosure.Details` composition: the GPUI port has no context
-//!   provider, so the summary is either the [`Disclosure::summary`] text or any custom element
-//!   via [`Disclosure::summary_element`]; the details are the children passed with
-//!   [`Disclosure::child`]. The arrow toggle is always rendered by `Disclosure` (putting the
-//!   custom summary after it, or before it with [`DisclosureArrowPosition::End`]).
-//! * `keepMounted` is not supported — the details are simply not rendered while collapsed.
-//! * The web expand/collapse opacity animation (`g-disclosure-expanded`) has no GPUI equivalent
-//!   and is omitted; `prefers-reduced-motion` users see the same instant result as everyone else,
-//!   which matches the accordion's SCSS override.
-//! * The web `ArrowToggle` rotates via CSS `transform`; GPUI 0.2 has no element transforms, so the
-//!   port swaps the `ChevronDown` icon for `ChevronUp` (the same 180° rotation for a symmetric
-//!   chevron).
+//! * Use [`Disclosure::summary_element`] for custom content inside the default trigger, or
+//!   [`Disclosure::summary_button`] for the custom Button trigger in the Gravity gallery.
+//! * [`Disclosure::keep_mounted`] enables Gravity's mounted details behavior. The native default
+//!   continues to unmount fully collapsed details.
+//! * Use [`Disclosure::disable_transition`] to opt out of the content fade.
 
-use std::rc::Rc;
-
-use gpui::{
-    AnyElement, App, ElementId, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    Styled, Window, div, prelude::*, px,
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
-use crate::icons::{Icon, IconName};
-use crate::styling::{h_flex, keyed_focus_handle, v_flex};
-use crate::theme::{ActiveTheme, TextMetrics, Theme, spacing};
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, IntoElement, KeyDownEvent, KeyboardButton,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, TextAlign, Window, div, prelude::*,
+    px,
+};
+
+use crate::components::{ArrowToggle, ArrowToggleDirection, Button, overlay::OverlayEasing};
+use crate::styling::{h_flex, keyboard_focus_ring, keyed_focus_handle, v_flex};
+use crate::theme::{ActiveTheme, TextMetrics, Theme, direction, spacing};
 use crate::typography::TextStyled as _;
 
 /// Size of a [`Disclosure`], mirroring Gravity's `size` prop.
@@ -105,6 +100,7 @@ impl DisclosureArrowPosition {
 }
 
 type UpdateHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+type SummaryKeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) + 'static>;
 
 /// A Gravity disclosure: a focusable summary row with an arrow toggle that reveals its details.
 ///
@@ -125,12 +121,18 @@ pub struct Disclosure {
     id: SharedString,
     size: DisclosureSize,
     disabled: bool,
-    expanded: bool,
+    expanded: Option<bool>,
+    default_expanded: bool,
+    keep_mounted: bool,
+    disable_transition: bool,
     arrow_position: DisclosureArrowPosition,
     summary: Option<SharedString>,
     summary_element: Option<AnyElement>,
+    summary_button: Option<Button>,
+    summary_accessory: Option<AnyElement>,
     details: Vec<AnyElement>,
     on_update: Option<UpdateHandler>,
+    on_summary_key_down: Option<SummaryKeyHandler>,
 }
 
 impl Disclosure {
@@ -140,12 +142,18 @@ impl Disclosure {
             id: id.into(),
             size: DisclosureSize::M,
             disabled: false,
-            expanded: false,
+            expanded: None,
+            default_expanded: false,
+            keep_mounted: false,
+            disable_transition: false,
             arrow_position: DisclosureArrowPosition::Start,
             summary: None,
             summary_element: None,
+            summary_button: None,
+            summary_accessory: None,
             details: Vec::new(),
             on_update: None,
+            on_summary_key_down: None,
         }
     }
 
@@ -161,6 +169,19 @@ impl Disclosure {
     /// the click handler; build it out of presentational elements (text, icons, labels).
     pub fn summary_element(mut self, element: impl IntoElement) -> Self {
         self.summary_element = Some(element.into_any_element());
+        self
+    }
+
+    /// Use a styled button in place of the default summary and chevron.
+    /// Disclosure supplies its own click handler, disabled state, and keyboard focus.
+    pub fn summary_button(mut self, button: Button) -> Self {
+        self.summary_button = Some(button);
+        self
+    }
+
+    /// Content beside the summary trigger, outside its click target.
+    pub fn summary_accessory(mut self, element: impl IntoElement) -> Self {
+        self.summary_accessory = Some(element.into_any_element());
         self
     }
 
@@ -185,7 +206,25 @@ impl Disclosure {
 
     /// Whether the disclosure is expanded (controlled; Gravity's `expanded` prop).
     pub fn expanded(mut self, expanded: bool) -> Self {
-        self.expanded = expanded;
+        self.expanded = Some(expanded);
+        self
+    }
+
+    /// Set the initial uncontrolled value (Gravity's `defaultExpanded`).
+    pub fn default_expanded(mut self, expanded: bool) -> Self {
+        self.default_expanded = expanded;
+        self
+    }
+
+    /// Keep details mounted while hidden (Gravity's `keepMounted`).
+    pub fn keep_mounted(mut self, keep_mounted: bool) -> Self {
+        self.keep_mounted = keep_mounted;
+        self
+    }
+
+    /// Skip the content fade when showing or hiding the details.
+    pub fn disable_transition(mut self, disabled: bool) -> Self {
+        self.disable_transition = disabled;
         self
     }
 
@@ -206,6 +245,15 @@ impl Disclosure {
     /// Called with the next expanded state when the trigger is activated (mouse or Enter/Space).
     pub fn on_update(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_update = Some(Rc::new(handler));
+        self
+    }
+
+    /// Observe key presses while the trigger is focused (Gravity's `onSummaryKeyDown`).
+    pub fn on_summary_key_down(
+        mut self,
+        handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_summary_key_down = Some(Rc::new(handler));
         self
     }
 }
@@ -229,95 +277,240 @@ impl RenderOnce for Disclosure {
             size,
             disabled,
             expanded,
+            default_expanded,
+            keep_mounted,
+            disable_transition,
             arrow_position,
             summary,
             summary_element,
+            summary_button,
+            summary_accessory,
             details,
             on_update,
+            on_summary_key_down,
         } = self;
 
-        // Cloned so the keyed focus handle below can borrow `cx` mutably while the theme is used.
-        let theme = cx.theme().clone();
-        let metrics = size.metrics(&theme);
-        let text_color = if disabled {
-            theme.color.text_secondary
-        } else {
-            theme.color.text_primary
-        };
+        let rtl = direction(cx).is_rtl();
+        let state = expanded.is_none().then(|| {
+            window.use_keyed_state(
+                ElementId::Name(format!("{id}-expanded").into()),
+                cx,
+                |_, _| default_expanded,
+            )
+        });
+        let expanded = expanded
+            .or_else(|| state.as_ref().map(|state| *state.read(cx)))
+            .unwrap_or(false);
+        let visibility = window.use_keyed_state(
+            ElementId::Name(format!("{id}-visibility").into()),
+            cx,
+            |_, _| DetailsFade {
+                expanded: false,
+                started: None,
+            },
+        );
+        let (opacity, fading) = visibility.update(cx, |fade, _| {
+            fade.update(expanded, !disable_transition, Instant::now())
+        });
+        if fading {
+            window.request_animation_frame();
+        }
 
         let element_id = ElementId::Name(id.clone());
-        let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
-        let focus_ring = theme.shadows.focus_ring.clone();
+        let focus_handle = keyed_focus_handle(element_id.clone(), window, cx)
+            .0
+            .tab_stop(!disabled);
+        let details_id = ElementId::NamedInteger(id.clone(), 1);
+        let details_focus = keyed_focus_handle(details_id.clone(), window, cx).0;
+        if !expanded && details_focus.contains_focused(window, cx) {
+            if disabled {
+                window.blur();
+            } else {
+                focus_handle.focus(window);
+            }
+        }
+        let blocked_space = on_summary_key_down.as_ref().map(|_| {
+            window
+                .use_keyed_state(ElementId::NamedInteger(id.clone(), 0), cx, |_, _| {
+                    Rc::new(Cell::new(false))
+                })
+                .read(cx)
+                .clone()
+        });
+        let toggle = move |window: &mut Window, cx: &mut App| {
+            let next = state.as_ref().map_or(!expanded, |state| {
+                let next = state.update(cx, |value, cx| {
+                    *value = !*value;
+                    cx.notify();
+                    *value
+                });
+                window.refresh();
+                next
+            });
+            if let Some(handler) = on_update.as_ref() {
+                handler(&next, window, cx);
+            }
+        };
+        let mouse_toggle = toggle.clone();
+        let click_blocked_space = blocked_space.clone();
+        let click = move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+            if let ClickEvent::Keyboard(event) = event {
+                match event.button {
+                    KeyboardButton::Enter => return,
+                    KeyboardButton::Space
+                        if click_blocked_space
+                            .as_ref()
+                            .is_some_and(|blocked| blocked.replace(false)) =>
+                    {
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            mouse_toggle(window, cx);
+        };
 
-        // Gravity's ArrowToggle: `ChevronDown` rotated by 180° when expanded. GPUI has no element
-        // transforms, so use the matching `ChevronUp` glyph instead (same geometry).
-        let arrow = move || {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .child(
-                    Icon::new(if expanded {
-                        IconName::ChevronUp
+        let trigger = if let Some(button) = summary_button {
+            button
+                .disabled(disabled)
+                .focusable(!disabled)
+                .with_focus_handle(focus_handle.clone())
+                .on_click(click)
+                .into_any_element()
+        } else {
+            let theme = cx.theme();
+            let arrow = div().flex_shrink_0().child(
+                ArrowToggle::new()
+                    .id(format!("{id}-arrow"))
+                    .direction(if expanded {
+                        ArrowToggleDirection::Top
                     } else {
-                        IconName::ChevronDown
+                        ArrowToggleDirection::Bottom
                     })
                     .size(size.arrow_size()),
+            );
+            let content =
+                summary_element.unwrap_or_else(|| summary.unwrap_or_default().into_any_element());
+            let trigger = div()
+                .id(element_id)
+                .flex()
+                .when(rtl, |trigger| {
+                    trigger.flex_row_reverse().text_align(TextAlign::Center)
+                })
+                .flex_shrink_0()
+                .items_center()
+                .gap(spacing::X2)
+                .text_metrics(size.metrics(theme), theme)
+                .text_color(if disabled {
+                    theme.color.text_secondary
+                } else {
+                    theme.color.text_primary
+                })
+                .rounded(px(2.0));
+            let trigger = match arrow_position {
+                DisclosureArrowPosition::Start => trigger.child(arrow).child(content),
+                DisclosureArrowPosition::End => trigger.child(content).child(arrow),
+            };
+            if disabled {
+                trigger.cursor_default().into_any_element()
+            } else {
+                keyboard_focus_ring(
+                    trigger
+                        .cursor_pointer()
+                        .track_focus(&focus_handle)
+                        .on_click(click),
+                    &focus_handle,
+                    theme.color.line_focus,
+                    px(0.0),
+                    window,
+                    cx,
                 )
+                .into_any_element()
+            }
         };
 
-        let summary_content: AnyElement = match summary_element {
-            Some(element) => element,
-            None => div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(summary.unwrap_or_default())
-                .into_any_element(),
-        };
-
-        let mut trigger = div()
-            .id(element_id)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(spacing::X2)
-            .text_metrics(metrics, &theme)
-            .text_color(text_color)
-            .rounded(px(2.0));
-        if arrow_position == DisclosureArrowPosition::Start {
-            trigger = trigger.child(arrow());
-        }
-        trigger = trigger.child(summary_content);
-        if arrow_position == DisclosureArrowPosition::End {
-            // `.g-disclosure__trigger_arrow_end { flex-direction: row-reverse }` — the trigger
-            // shrinks to its content, so the arrow simply follows the summary.
-            trigger = trigger.child(arrow());
-        }
-
-        if disabled {
-            trigger = trigger.cursor_default();
-        } else {
-            let handler = on_update.clone();
-            trigger = trigger
-                .cursor_pointer()
-                .track_focus(&focus_handle)
-                .on_click(move |_, window, cx| {
-                    if let Some(handler) = handler.as_ref() {
-                        handler(&!expanded, window, cx);
+        let summary = h_flex()
+            .when(rtl, |summary| summary.flex_row_reverse())
+            .child(trigger)
+            .when_some(summary_accessory, |summary, accessory| {
+                summary.gap(spacing::X4).child(accessory)
+            })
+            .when(!disabled, |summary| {
+                summary.on_key_down(move |event, window, cx| {
+                    if !focus_handle.is_focused(window) {
+                        return;
+                    }
+                    if let Some(handler) = on_summary_key_down.as_ref() {
+                        handler(event, window, cx);
+                    }
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "enter" if !window.default_prevented() => {
+                            window.prevent_default();
+                            toggle(window, cx);
+                        }
+                        "space" => {
+                            if let Some(blocked) = blocked_space.as_ref() {
+                                blocked.set(window.default_prevented());
+                            }
+                        }
+                        _ => {}
                     }
                 })
-                .focus(move |style| style.shadow(focus_ring.clone()));
-        }
+            });
 
-        // `.g-disclosure__trigger` is an inline-flex button: it shrinks to its content instead of
-        // stretching to the parent width. A row wrapper reproduces that in GPUI's flex layout.
-        let mut root = v_flex().child(h_flex().child(trigger));
-        if expanded {
-            root = root.child(v_flex().children(details));
+        let mut root = v_flex().child(summary);
+        if keep_mounted || opacity.is_some() {
+            let details = v_flex()
+                .id(details_id)
+                .track_focus(&details_focus)
+                .when(rtl, |details| {
+                    details.flex_wrap_reverse().text_align(TextAlign::Right)
+                })
+                .children(details);
+            root = root.child(match opacity {
+                Some(opacity) => details.opacity(opacity),
+                None => details.hidden(),
+            });
         }
         root
+    }
+}
+
+struct DetailsFade {
+    expanded: bool,
+    started: Option<Instant>,
+}
+
+impl DetailsFade {
+    fn update(&mut self, expanded: bool, animate: bool, now: Instant) -> (Option<f32>, bool) {
+        if !animate {
+            self.expanded = expanded;
+            self.started = None;
+        } else if expanded != self.expanded {
+            self.expanded = expanded;
+            self.started = Some(now);
+        }
+
+        if let Some(started) = self.started {
+            let duration = Duration::from_millis(if expanded { 200 } else { 100 });
+            let elapsed = now.saturating_duration_since(started);
+            if elapsed < duration {
+                let progress =
+                    OverlayEasing::Ease.at(elapsed.as_secs_f32() / duration.as_secs_f32());
+                let opacity = if expanded {
+                    0.4 + 0.6 * progress
+                } else {
+                    1.0 - progress
+                };
+                return (Some(opacity), true);
+            }
+            self.started = None;
+        }
+
+        (expanded.then_some(1.0), false)
     }
 }
 
@@ -369,6 +562,47 @@ impl RenderOnce for DisclosureSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_fade_keeps_closing_content_through_the_exit_duration() {
+        let now = Instant::now();
+        let mut fade = DetailsFade {
+            expanded: false,
+            started: None,
+        };
+        assert_eq!(fade.update(true, true, now), (Some(0.4), true));
+        assert_eq!(
+            fade.update(true, true, now + Duration::from_millis(200)),
+            (Some(1.0), false),
+        );
+
+        let closed = now + Duration::from_millis(250);
+        assert_eq!(fade.update(false, true, closed), (Some(1.0), true));
+        let (opacity, fading) = fade.update(false, true, closed + Duration::from_millis(50));
+        assert!(fading && (0.0..1.0).contains(&opacity.unwrap()));
+        assert_eq!(
+            fade.update(false, true, closed + Duration::from_millis(100)),
+            (None, false),
+        );
+    }
+
+    #[test]
+    fn interrupted_fades_restart_from_the_css_keyframes() {
+        let start = Instant::now();
+        let mut fade = DetailsFade {
+            expanded: false,
+            started: None,
+        };
+        assert_eq!(fade.update(true, true, start), (Some(0.4), true));
+        assert_eq!(
+            fade.update(false, true, start + Duration::from_millis(30)),
+            (Some(1.0), true),
+        );
+        assert_eq!(
+            fade.update(true, true, start + Duration::from_millis(65)),
+            (Some(0.4), true),
+        );
+    }
 
     #[test]
     fn sizes_and_positions_have_css_names() {

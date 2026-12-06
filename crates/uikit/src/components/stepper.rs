@@ -7,18 +7,16 @@
 //! Layout comes straight from `Stepper.scss`: a flex row of `<li>`s with an 8px gap
 //! (`--g-stepper-gap`), every item is an outlined button (`view="outlined"`) with the selected
 //! step's border switched to `--g-color-line-brand`, and the separator is a secondary
-//! `ChevronRight` icon. The default step marker is one of Gravity's status icons — `CircleDashed`
-//! for idle, `CircleExclamation` for error and `CircleCheck` for success — tinted with the
-//! corresponding text token; a custom 16px icon can be supplied instead.
+//! chevron pointing in the inline direction. The default step marker is one of Gravity's status
+//! icons — `CircleDashed` for idle, `CircleExclamation` for error and `CircleCheck` for success —
+//! tinted with the corresponding text token; a custom 16px icon can be supplied instead.
 //!
 //! # Deviations from the web component
 //!
 //! * `Stepper.Item` is data ([`StepperItem`]) handed to [`Stepper`] so the component can resolve
 //!   the selected step and separators; the web API nests them as children.
-//! * The web selected step overrides the Button CSS variable `--g-button-border-color`; our
-//!   [`Button`](crate::Button) does not expose a border-colour override, so the stepper renders
-//!   its own outlined-button shell with the exact Gravity button metrics (height, padding, radius,
-//!   typography, hover/focus colours and focus ring). Visually it matches a `Button view="outlined"`.
+//! * The selected step overrides the border colour of the Gravity outlined button.
+//!   Steps inherit the button's disabled appearance, keyboard focus and press motion.
 //! * There is no mobile layout and no `aria-current`/`aria-label` plumbing.
 //! * The step marker is an icon in v8.3.0 (the older "numbered step" design is not in the source
 //!   this port tracks); use [`StepperItem::icon`] for custom iconography.
@@ -26,14 +24,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    Styled, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 
+use crate::components::button::{Button, ButtonSize};
+use crate::components::tooltip::Tooltip;
 use crate::icons::{Icon, IconName};
-use crate::styling::keyed_focus_handle;
-use crate::theme::{ActiveTheme, Theme, control_heights, spacing};
-use crate::typography::TextStyled as _;
+use crate::theme::{ActiveTheme, Theme, control_heights, direction, spacing};
 
 /// Size of a [`Stepper`], mirroring Gravity's `size` prop (`s`/`m`/`l`).
 ///
@@ -60,6 +58,14 @@ impl StepperSize {
             Self::S => "s",
             Self::M => "m",
             Self::L => "l",
+        }
+    }
+
+    fn button_size(self) -> ButtonSize {
+        match self {
+            Self::S => ButtonSize::S,
+            Self::M => ButtonSize::M,
+            Self::L => ButtonSize::L,
         }
     }
 
@@ -133,6 +139,7 @@ impl StepperView {
 }
 
 type ClickHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
+type ItemClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// One step of a [`Stepper`], mirroring Gravity's `Stepper.Item`.
 pub struct StepperItem {
@@ -141,6 +148,8 @@ pub struct StepperItem {
     view: StepperView,
     icon: Option<IconName>,
     disabled: bool,
+    tooltip: Option<SharedString>,
+    on_click: Option<ItemClickHandler>,
 }
 
 impl StepperItem {
@@ -153,6 +162,8 @@ impl StepperItem {
             view: StepperView::Idle,
             icon: None,
             disabled: false,
+            tooltip: None,
+            on_click: None,
         }
     }
 
@@ -177,6 +188,20 @@ impl StepperItem {
     /// Disabled step: hint-coloured label and no activation (`g-stepper__item_disabled`).
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Called before the stepper's value callback when this item is activated.
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
         self
     }
 }
@@ -257,7 +282,7 @@ impl Stepper {
         self
     }
 
-    /// Replace the default `ChevronRight` separator with a factory that builds a custom element
+    /// Replace the default directional chevron with a factory that builds a custom element
     /// (Gravity's `separator`). The factory is called once per gap because GPUI elements cannot be
     /// shared between children.
     pub fn separator(mut self, build: impl Fn() -> AnyElement + 'static) -> Self {
@@ -306,7 +331,7 @@ impl std::fmt::Debug for Stepper {
 }
 
 impl RenderOnce for Stepper {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
             items,
@@ -317,25 +342,19 @@ impl RenderOnce for Stepper {
             on_change,
         } = self;
 
-        let theme = cx.theme().clone();
-        let metrics = theme.typography.body_1;
-        let height = size.height();
-        let padding = size.padding();
-        let radius = size.radius(&theme);
-        let icon_offset = size.icon_offset();
-        let line_generic: Hsla = theme.color.line_generic.into();
-        let line_brand: Hsla = theme.color.line_brand.into();
-        let text_primary: Hsla = theme.color.text_primary.into();
-        let text_secondary: Hsla = theme.color.text_secondary.into();
-        let text_hint: Hsla = theme.color.text_hint.into();
-        let text_danger: Hsla = theme.color.text_danger.into();
-        let text_positive: Hsla = theme.color.text_positive.into();
-        let base_simple_hover: Hsla = theme.color.base_simple_hover.into();
-        let focus_ring = theme.shadows.focus_ring.clone();
-        let item_max_width = px(180.0);
-
+        let colors = &cx.theme().color;
         let item_count = items.len();
-        let mut row = div().flex().flex_row().items_center().gap(spacing::X2);
+        let rtl = direction(cx).is_rtl();
+        let default_separator = if rtl {
+            IconName::ChevronLeft
+        } else {
+            IconName::ChevronRight
+        };
+        let mut row = div()
+            .flex()
+            .when(rtl, Styled::flex_row_reverse)
+            .items_center()
+            .gap(spacing::X2);
 
         for (index, item) in items.into_iter().enumerate() {
             let StepperItem {
@@ -344,94 +363,74 @@ impl RenderOnce for Stepper {
                 view,
                 icon,
                 disabled: item_disabled,
+                tooltip,
+                on_click,
             } = item;
-            let key: SharedString = item_id.clone().unwrap_or_else(|| index.to_string().into());
+            let key = item_id.unwrap_or_else(|| index.to_string().into());
             let item_disabled = disabled || item_disabled;
             let is_selected = value.as_ref() == Some(&key);
-            let element_id = ElementId::Name(format!("{id}-step-{index}").into());
-            let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
-            let focus_ring = focus_ring.clone();
-            let click_handler = on_change.clone();
-            let change_key = key.clone();
-
             let marker_color = match view {
-                StepperView::Idle => text_secondary,
-                StepperView::Error => text_danger,
-                StepperView::Success => text_positive,
+                StepperView::Idle => colors.text_secondary,
+                StepperView::Error => colors.text_danger,
+                StepperView::Success => colors.text_positive,
             };
-            // `g-stepper__item-icon` is 16×16 and tinted per view.
             let marker = Icon::new(icon.unwrap_or_else(|| view.icon()))
                 .size_16()
                 .color(marker_color);
-
-            let mut step = div()
-                .id(element_id)
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_shrink_0()
-                .max_w(item_max_width)
-                .h(height)
-                .px(padding)
-                .rounded(radius)
-                .border_1()
-                .border_color(if is_selected {
-                    line_brand
-                } else {
-                    line_generic
-                })
-                .text_metrics(metrics, &theme)
-                .text_color(if item_disabled {
-                    text_hint
-                } else {
-                    text_primary
-                })
-                .child(marker);
-            if title.is_empty() {
-                // icon-only step
-            } else {
-                step = step.gap(icon_offset).child(
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(title),
-                );
+            let title_tooltip = (tooltip.is_none() && !title.is_empty()).then(|| title.clone());
+            let update = on_change.clone();
+            let mut step = Button::icon(format!("{id}-step-{index}"), marker)
+                .size(size.button_size())
+                .outlined()
+                .disabled(item_disabled)
+                .max_width(px(180.0))
+                .on_click(move |event, window, cx| {
+                    if let Some(handler) = &on_click {
+                        handler(event, window, cx);
+                    }
+                    if let Some(handler) = &update {
+                        handler(&key, window, cx);
+                    }
+                });
+            if !title.is_empty() {
+                step = step.label(title);
+            }
+            if !item_disabled {
+                if is_selected {
+                    step = step.border_color(colors.line_brand);
+                }
+                if let Some(text) = title_tooltip {
+                    step = step
+                        .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx));
+                }
             }
 
-            if item_disabled {
-                step = step.cursor_default();
+            let step = if let Some(tooltip) = tooltip.filter(|_| !item_disabled) {
+                Tooltip::new(tooltip)
+                    .trigger(format!("{id}-step-{index}-tooltip"), step)
+                    .into_any_element()
             } else {
-                step = step
-                    .cursor_pointer()
-                    .track_focus(&focus_handle)
-                    .on_click(move |_, window, cx| {
-                        if let Some(handler) = click_handler.as_ref() {
-                            handler(&change_key, window, cx);
-                        }
-                    })
-                    .focus(move |style| style.shadow(focus_ring.clone()))
-                    .hover(move |style| style.bg(base_simple_hover).border_color(line_generic));
-            }
-
+                step.into_any_element()
+            };
             let mut list_item = div()
                 .flex()
-                .flex_row()
+                .when(rtl, Styled::flex_row_reverse)
                 .items_center()
                 .gap(spacing::X2)
                 .child(step);
             if index + 1 < item_count {
-                let separator_element: AnyElement = match separator.as_ref() {
-                    Some(build) => build(),
-                    None => div()
+                let separator = separator.as_ref().map_or_else(
+                    || Icon::new(default_separator).size_16().into_any_element(),
+                    |build| build(),
+                );
+                list_item = list_item.child(
+                    div()
                         .flex()
                         .items_center()
                         .flex_shrink_0()
-                        .text_color(text_secondary)
-                        .child(Icon::new(IconName::ChevronRight).size_16())
-                        .into_any_element(),
-                };
-                list_item = list_item.child(separator_element);
+                        .text_color(colors.text_secondary)
+                        .child(separator),
+                );
             }
             row = row.child(list_item);
         }

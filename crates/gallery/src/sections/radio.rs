@@ -6,7 +6,119 @@
 use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
+use gravity_uikit::theme::spacing;
 use gravity_uikit::{Radio, RadioSize, Text, TextColor, TextVariant};
+
+use super::{ExampleInfo, indicator_story_item, indicator_story_row};
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "checked",
+        title: "Checked",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+    ExampleInfo {
+        id: "disabled",
+        title: "Disabled",
+    },
+    ExampleInfo {
+        id: "showcase-story",
+        title: "Showcase",
+    },
+];
+
+pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+    let row = indicator_story_row(rtl);
+    match id {
+        "default" => row.child(Radio::new(id).label("Label").default_checked(false)),
+        "checked" => row.child(Radio::new(id).label("Label").checked(true)),
+        "size" => row
+            .items_center()
+            .gap(spacing::X4)
+            .children(RadioSize::ALL.map(|size| {
+                Radio::new(size.name())
+                    .label(format!("Size {}", size.name()))
+                    .size(size)
+                    .default_checked(false)
+            })),
+        "disabled" => row.children(disabled_radios()),
+        "showcase-story" => showcase(rtl),
+        _ => unreachable!(),
+    }
+}
+
+fn disabled_radios() -> [Radio; 2] {
+    [
+        Radio::new("disabled-unchecked")
+            .label("Unchecked")
+            .disabled(true),
+        Radio::new("disabled-checked")
+            .label("Checked")
+            .checked(true)
+            .disabled(true),
+    ]
+}
+
+fn showcase(rtl: bool) -> gpui::Div {
+    let size_rows = RadioSize::ALL.map(|size| {
+        let radios = ["first", "second"].map(|index| {
+            Radio::new(format!("{}-{index}", size.name()))
+                .label(format!("size {}", size.name()))
+                .size(size)
+                .default_checked(false)
+        });
+        h_flex()
+            .when(rtl, |row| row.flex_row_reverse())
+            .gap(if size == RadioSize::Xl {
+                spacing::X4
+            } else {
+                spacing::X8
+            })
+            .children(radios)
+    });
+    let states = |controlled: bool| {
+        let prefix = if controlled {
+            "controlled"
+        } else {
+            "uncontrolled"
+        };
+        [("checked", true), ("unchecked", false)].map(|(label, checked)| {
+            let radio = Radio::new(format!("{prefix}-{label}")).label(label);
+            if controlled {
+                radio.checked(checked)
+            } else {
+                radio.default_checked(checked)
+            }
+        })
+    };
+    let column = || {
+        v_flex()
+            .when_else(rtl, |item| item.items_end(), |item| item.items_start())
+            .gap(px(13.0))
+    };
+
+    indicator_story_row(rtl)
+        .child(indicator_story_item("Size", column().children(size_rows), rtl).gap(px(13.0)))
+        .child(
+            indicator_story_item("Disabled", column().children(disabled_radios()), rtl)
+                .gap(px(13.0)),
+        )
+        .child(
+            indicator_story_item("Uncontrolled", column().children(states(false)), rtl)
+                .gap(px(13.0)),
+        )
+        .child(
+            indicator_story_item("Controlled", column().children(states(true)), rtl).gap(px(13.0)),
+        )
+}
 
 /// A controlled radio demonstrating the `checked` + `on_change` loop (a standalone radio cannot be
 /// unchecked by clicking it, so the demo offers a button-like toggle through the label text).

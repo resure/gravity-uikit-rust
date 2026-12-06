@@ -8,21 +8,17 @@
 //!
 //! Deviations from the web component:
 //!
-//! * `avatar` takes a [`UserAvatar`] instead of `AvatarProps | string | ReactElement`. A plain
-//!   string still means “image URL”, exactly like Gravity's `avatar: string`.
-//! * Image URLs are not decoded (the crate has no image-loading dependency); they render the
-//!   neutral picture placeholder of [`Avatar::img_url`]. A local image file works through
-//!   [`UserAvatar::Avatar`] + [`Avatar::image_path`].
-//! * `name`/`description` accept text only — GPUI elements cannot open a React portal or render
-//!   arbitrary nodes inside a text slot.
+//! * `avatar` takes a [`UserAvatar`], and `avatar_view` accepts a native view at its own size.
+//! * Image URL strings use [`Avatar::img_url`]. Local file paths can use [`Avatar::image_path`].
 
 use gpui::{
-    App, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
+    AnyView, App, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::*,
+    px,
 };
 
 use crate::components::avatar::{Avatar, AvatarSize};
-use crate::theme::spacing;
-use crate::typography::{Text, TextColor, TextVariant};
+use crate::theme::{ActiveTheme, direction, spacing};
+use crate::typography::{Text, TextColor, TextStyled, TextVariant};
 
 /// The size of a [`User`], mirroring Gravity's `UserSize` (the same scale as [`AvatarSize`]).
 pub type UserSize = AvatarSize;
@@ -39,8 +35,7 @@ pub enum UserAvatar {
     /// A fully configured avatar. Its size is driven by the [`User`] (`<Avatar {...avatar}
     /// size={size} />` on the web).
     Avatar(Avatar),
-    /// An image URL (Gravity's `avatar: string`). Renders [`Avatar::img_url`], i.e. the neutral
-    /// picture placeholder until a real image loader exists.
+    /// An image URL (Gravity's `avatar: string`), rendered by [`Avatar::img_url`].
     ImgUrl(SharedString),
 }
 
@@ -68,6 +63,46 @@ impl From<SharedString> for UserAvatar {
     }
 }
 
+#[derive(Clone, Debug)]
+enum AvatarSlot {
+    BuiltIn(UserAvatar),
+    View(AnyView),
+}
+
+#[derive(Clone, Debug)]
+enum TextSlot {
+    Plain(SharedString),
+    View(AnyView),
+}
+
+impl TextSlot {
+    fn visible(&self) -> bool {
+        match self {
+            Self::Plain(text) => !text.is_empty(),
+            Self::View(_) => true,
+        }
+    }
+
+    fn render(self, variant: TextVariant, color: TextColor, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        match self {
+            Self::Plain(text) => Text::new(text)
+                .variant(variant)
+                .color(color)
+                .ellipsis()
+                .into_any_element(),
+            Self::View(view) => div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_variant(variant, theme)
+                .text_color(color.color(theme))
+                .when(direction(cx).is_rtl(), |slot| slot.text_right())
+                .child(view)
+                .into_any_element(),
+        }
+    }
+}
+
 /// The gap between the avatar and the info block (`--_--avatar-offset` of `User.scss`).
 fn avatar_offset(size: UserSize) -> Pixels {
     match size {
@@ -91,9 +126,9 @@ fn avatar_offset(size: UserSize) -> Pixels {
 /// ```
 #[derive(Clone, Debug, Default, IntoElement)]
 pub struct User {
-    avatar: Option<UserAvatar>,
-    name: Option<SharedString>,
-    description: Option<SharedString>,
+    avatar: Option<AvatarSlot>,
+    name: Option<TextSlot>,
+    description: Option<TextSlot>,
     size: UserSize,
 }
 
@@ -105,19 +140,34 @@ impl User {
 
     /// The avatar (an [`Avatar`] or an image URL string).
     pub fn avatar(mut self, avatar: impl Into<UserAvatar>) -> Self {
-        self.avatar = Some(avatar.into());
+        self.avatar = Some(AvatarSlot::BuiltIn(avatar.into()));
+        self
+    }
+
+    pub fn avatar_view(mut self, avatar: impl Into<AnyView>) -> Self {
+        self.avatar = Some(AvatarSlot::View(avatar.into()));
         self
     }
 
     /// The name shown next to the avatar.
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        self.name = Some(name.into());
+        self.name = Some(TextSlot::Plain(name.into()));
+        self
+    }
+
+    pub fn name_view(mut self, name: impl Into<AnyView>) -> Self {
+        self.name = Some(TextSlot::View(name.into()));
         self
     }
 
     /// The optional secondary line, hidden for the compact sizes `3xs`/`2xs`/`xs`.
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
+        self.description = Some(TextSlot::Plain(description.into()));
+        self
+    }
+
+    pub fn description_view(mut self, description: impl Into<AnyView>) -> Self {
+        self.description = Some(TextSlot::View(description.into()));
         self
     }
 
@@ -134,50 +184,51 @@ impl User {
 }
 
 impl RenderOnce for User {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size;
-        let show_description = self.description.is_some() && !USER_COMPACT_SIZES.contains(&size);
+        let name = self.name.filter(TextSlot::visible);
+        let description = self
+            .description
+            .filter(|text| text.visible() && !USER_COMPACT_SIZES.contains(&size));
 
         let mut root = div()
             .flex()
-            .flex_row()
+            .when(direction(cx).is_rtl(), |row| row.flex_row_reverse())
             .items_center()
+            .min_w_0()
+            .max_w_full()
             .gap(avatar_offset(size));
 
         if let Some(avatar) = self.avatar {
             let avatar = match avatar {
-                UserAvatar::Avatar(avatar) => avatar.with_size(size),
-                UserAvatar::ImgUrl(url) => Avatar::img_url(url).size(size),
+                AvatarSlot::BuiltIn(UserAvatar::Avatar(avatar)) => {
+                    avatar.with_size(size).into_any_element()
+                }
+                AvatarSlot::BuiltIn(UserAvatar::ImgUrl(url)) => {
+                    Avatar::img_url(url).size(size).into_any_element()
+                }
+                AvatarSlot::View(view) => view.into_any_element(),
             };
-            root = root.child(div().flex().items_center().child(avatar));
+            root = root.child(div().flex().items_center().flex_shrink_0().child(avatar));
         }
 
-        if self.name.is_some() || show_description {
+        if name.is_some() || description.is_some() {
             let mut info = div().flex().flex_col().flex_auto().min_w_0();
-            if let Some(name) = self.name {
+            if let Some(name) = name {
                 // `User.scss`: `body-short` for every size except `xl`, which uses `body-2`.
                 let variant = if size == UserSize::Xl {
                     TextVariant::Body2
                 } else {
                     TextVariant::BodyShort
                 };
-                info = info.child(
-                    Text::new(name)
-                        .variant(variant)
-                        .color(TextColor::Primary)
-                        .ellipsis(),
-                );
+                info = info.child(name.render(variant, TextColor::Primary, cx));
             }
-            if show_description {
-                if let Some(description) = self.description {
-                    // The description keeps the `body-short` metrics at every size.
-                    info = info.child(
-                        Text::new(description)
-                            .variant(TextVariant::BodyShort)
-                            .color(TextColor::Secondary)
-                            .ellipsis(),
-                    );
-                }
+            if let Some(description) = description {
+                info = info.child(description.render(
+                    TextVariant::BodyShort,
+                    TextColor::Secondary,
+                    cx,
+                ));
             }
             root = root.child(info);
         }

@@ -4,49 +4,26 @@
 //! wide for `s/m/l/xl`, gap 6/8/10/12px), numeric or alphanumeric input, masking, placeholder,
 //! disabled/error states, a responsive mode and note/error text below.
 //!
-//! # Architecture
-//!
-//! The web component renders one `<TextInput>` per cell. On the desktop the equivalent behaviour
-//! (typing advances, Backspace goes back, arrows move, paste fills all cells) is implemented with
-//! a single real editing state: a hidden one-pixel [`TextInputState`] owns the value and the
-//! keyboard/IME interaction, while the visible cells are painted by the builder. That keeps the
-//! keyboard behaviour identical to every other text field and avoids one focus handle per box.
-//!
-//! # Model
-//!
-//! Controlled: pass the cells via [`PinInput::value`] (or [`PinInput::value_text`]) and receive
-//! updates through `on_change`; `on_complete` fires once every cell is filled.
-//!
-//! ```ignore
-//! PinInput::new("otp")
-//!     .length(4)
-//!     .value_text(self.code.clone())
-//!     .on_change(cx.listener(|this, values: &Vec<String>, _window, cx| {
-//!         this.code = values.concat();
-//!         cx.notify();
-//!     }))
-//! ```
-//!
-//! # Deliberate deviations
-//!
-//! * The value is modelled as a flat string: the first N characters fill the cells left to right.
-//!   Gravity's `string[]` can technically hold gaps (`["1", "", "3"]`); a programmatic value with
-//!   gaps is compacted when it is written into the field.
-//! * Each cell is painted rather than being a real focusable control, so there is one tab stop per
-//!   pin input instead of one per cell.
+//! One native input handler follows the active cell. The cells preserve gaps in controlled
+//! values, support one Tab stop for the group, and follow Gravity’s arrow, Backspace, paste,
+//! and completion behavior. Native paste filters characters to the configured input type.
+//! Browser form submission and the one-time-code autofill attribute are web-only.
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    App, BoxShadow, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, prelude::*, px,
+    App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Hsla, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, RenderOnce, SharedString, Styled, TextRun, UTF16Selection, Window, canvas, div, fill,
+    point, prelude::*, px, quad, size as size_px,
 };
 
 use crate::components::text_input::{
-    TextInput, TextInputFilter, TextInputSize, TextInputState, TextInputView,
+    Backspace, Copy, Cut, Delete, Down, End, Home, Left, Paste, Right, SelectAll, SelectDown,
+    SelectLeft, SelectRight, SelectUp, TextInputSize, Up,
 };
 use crate::styling::{h_flex, v_flex};
-use crate::theme::{ActiveTheme, TextMetrics, Theme};
+use crate::theme::{ActiveTheme, Theme, direction};
 use crate::typography::{Text, TextColor, TextStyled as _, TextVariant};
 
 /// The kind of characters a [`PinInput`] accepts, mirroring Gravity's `type` prop.
@@ -68,10 +45,10 @@ impl PinInputType {
         }
     }
 
-    fn filter(self) -> TextInputFilter {
+    fn allows(self, character: char) -> bool {
         match self {
-            Self::Numeric => TextInputFilter::Digits,
-            Self::Alphanumeric => TextInputFilter::Alphanumeric,
+            Self::Numeric => character.is_ascii_digit(),
+            Self::Alphanumeric => character.is_ascii_alphanumeric(),
         }
     }
 }
@@ -82,7 +59,10 @@ type PinChangeHandler = Rc<dyn Fn(&Vec<String>, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct PinInput {
     id: SharedString,
-    value: Vec<String>,
+    value: Option<Vec<String>>,
+    default_value: Vec<String>,
+    auto_focus: bool,
+    focus_handle: Option<FocusHandle>,
     length: usize,
     size: TextInputSize,
     input_type: PinInputType,
@@ -113,7 +93,10 @@ impl PinInput {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            value: Vec::new(),
+            value: None,
+            default_value: Vec::new(),
+            auto_focus: false,
+            focus_handle: None,
             length: 4,
             size: TextInputSize::M,
             input_type: PinInputType::Numeric,
@@ -131,7 +114,25 @@ impl PinInput {
 
     /// The cells (Gravity `value?: string[]`).
     pub fn value(mut self, value: Vec<impl Into<SharedString>>) -> Self {
-        self.value = value
+        self.value = Some(
+            value
+                .into_iter()
+                .map(Into::into)
+                .map(String::from)
+                .collect(),
+        );
+        self
+    }
+
+    /// Convenience: a flat value; the characters fill the cells in inline order.
+    pub fn value_text(mut self, value: impl Into<SharedString>) -> Self {
+        self.value = Some(value.into().chars().map(|c| c.to_string()).collect());
+        self
+    }
+
+    /// The initial cells for an uncontrolled field (Gravity `defaultValue`).
+    pub fn default_value(mut self, value: Vec<impl Into<SharedString>>) -> Self {
+        self.default_value = value
             .into_iter()
             .map(Into::into)
             .map(String::from)
@@ -139,14 +140,15 @@ impl PinInput {
         self
     }
 
-    /// Convenience: a flat value; the characters fill the cells left to right.
-    pub fn value_text(mut self, value: impl Into<SharedString>) -> Self {
-        self.value = value
-            .into()
-            .as_ref()
-            .chars()
-            .map(|c| c.to_string())
-            .collect();
+    /// Focuses the first cell on mount (Gravity `autoFocus`).
+    pub fn auto_focus(mut self, auto_focus: bool) -> Self {
+        self.auto_focus = auto_focus;
+        self
+    }
+
+    /// Lets an associated label focus the active cell.
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
         self
     }
 
@@ -228,13 +230,6 @@ impl PinInput {
         self.on_complete = Some(Rc::new(handler));
         self
     }
-
-    fn normalized(mut self) -> Self {
-        if self.length == 0 {
-            self.length = 4;
-        }
-        self
-    }
 }
 
 /// The width of one cell (Gravity `--_--item-width`).
@@ -259,45 +254,333 @@ pub fn pin_item_gap(size: TextInputSize) -> Pixels {
     }
 }
 
-/// Split a flat value into `length` cells.
-fn cells_from_text(text: &str, length: usize) -> Vec<String> {
-    let characters: Vec<char> = text.chars().collect();
+fn normalize_cells(cells: &[String], length: usize) -> Vec<String> {
     (0..length)
         .map(|index| {
-            characters
+            cells
                 .get(index)
-                .map(|c| c.to_string())
+                .and_then(|cell| cell.chars().next())
+                .map(|character| character.to_string())
                 .unwrap_or_default()
         })
         .collect()
 }
 
-/// Compact cells into the flat value used by the editing state.
-#[cfg(test)]
-fn text_from_cells(cells: &[String]) -> String {
-    cells.iter().map(|cell| cell.as_str()).collect()
+fn replacement(
+    cells: &[String],
+    active: usize,
+    input: &str,
+    input_type: PinInputType,
+) -> Option<(Vec<String>, usize)> {
+    let entered: Vec<_> = input.chars().filter(|c| input_type.allows(*c)).collect();
+    let start = match entered.len() {
+        0 => return None,
+        1 => active,
+        _ => 0,
+    };
+    let end = start + entered.len();
+    let mut next = cells.to_vec();
+    for (cell, character) in next.iter_mut().skip(start).zip(entered) {
+        *cell = character.to_string();
+    }
+    Some((next, if end < cells.len() { end } else { active }))
 }
 
-fn pin_text_metrics(size: TextInputSize, theme: &Theme) -> TextMetrics {
-    size.text_metrics(theme)
+struct PinEditing {
+    handle: FocusHandle,
+    cells: Vec<String>,
+    active: usize,
+    selected: bool,
+    marked: String,
+    mark_selection: Range<usize>,
+    controlled: bool,
+    disabled: bool,
+    masked: bool,
+    input_type: PinInputType,
+    on_change: Option<PinChangeHandler>,
+    on_complete: Option<PinChangeHandler>,
 }
 
-/// One painted cell.
+impl PinEditing {
+    fn new(cells: Vec<String>, handle: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
+        Self {
+            handle: handle.unwrap_or_else(|| cx.focus_handle()).tab_stop(true),
+            cells,
+            active: 0,
+            selected: false,
+            marked: String::new(),
+            mark_selection: 0..0,
+            controlled: false,
+            disabled: false,
+            masked: false,
+            input_type: PinInputType::Numeric,
+            on_change: None,
+            on_complete: None,
+        }
+    }
+
+    fn move_to(&mut self, cell: usize, cx: &mut Context<Self>) {
+        self.active = cell.min(self.cells.len() - 1);
+        self.selected = false;
+        self.marked.clear();
+        cx.notify();
+    }
+
+    fn change(&mut self, cells: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if cells == self.cells {
+            return;
+        }
+        if !self.controlled {
+            self.cells.clone_from(&cells);
+        }
+        if let Some(change) = self.on_change.clone() {
+            change(&cells, window, cx);
+        }
+        if cells.iter().all(|cell| !cell.is_empty())
+            && let Some(complete) = self.on_complete.clone()
+        {
+            complete(&cells, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
+        if let Some((cells, active)) = replacement(&self.cells, self.active, text, self.input_type)
+        {
+            self.change(cells, window, cx);
+            self.move_to(active, cx);
+        }
+    }
+
+    fn delete(&mut self, backspace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
+        let index = if backspace && self.cells[self.active].is_empty() {
+            self.active.saturating_sub(1)
+        } else {
+            self.active
+        };
+        let mut cells = self.cells.clone();
+        cells[index].clear();
+        self.change(cells, window, cx);
+        self.move_to(index, cx);
+    }
+
+    fn editing_text(&self) -> &str {
+        if self.marked.is_empty() {
+            &self.cells[self.active]
+        } else {
+            &self.marked
+        }
+    }
+
+    fn copy_selected(&self, cx: &mut App) {
+        let text = &self.cells[self.active];
+        if self.selected && !self.masked && !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        }
+    }
+}
+
+impl EntityInputHandler for PinEditing {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.editing_text();
+        let snap = |offset| {
+            let mut utf16 = 0;
+            for (byte, character) in text.char_indices() {
+                if utf16 >= offset {
+                    return (byte, utf16);
+                }
+                utf16 += character.len_utf16();
+            }
+            (text.len(), utf16)
+        };
+        let (start, from) = snap(range.start);
+        let (end, to) = snap(range.end.max(range.start));
+        *adjusted = Some(from..to);
+        Some(text[start..end].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        ignore_disabled: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        if self.disabled && ignore_disabled {
+            return None;
+        }
+        let end = self.editing_text().encode_utf16().count();
+        let range = if !self.marked.is_empty() {
+            self.mark_selection.clone()
+        } else if self.selected {
+            0..end
+        } else {
+            end..end
+        };
+        Some(UTF16Selection {
+            range,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        (!self.marked.is_empty()).then(|| 0..self.marked.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let committed = std::mem::take(&mut self.marked);
+        self.insert(&committed, window, cx);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked.clear();
+        self.insert(text, window, cx);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        selection: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled {
+            self.marked = text.into();
+            let end = self.marked.encode_utf16().count();
+            self.mark_selection =
+                selection.map_or(end..end, |range| range.start.min(end)..range.end.min(end));
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.editing_text().encode_utf16().count())
+    }
+}
+
+fn bind_keys<E: InteractiveElement>(mut root: E, state: Entity<PinEditing>, rtl: bool) -> E {
+    macro_rules! bind {
+        ($action:ty, $operation:expr) => {{
+            let state = state.clone();
+            root = root.on_action(move |_: &$action, window, cx| {
+                state.update(cx, |pin, cx| $operation(pin, window, cx));
+            });
+        }};
+    }
+    let previous = |pin: &mut PinEditing, _: &mut Window, cx: &mut Context<_>| {
+        pin.move_to(pin.active.saturating_sub(1), cx);
+    };
+    let next = |pin: &mut PinEditing, _: &mut Window, cx: &mut Context<_>| {
+        pin.move_to(pin.active + 1, cx);
+    };
+    if rtl {
+        bind!(Left, next);
+        bind!(SelectLeft, next);
+        bind!(Right, previous);
+        bind!(SelectRight, previous);
+    } else {
+        bind!(Left, previous);
+        bind!(SelectLeft, previous);
+        bind!(Right, next);
+        bind!(SelectRight, next);
+    }
+    bind!(Up, previous);
+    bind!(SelectUp, previous);
+    bind!(Down, next);
+    bind!(SelectDown, next);
+    bind!(Home, |pin: &mut PinEditing, _, cx| pin.move_to(0, cx));
+    bind!(End, |pin: &mut PinEditing, _, cx| pin
+        .move_to(pin.cells.len() - 1, cx));
+    bind!(Backspace, |pin: &mut PinEditing, window, cx| pin
+        .delete(true, window, cx));
+    bind!(Delete, |pin: &mut PinEditing, window, cx| pin
+        .delete(false, window, cx));
+    bind!(SelectAll, |pin: &mut PinEditing, _, cx: &mut Context<_>| {
+        pin.selected = true;
+        cx.notify();
+    });
+    bind!(Copy, |pin: &mut PinEditing, _, cx: &mut Context<_>| pin
+        .copy_selected(cx));
+    bind!(Cut, |pin: &mut PinEditing, window, cx: &mut Context<_>| {
+        if pin.selected && !pin.masked {
+            pin.copy_selected(cx);
+            pin.delete(false, window, cx);
+        }
+    });
+    bind!(Paste, |pin: &mut PinEditing,
+                  window,
+                  cx: &mut Context<_>| {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            pin.insert(&text, window, cx);
+        }
+    });
+    root
+}
+
 fn pin_cell(
     id: ElementId,
-    character: Option<char>,
-    placeholder: Option<&SharedString>,
-    masked: bool,
+    index: usize,
+    state: &Entity<PinEditing>,
     active: bool,
+    placeholder: Option<&SharedString>,
     invalid: bool,
-    disabled: bool,
     size: TextInputSize,
     theme: &Theme,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
 ) -> impl IntoElement {
-    let metrics = pin_text_metrics(size, theme);
-    let border_color: Hsla = if disabled {
-        gpui::transparent_black()
+    let pin = state.read(cx);
+    let disabled = pin.disabled;
+    let value = if active {
+        pin.editing_text()
+    } else {
+        &pin.cells[index]
+    };
+    let selected = active && pin.selected && !value.is_empty();
+    let placeholder_visible = value.is_empty() && !active;
+    let label: SharedString = if placeholder_visible {
+        placeholder.cloned().unwrap_or_default()
+    } else if pin.masked && !value.is_empty() {
+        "•".repeat(value.chars().count()).into()
+    } else {
+        value.to_string().into()
+    };
+    let border: Hsla = if disabled {
+        Hsla::transparent_black()
     } else if invalid {
         theme.color.line_danger.into()
     } else if active {
@@ -305,253 +588,268 @@ fn pin_cell(
     } else {
         theme.color.line_generic.into()
     };
+    let hover: Hsla = if invalid || active {
+        border
+    } else {
+        theme.color.line_generic_hover.into()
+    };
     let background: Hsla = if disabled {
         theme.color.base_generic_accent_disabled.into()
     } else {
-        gpui::transparent_black()
+        Hsla::transparent_black()
     };
-    let text_color: Hsla = if disabled {
+    let color: Hsla = if disabled || placeholder_visible {
         theme.color.text_hint.into()
-    } else if character.is_some() || placeholder.is_some() {
+    } else {
         theme.color.text_primary.into()
-    } else {
-        theme.color.text_hint.into()
     };
-    let focus_ring: Vec<BoxShadow> = if active && !disabled {
-        let ring_color: Hsla = if invalid {
-            theme.color.line_danger.into()
-        } else {
-            theme.color.line_focus.into()
-        };
-        vec![BoxShadow {
-            color: ring_color,
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(2.0),
-        }]
-    } else {
-        Vec::new()
-    };
-
-    let label: SharedString = match character {
-        Some(_) if masked => "\u{2022}".into(),
-        Some(c) => c.to_string().into(),
-        None => placeholder.cloned().unwrap_or_default(),
-    };
-    let display_color: Hsla = if character.is_none() {
-        theme.color.text_hint.into()
-    } else {
-        text_color
-    };
-
-    div()
+    let metrics = size.text_metrics(theme);
+    let radius = size.radius(theme);
+    let mut cell = div()
         .id(id)
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .h(size.height())
-        .rounded(size.radius(theme))
+        .rounded(radius)
         .border_1()
-        .border_color(border_color)
+        .border_color(border)
         .bg(background)
-        .shadow(focus_ring)
         .text_metrics(metrics, theme)
-        .text_color(display_color)
-        .overflow_hidden()
+        .text_color(color)
         .whitespace_nowrap()
-        .when(!disabled, |element| {
-            element.cursor_pointer().on_click(on_click)
-        })
-        .child(label)
+        .child(
+            div()
+                .overflow_hidden()
+                .when(selected, |label| label.bg(theme.color.base_selection))
+                .child(label.clone()),
+        );
+    if !disabled {
+        let state = state.clone();
+        cell = cell
+            .cursor(CursorStyle::IBeam)
+            .hover(move |style| style.border_color(hover))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                state.update(cx, |pin, cx| {
+                    if !pin.disabled {
+                        window.focus(&pin.handle);
+                        pin.move_to(index, cx);
+                    }
+                });
+            });
+    }
+    if active {
+        let ring: Hsla = if invalid {
+            theme.color.line_danger.into()
+        } else {
+            theme.color.line_focus.into()
+        };
+        let face = theme.body_font();
+        let handle = pin.handle.clone();
+        let input = state.clone();
+        cell = cell.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    window.handle_input(&handle, ElementInputHandler::new(bounds, input), cx);
+                    window.paint_quad(quad(
+                        bounds.dilate(px(2.0)),
+                        radius + px(2.0),
+                        Hsla::transparent_black(),
+                        px(2.0),
+                        ring,
+                        BorderStyle::Solid,
+                    ));
+                    if !selected {
+                        let mut font = gpui::font(face.clone());
+                        font.weight = metrics.font_weight;
+                        let line = window.text_system().layout_line(
+                            label.as_ref(),
+                            metrics.font_size,
+                            &[TextRun {
+                                len: label.len(),
+                                font,
+                                color,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            }],
+                            None,
+                        );
+                        let point =
+                            bounds.center() + point(line.width * 0.5, -metrics.line_height * 0.5);
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point,
+                                size: size_px(px(1.0), metrics.line_height),
+                            },
+                            color,
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+    }
+    cell
 }
 
 impl RenderOnce for PinInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let this = self.normalized();
-        let theme = cx.theme().clone();
-        let id = this.id.clone();
-        let size = this.size;
-        let length = this.length;
-
+        crate::components::text_input::init(cx);
         let state = window.use_keyed_state(
-            ElementId::Name(format!("{id}-pin-input-state").into()),
+            ElementId::Name(format!("{}-editing", self.id).into()),
             cx,
-            |_, cx| TextInputState::new(cx, ""),
+            |window, cx| {
+                let state = PinEditing::new(
+                    normalize_cells(
+                        self.value.as_deref().unwrap_or(&self.default_value),
+                        self.length,
+                    ),
+                    self.focus_handle.clone(),
+                    cx,
+                );
+                if self.auto_focus && !self.disabled {
+                    window.focus(&state.handle);
+                }
+                state
+            },
         );
-
-        // Controlled sync: only when unfocused, so typing never fights the props.
-        let focused = state.read(cx).is_focused(window);
-        if !focused {
-            let expected = this
-                .value
-                .iter()
-                .map(|cell| cell.trim())
-                .collect::<String>();
-            if state.read(cx).value() != expected {
-                state.update(cx, |state, cx| state.set_value(expected, cx));
+        state.update(cx, |pin, _| {
+            if let Some(handle) = &self.focus_handle {
+                pin.handle = handle.clone().tab_stop(true);
             }
-        }
-
-        let on_change = this.on_change.clone();
-        let on_complete = this.on_complete.clone();
-        let change_handler = Rc::new(move |text: &str, window: &mut Window, cx: &mut App| {
-            let cells = cells_from_text(text, length);
-            if let Some(handler) = on_change.as_ref() {
-                handler(&cells, window, cx);
+            pin.controlled = self.value.is_some();
+            if let Some(value) = &self.value {
+                pin.cells = normalize_cells(value, self.length);
+            } else {
+                pin.cells.resize(self.length, String::new());
             }
-            if cells.iter().all(|cell| !cell.is_empty())
-                && let Some(handler) = on_complete.as_ref()
-            {
-                handler(&cells, window, cx);
+            pin.active = pin.active.min(self.length - 1);
+            pin.disabled = self.disabled;
+            pin.masked = self.mask;
+            pin.input_type = self.input_type;
+            pin.on_change = self.on_change.clone();
+            pin.on_complete = self.on_complete.clone();
+            if self.disabled || !pin.handle.is_focused(window) {
+                pin.selected = false;
+                pin.marked.clear();
             }
         });
 
-        let hidden_change = change_handler.clone();
-        let hidden = TextInput::new(id.clone(), state.clone())
-            .size(size)
-            .view(TextInputView::Clear)
-            .filter(this.input_type.filter())
-            .max_chars(length)
-            .disabled(this.disabled)
-            .on_change(move |text, window, cx| hidden_change(text, window, cx));
-
-        let value = state.read(cx).value().to_string();
-        let characters: Vec<char> = value.chars().take(length).collect();
-        let active_index = if focused {
-            let cursor = state.read(cx).cursor_offset().min(value.len());
-            Some(
-                value[..cursor]
-                    .chars()
-                    .count()
-                    .min(length.saturating_sub(1)),
-            )
-        } else {
-            None
-        };
-        let placeholder = this.placeholder.clone();
-        let item_width = pin_item_width(size);
-        let gap = pin_item_gap(size);
-        let disabled = this.disabled;
-
-        let mut cells = h_flex().gap(gap);
-        if this.responsive {
+        let pin = state.read(cx);
+        let focused = !pin.disabled && pin.handle.is_focused(window);
+        let handle = pin.handle.clone();
+        let theme = cx.theme();
+        let rtl = direction(cx).is_rtl();
+        let mut cells = h_flex()
+            .when(rtl, Styled::flex_row_reverse)
+            .gap(pin_item_gap(self.size));
+        if self.responsive {
             cells = cells.w_full();
         }
-        for index in 0..length {
-            let character = characters.get(index).copied();
-            let is_active = active_index == Some(index);
-            let click_state = state.clone();
-            let cell_placeholder = if is_active {
-                None
-            } else {
-                placeholder.as_ref()
-            };
+        for index in 0..self.length {
             let cell = pin_cell(
-                ElementId::Name(format!("{id}-pin-cell-{index}").into()),
-                character,
-                cell_placeholder,
-                this.mask,
-                is_active && !disabled,
-                this.invalid,
-                disabled,
-                size,
-                &theme,
-                move |_event, window, cx| {
-                    click_state.update(cx, |state, cx| {
-                        state.focus(window);
-                        let value = state.value().to_string();
-                        let offset = value
-                            .char_indices()
-                            .nth(index)
-                            .map(|(offset, _)| offset)
-                            .unwrap_or(value.len());
-                        state.set_cursor(offset, cx);
-                    });
-                },
+                ElementId::Name(format!("{}-cell-{index}", self.id).into()),
+                index,
+                &state,
+                focused && index == pin.active,
+                self.placeholder.as_ref(),
+                self.invalid,
+                self.size,
+                theme,
+                cx,
             );
-            let cell = if this.responsive {
-                div().flex_1().child(cell)
+            cells = cells.child(if self.responsive {
+                div().flex_1().min_w_0().child(cell)
             } else {
-                div().w(item_width).flex_shrink_0().child(cell)
-            };
-            cells = cells.child(cell);
-        }
-
-        let mut root = v_flex()
-            .relative()
-            .w_full()
-            .child(
                 div()
-                    .absolute()
-                    .top(px(0.0))
-                    .left(px(0.0))
-                    .w(px(1.0))
-                    .h(px(1.0))
-                    .opacity(0.0)
-                    .overflow_hidden()
-                    .child(hidden),
-            )
-            .child(cells);
-
-        if (this.invalid && this.error_message.is_some()) || this.hint.is_some() {
-            let mut additional = h_flex().justify_between().w_full();
-            if this.invalid
-                && let Some(message) = this.error_message.clone()
-            {
+                    .w(pin_item_width(self.size))
+                    .flex_shrink_0()
+                    .child(cell)
+            });
+        }
+        let mut root = v_flex().id(ElementId::Name(self.id)).child(cells);
+        if self.responsive {
+            root = root.w_full();
+        }
+        if !self.disabled {
+            root = bind_keys(
+                root.key_context("TextInput").track_focus(&handle),
+                state,
+                rtl,
+            );
+        }
+        let error = self.error_message.filter(|_| self.invalid);
+        if error.is_some() || self.hint.is_some() {
+            let mut additional = h_flex()
+                .when(rtl, |row| row.flex_row_reverse().text_right())
+                .justify_between()
+                .w_full()
+                .pt(px(2.0))
+                .gap(px(8.0));
+            if let Some(message) = error {
                 additional = additional.child(
-                    div().mt(px(2.0)).child(
-                        Text::new(message)
-                            .variant(TextVariant::Body1)
-                            .color(TextColor::Danger),
-                    ),
+                    Text::new(message)
+                        .variant(TextVariant::Body1)
+                        .color(TextColor::Danger),
                 );
             }
-            if let Some(hint) = this.hint.clone() {
+            if let Some(hint) = self.hint {
                 additional = additional.child(
-                    div().ml(gpui::auto()).mt(px(2.0)).child(
-                        Text::new(hint)
-                            .variant(TextVariant::Body1)
-                            .color(TextColor::Secondary),
-                    ),
+                    div()
+                        .when_else(
+                            rtl,
+                            |note| note.mr(gpui::auto()),
+                            |note| note.ml(gpui::auto()),
+                        )
+                        .child(Text::new(hint).variant(TextVariant::Body1)),
                 );
             }
             root = root.child(additional);
         }
-
-        // The caret cell position depends on where the editing state's caret is; clicking a cell
-        // places the caret there (see below). Keep the hidden input's outer wrapper inert.
         root
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn cell_helpers_round_trip() {
-        assert_eq!(
-            cells_from_text("12", 4),
-            vec![
-                "1".to_string(),
-                "2".to_string(),
-                String::new(),
-                String::new()
-            ]
-        );
-        assert_eq!(text_from_cells(&cells_from_text("12", 4)), "12");
-        assert_eq!(cells_from_text("123456", 4).len(), 4);
+    fn normalizes_cells_without_shifting_holes_and_keeps_first_character() {
+        let original = ["1", "", "34"].map(String::from);
+        assert_eq!(normalize_cells(&original, 4), ["1", "", "3", ""]);
     }
 
     #[test]
-    fn type_names_and_filters() {
-        assert_eq!(PinInputType::Numeric.name(), "numeric");
-        assert_eq!(PinInputType::Alphanumeric.name(), "alphanumeric");
-        assert_eq!(PinInputType::Numeric.filter(), TextInputFilter::Digits);
+    fn single_edits_replace_the_target_and_advance_only_before_the_last_cell() {
+        let cells = ["1", "", "", "4"].map(String::from);
+        assert_eq!(
+            replacement(&cells, 2, "3", PinInputType::Numeric),
+            Some((["1", "", "3", "4"].map(String::from).to_vec(), 3))
+        );
+        assert_eq!(
+            replacement(&cells, 3, "6", PinInputType::Numeric),
+            Some((["1", "", "", "6"].map(String::from).to_vec(), 3))
+        );
+        assert_eq!(replacement(&cells, 1, "x", PinInputType::Numeric), None);
+    }
+
+    #[test]
+    fn multi_character_edits_start_at_zero_and_keep_focus_when_full() {
+        let cells = ["1", "", "3", "4"].map(String::from);
+        let alpha = PinInputType::Alphanumeric;
+        assert_eq!(
+            replacement(&cells, 3, "ab", alpha),
+            Some((["a", "b", "3", "4"].map(String::from).to_vec(), 2))
+        );
+        assert_eq!(
+            replacement(&cells, 2, "abcdE", alpha),
+            Some((["a", "b", "c", "d"].map(String::from).to_vec(), 2))
+        );
     }
 
     #[test]
@@ -564,10 +862,5 @@ mod tests {
         assert_eq!(pin_item_gap(TextInputSize::M), px(8.0));
         assert_eq!(pin_item_gap(TextInputSize::L), px(10.0));
         assert_eq!(pin_item_gap(TextInputSize::Xl), px(12.0));
-    }
-
-    #[test]
-    fn normalizes_length() {
-        assert_eq!(PinInput::new("p").length(0).normalized().length, 1);
     }
 }

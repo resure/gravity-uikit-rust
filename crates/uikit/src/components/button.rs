@@ -3,19 +3,33 @@
 //! Ported from `@gravity-ui/uikit`'s `Button` (`Button.tsx` + `Button.scss`, v8.3.0): the same
 //! 22 views, 5 sizes, 14 pin combinations, selected/disabled/loading states, start/end icons and
 //! auto/max widths. Visual properties come from the generated Gravity design tokens.
+//! The face, label, and built-in icons follow Gravity’s 96% press and 100 ms return.
+//! Custom icon elements use their own drawing size.
 
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    AnyElement, AnyView, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, AnyView, App, BoxShadow, ClickEvent, DefiniteLength, DispatchPhase, Edges,
+    ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton, MouseExitEvent,
+    MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, canvas, div, prelude::FluentBuilder, px, relative,
 };
 
 use crate::components::loading::LoadingStripes;
+use crate::components::overlay::OverlayEasing;
 use crate::icons::{Icon, IconName};
-use crate::styling::{CornerRadii, RoundCorners as _, keyed_focus_handle};
-use crate::theme::{ActiveTheme, Theme, control_heights};
+use crate::selectable_text::is_link_activation;
+use crate::styling::{
+    ColorMotion, CornerRadii, RoundCorners as _, keyboard_focus_ring_scaled,
+    keyboard_focus_visible, keyed_focus_handle, pointer_focus, scale_from_center,
+};
+use crate::theme::{ActiveTheme, Direction, Theme, control_heights, direction};
+use crate::typography::{TextVariant, ellipsized_text};
+
+use super::rounded_face::{FocusOutline, RoundedFace};
 
 /// The visual style of a button, mirroring Gravity's `view` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -217,7 +231,7 @@ pub enum ButtonWidth {
     Max,
 }
 
-/// Corner treatment of the two sides of a button, mirroring Gravity's `pin` prop.
+/// Corner treatment at inline start and end, mirroring Gravity's `pin` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ButtonPin {
     /// Both sides rounded with the size radius. The default.
@@ -279,21 +293,28 @@ impl ButtonPin {
         }
     }
 
-    fn corners(self, size: ButtonSize, theme: &Theme) -> (CornerRadii, bool, bool) {
-        // (corner radii, remove left border, remove right border)
-        let round = size.radius(theme);
+    fn corners(
+        self,
+        size: ButtonSize,
+        theme: &Theme,
+        direction: Direction,
+    ) -> (CornerRadii, bool, bool) {
+        let round = theme
+            .button
+            .corners
+            .unwrap_or_else(|| CornerRadii::all(size.radius(theme)));
         let pill = px(100.0);
-        match self {
-            Self::RoundRound => (CornerRadii::all(round), false, false),
+        let (mut radii, mut remove_left, mut remove_right) = match self {
+            Self::RoundRound => (round, false, false),
             Self::BrickBrick => (CornerRadii::none(), false, false),
             Self::ClearClear => (CornerRadii::none(), true, true),
             Self::CircleCircle => (CornerRadii::all(pill), false, false),
             Self::RoundBrick => (
                 CornerRadii {
-                    top_left: round,
+                    top_left: round.top_left,
                     top_right: px(0.0),
                     bottom_right: px(0.0),
-                    bottom_left: round,
+                    bottom_left: round.bottom_left,
                 },
                 false,
                 false,
@@ -301,8 +322,8 @@ impl ButtonPin {
             Self::BrickRound => (
                 CornerRadii {
                     top_left: px(0.0),
-                    top_right: round,
-                    bottom_right: round,
+                    top_right: round.top_right,
+                    bottom_right: round.bottom_right,
                     bottom_left: px(0.0),
                 },
                 false,
@@ -310,10 +331,10 @@ impl ButtonPin {
             ),
             Self::RoundClear => (
                 CornerRadii {
-                    top_left: round,
+                    top_left: round.top_left,
                     top_right: px(0.0),
                     bottom_right: px(0.0),
-                    bottom_left: round,
+                    bottom_left: round.bottom_left,
                 },
                 false,
                 true,
@@ -321,8 +342,8 @@ impl ButtonPin {
             Self::ClearRound => (
                 CornerRadii {
                     top_left: px(0.0),
-                    top_right: round,
-                    bottom_right: round,
+                    top_right: round.top_right,
+                    bottom_right: round.bottom_right,
                     bottom_left: px(0.0),
                 },
                 true,
@@ -370,7 +391,13 @@ impl ButtonPin {
                 true,
                 false,
             ),
+        };
+        if direction.is_rtl() && self != Self::RoundRound {
+            std::mem::swap(&mut radii.top_left, &mut radii.top_right);
+            std::mem::swap(&mut radii.bottom_left, &mut radii.bottom_right);
+            std::mem::swap(&mut remove_left, &mut remove_right);
         }
+        (radii, remove_left, remove_right)
     }
 }
 
@@ -421,6 +448,64 @@ impl From<Icon> for Box<ButtonIcon> {
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonBorderStyle {
+    #[default]
+    Solid,
+    Dotted,
+    Dashed,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ButtonStyleOverrides {
+    pub background: Option<Hsla>,
+    pub background_hover: Option<Hsla>,
+    pub text: Option<Hsla>,
+    pub text_hover: Option<Hsla>,
+    pub height: Option<Pixels>,
+    pub padding: Option<Pixels>,
+    pub font_size: Option<Pixels>,
+    pub icon_offset: Option<Pixels>,
+    pub corners: Option<CornerRadii>,
+    pub border_color: Option<Hsla>,
+    pub border_width: Option<Pixels>,
+    pub border_style: Option<ButtonBorderStyle>,
+    pub dotted_border_width: Option<Pixels>,
+    pub focus_color: Option<Hsla>,
+    pub focus_offset: Option<Pixels>,
+    pub focus_width: Option<Pixels>,
+    pub focus_style: Option<ButtonBorderStyle>,
+}
+
+impl ButtonStyleOverrides {
+    fn inherit(self, theme: Self) -> Self {
+        Self {
+            background: self.background.or(theme.background),
+            background_hover: self.background_hover.or(theme.background_hover),
+            text: self.text.or(theme.text),
+            text_hover: self.text_hover.or(theme.text_hover),
+            height: self.height.or(theme.height),
+            padding: self.padding.or(theme.padding),
+            font_size: self.font_size.or(theme.font_size),
+            icon_offset: self.icon_offset.or(theme.icon_offset),
+            corners: self.corners,
+            border_color: self.border_color.or(theme.border_color),
+            border_width: self.border_width.or(theme.border_width),
+            border_style: self.border_style.or(theme.border_style),
+            dotted_border_width: self.dotted_border_width.or_else(|| {
+                (self.border_width.is_none() && self.border_style.is_none())
+                    .then_some(theme.dotted_border_width)
+                    .flatten()
+            }),
+            focus_color: self.focus_color.or(theme.focus_color),
+            focus_offset: self.focus_offset.or(theme.focus_offset),
+            focus_width: self.focus_width.or(theme.focus_width),
+            focus_style: self.focus_style.or(theme.focus_style),
+        }
+    }
+}
+
 /// A button.
 ///
 /// ```no_run
@@ -437,18 +522,25 @@ type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
 pub struct Button {
     id: SharedString,
     label: Option<SharedString>,
+    label_variant: Option<TextVariant>,
     start_icon: Option<ButtonIcon>,
     end_icon: Option<ButtonIcon>,
     view: ButtonView,
     size: ButtonSize,
     pin: ButtonPin,
     width: ButtonWidth,
+    max_width: Option<DefiniteLength>,
+    border_color: Option<Hsla>,
+    style_overrides: Option<Box<ButtonStyleOverrides>>,
+    shadow: bool,
     selected: bool,
     disabled: bool,
     loading: bool,
     focusable: bool,
+    focus_handle: Option<FocusHandle>,
     tab_stop: bool,
     tooltip: Option<TooltipBuilder>,
+    href: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -458,18 +550,25 @@ impl Button {
         Self {
             id: id.into(),
             label: None,
+            label_variant: None,
             start_icon: None,
             end_icon: None,
             view: ButtonView::Normal,
             size: ButtonSize::M,
             pin: ButtonPin::RoundRound,
             width: ButtonWidth::Auto,
+            max_width: None,
+            border_color: None,
+            style_overrides: None,
+            shadow: true,
             selected: false,
             disabled: false,
             loading: false,
             focusable: true,
+            focus_handle: None,
             tab_stop: true,
             tooltip: None,
+            href: None,
             on_click: None,
         }
     }
@@ -485,9 +584,20 @@ impl Button {
         self
     }
 
+    /// Applies a Gravity typography variant to the label without changing the button height.
+    pub fn label_variant(mut self, variant: TextVariant) -> Self {
+        self.label_variant = Some(variant);
+        self
+    }
+
     /// The visual style (Gravity `view`).
     pub fn view(mut self, view: ButtonView) -> Self {
         self.view = view;
+        self
+    }
+
+    pub fn style_overrides(mut self, overrides: ButtonStyleOverrides) -> Self {
+        self.style_overrides = Some(Box::new(overrides));
         self
     }
 
@@ -529,6 +639,27 @@ impl Button {
         self
     }
 
+    /// Caps the button width and truncates long labels.
+    pub fn max_width(mut self, width: Pixels) -> Self {
+        self.max_width = Some(width.into());
+        self
+    }
+
+    pub(crate) fn max_width_full(mut self) -> Self {
+        self.max_width = Some(relative(1.0));
+        self
+    }
+
+    pub(crate) fn border_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.border_color = Some(color.into());
+        self
+    }
+
+    pub(crate) fn without_shadow(mut self) -> Self {
+        self.shadow = false;
+        self
+    }
+
     /// Selected state (Gravity `selected`).
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -553,6 +684,16 @@ impl Button {
         self
     }
 
+    pub(crate) fn can_take_focus(&self) -> bool {
+        self.focusable && !self.disabled && !self.loading
+    }
+
+    /// Track a supplied focus handle so a parent can focus the button.
+    pub fn with_focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
     /// Whether the button participates in tab navigation (default `true`).
     pub fn tab_stop(mut self, tab_stop: bool) -> Self {
         self.tab_stop = tab_stop;
@@ -571,8 +712,13 @@ impl Button {
         self
     }
 
-    /// The click handler. Keyboard activation (Enter/Space) is wired automatically whenever the
-    /// button is focused.
+    /// Opens a URL with pointer activation or Enter. The click handler can prevent navigation.
+    pub fn href(mut self, href: impl Into<SharedString>) -> Self {
+        self.href = Some(href.into());
+        self
+    }
+
+    /// The click handler. Enter activates a focused button. Space also activates buttons without a URL.
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -680,8 +826,14 @@ impl Button {
             ButtonView::Raised => {
                 style.background = c.base_float.into();
                 style.background_hover = c.base_float_hover.into();
-                style.shadow = theme.shadows.float.clone();
-                style.shadow_active = theme.shadows.float.clone();
+                let shadow = |offset, deviation| BoxShadow {
+                    color: c.sfx_shadow.into(),
+                    offset: gpui::point(px(0.0), px(offset)),
+                    blur_radius: px(deviation),
+                    spread_radius: px(0.0),
+                };
+                style.shadow = vec![shadow(3.0, 2.5)];
+                style.shadow_active = vec![shadow(1.0, 1.0)];
             }
             ButtonView::Flat => {}
             ButtonView::FlatSecondary => {
@@ -797,23 +949,150 @@ struct ViewStyle {
     shadow_active: Vec<BoxShadow>,
 }
 
+const COLOR_TRANSITION: Duration = Duration::from_millis(150);
+const RELEASE_TRANSITION: Duration = Duration::from_millis(100);
+const PRESSED_SCALE: f32 = 0.96;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PressSource {
+    Pointer,
+    Keyboard,
+}
+
+#[derive(Default)]
+struct ButtonMotion {
+    hovered: bool,
+    background: ColorMotion,
+    text: ColorMotion,
+    held: Option<PressSource>,
+    release: Option<Instant>,
+}
+
+impl ButtonMotion {
+    fn press(&mut self, source: PressSource) -> bool {
+        if self.held == Some(source) {
+            return false;
+        }
+        self.held = Some(source);
+        self.release = None;
+        true
+    }
+
+    fn release(&mut self, source: PressSource, now: Instant) -> bool {
+        if self.held != Some(source) {
+            return false;
+        }
+        self.held = None;
+        self.release = Some(now);
+        true
+    }
+
+    fn scale(&mut self, now: Instant) -> f32 {
+        if self.held.is_some() {
+            return PRESSED_SCALE;
+        }
+        let Some(release) = self.release else {
+            return 1.0;
+        };
+        let elapsed = now.saturating_duration_since(release);
+        if elapsed >= RELEASE_TRANSITION {
+            self.release = None;
+            return 1.0;
+        }
+        let time = elapsed.as_secs_f32() / RELEASE_TRANSITION.as_secs_f32();
+        PRESSED_SCALE + (1.0 - PRESSED_SCALE) * OverlayEasing::EaseOut.at(time)
+    }
+}
+
+struct ButtonContents {
+    label: Option<SharedString>,
+    start: Option<ButtonIcon>,
+    end: Option<ButtonIcon>,
+    truncate: bool,
+    rtl: bool,
+    icon_size: Pixels,
+    icon_width: Pixels,
+    icon_height: Pixels,
+}
+
+impl ButtonContents {
+    fn append<E: ParentElement>(self, mut root: E, color: Hsla, scale: f32, measure: bool) -> E {
+        let icon_slot = |icon: ButtonIcon| {
+            let slot = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .w(self.icon_width * scale)
+                .h(self.icon_height * scale);
+            if measure {
+                slot
+            } else {
+                slot.child(crate::selectable_text::without_text_selection(
+                    icon.render(self.icon_size * scale, color),
+                ))
+            }
+        };
+
+        if let Some(start) = self.start {
+            root = root.child(icon_slot(start));
+        }
+        if let Some(label) = self.label {
+            let text = div().overflow_hidden();
+            let text = if self.truncate || self.rtl {
+                text.when(self.truncate, |text| text.min_w_0())
+                    .child(ellipsized_text(label))
+            } else {
+                text.whitespace_nowrap().text_ellipsis().child(label)
+            };
+            root = root.child(if measure { text.opacity(0.0) } else { text });
+        }
+        if let Some(end) = self.end {
+            root = root.child(icon_slot(end));
+        }
+        root
+    }
+
+    fn measurement(&self) -> Self {
+        let placeholder = |_| ButtonIcon::Element(div().into_any_element());
+        Self {
+            label: self.label.clone(),
+            start: self.start.as_ref().map(placeholder),
+            end: self.end.as_ref().map(placeholder),
+            truncate: self.truncate,
+            rtl: self.rtl,
+            icon_size: self.icon_size,
+            icon_width: self.icon_width,
+            icon_height: self.icon_height,
+        }
+    }
+}
+
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let can_take_focus = self.can_take_focus();
         let Self {
             id,
             label,
+            label_variant,
             start_icon,
             end_icon,
             view,
             size,
             pin,
             width,
+            max_width,
+            border_color,
+            style_overrides,
+            shadow,
             selected,
             disabled,
             loading,
-            focusable,
+            focusable: _,
+            focus_handle,
             tab_stop,
             tooltip,
+            href,
             on_click,
         } = self;
 
@@ -827,86 +1106,202 @@ impl RenderOnce for Button {
         // disabled rules); only a real `disabled` flag switches to disabled colours.
         if disabled && !loading {
             Self::disabled_style(view, &mut style);
+        } else if let Some(border) = border_color {
+            style.border = Some(border);
         }
-        let text_color = if disabled {
-            style.text_disabled
+        if !shadow {
+            style.shadow.clear();
+            style.shadow_active.clear();
+        }
+        let overrides = style_overrides
+            .map(|overrides| *overrides)
+            .unwrap_or_default()
+            .inherit(theme.button);
+        style.background = overrides.background.unwrap_or(style.background);
+        style.background_hover = overrides.background_hover.unwrap_or(style.background_hover);
+        style.text = overrides.text.unwrap_or(style.text);
+        style.text_hover = overrides.text_hover.unwrap_or(style.text_hover);
+        let base_text = if disabled {
+            theme.button.text.unwrap_or(style.text_disabled)
         } else {
             style.text
         };
 
-        let (corners, remove_left, remove_right) = pin.corners(size, theme);
-        let font_family = theme.font_sans;
-        let font_size = size.font_size(theme);
+        let direction = direction(cx);
+        let rtl = direction.is_rtl();
+        let (corners, remove_left, remove_right) = pin.corners(size, theme, direction);
+        let custom_shape = (pin == ButtonPin::RoundRound && theme.button.corners.is_some())
+            || overrides.corners.is_some()
+            || overrides.dotted_border_width.is_some()
+            || overrides.border_width.is_some()
+            || overrides.border_style.is_some();
+        let corners = overrides.corners.unwrap_or(corners);
+        let height = overrides.height.unwrap_or_else(|| size.height());
+        let padding =
+            (overrides.padding.unwrap_or_else(|| size.padding()) - px(1.0)).max(Pixels::ZERO);
+        let typography = label_variant.map(|variant| variant.metrics(theme));
+        let font_family = label_variant.map_or_else(
+            || theme.body_font(),
+            |variant| theme.text_font_family(variant),
+        );
+        let font_weight = typography.unwrap_or(theme.typography.body_1).font_weight;
+        let label_size =
+            typography.map_or_else(|| size.font_size(theme), |metrics| metrics.font_size);
+        let font_size = overrides.font_size.unwrap_or(label_size);
         let icon_size = size.icon_size();
-        let icon_offset = size.icon_offset();
-        let icon_box = size.height();
-        // Gravity gives the icon a square box as wide as the button is high and cancels the
-        // overhang with negative horizontal margins. Negative margins confuse GPUI's layout of
-        // the following label, so the equivalent geometry is expressed by reducing the button's
-        // inline padding on the side that has an icon.
-        let icon_inset = (icon_box - size.icon_space()) / 2.0;
-
+        let icon_offset = overrides.icon_offset.unwrap_or_else(|| size.icon_offset());
         let element_id = ElementId::Name(id.clone());
+        let loading_color = overrides.background.unwrap_or_else(|| match view {
+            ButtonView::Contrast => theme.color.line_contrast_inverted.into(),
+            ButtonView::ContrastInverted => theme.color.line_contrast.into(),
+            ButtonView::ContrastLight => theme.color.line_contrast_dark.into(),
+            ButtonView::ContrastDark => theme.color.line_contrast_light.into(),
+            _ => style.background,
+        });
         // Focus is tracked through keyed window state so the element stays stateless.
-        let focus_handle: Option<FocusHandle> = if focusable && enabled {
-            Some(keyed_focus_handle(element_id.clone(), window, cx).0)
-        } else {
-            None
-        };
+        let focus_handle: Option<FocusHandle> =
+            if can_take_focus && (tab_stop || focus_handle.is_some()) {
+                Some(
+                    focus_handle
+                        .unwrap_or_else(|| keyed_focus_handle(element_id.clone(), window, cx).0)
+                        .tab_stop(tab_stop),
+                )
+            } else {
+                None
+            };
 
         let icon_only = label.is_none() && (start_icon.is_some() || end_icon.is_some());
         let has_icon = start_icon.is_some() || end_icon.is_some();
-        let text_hover = style.text_hover;
         let background = style.background;
         let background_hover = style.background_hover;
-        let border = style.border;
-        let focus_color = style.focus;
-        let focus_offset = style.focus_offset;
-        let base_shadow = style.shadow.clone();
-        let mut focus_shadow = Vec::with_capacity(base_shadow.len() + 1);
-        focus_shadow.push(BoxShadow {
-            color: focus_color,
-            offset: gpui::point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(2.0) + focus_offset,
+        let motion = window.use_keyed_state(element_id.clone(), cx, |_, _| ButtonMotion::default());
+        let (background_color, text_color, scale, pressed, animating) =
+            motion.update(cx, |motion, _| {
+                motion.hovered &= enabled;
+                let (background, text) = if motion.hovered {
+                    (background_hover, style.text_hover)
+                } else {
+                    (background, base_text)
+                };
+                let now = Instant::now();
+                let animate = !loading && !disabled;
+                if !enabled {
+                    motion.held = None;
+                    motion.release = None;
+                } else if !focus_handle
+                    .as_ref()
+                    .is_some_and(|handle| handle.is_focused(window))
+                {
+                    motion.release(PressSource::Keyboard, now);
+                }
+                let scale = motion.scale(now);
+                let (background, background_moving) =
+                    motion
+                        .background
+                        .color(background, now, COLOR_TRANSITION, animate);
+                let (text, text_moving) = motion.text.color(text, now, COLOR_TRANSITION, animate);
+                (
+                    background,
+                    text,
+                    scale,
+                    motion.held.is_some(),
+                    background_moving || text_moving || motion.release.is_some(),
+                )
+            });
+        if animating {
+            window.request_animation_frame();
+        }
+        let border_style = if overrides.dotted_border_width.is_some() {
+            ButtonBorderStyle::Dotted
+        } else {
+            overrides.border_style.unwrap_or_default()
+        };
+        let paint_width = overrides
+            .dotted_border_width
+            .or(overrides.border_width)
+            .unwrap_or_else(|| {
+                if style.border.is_some() {
+                    px(1.0)
+                } else {
+                    Pixels::ZERO
+                }
+            });
+        let border =
+            (paint_width > Pixels::ZERO && border_style != ButtonBorderStyle::None).then(|| {
+                border_color
+                    .filter(|_| !disabled || loading)
+                    .or(overrides.border_color)
+                    .or(style.border)
+                    .unwrap_or(text_color)
+            });
+        // CSS paints the border on a pseudo-element, so its width does not change label layout.
+        let layout_border = Edges {
+            top: px(1.0),
+            bottom: px(1.0),
+            left: if remove_left { Pixels::ZERO } else { px(1.0) },
+            right: if remove_right { Pixels::ZERO } else { px(1.0) },
+        };
+        let focus_color = overrides.focus_color.unwrap_or(style.focus);
+        let focus_offset = overrides.focus_offset.unwrap_or(style.focus_offset);
+        let styled_focus =
+            custom_shape || overrides.focus_width.is_some() || overrides.focus_style.is_some();
+        let focus_width = overrides.focus_width.unwrap_or(px(2.0));
+        let focus_style = overrides.focus_style.unwrap_or_default();
+        let outline = focus_handle
+            .as_ref()
+            .filter(|focus| {
+                styled_focus
+                    && focus_width > Pixels::ZERO
+                    && focus_style != ButtonBorderStyle::None
+                    && keyboard_focus_visible(focus, window, cx)
+            })
+            .map(|_| {
+                FocusOutline {
+                    color: focus_color,
+                    width: focus_width,
+                    offset: focus_offset,
+                    style: focus_style,
+                }
+                .element(layout_border, corners, scale)
+            });
+        let standard_size = scale == 1.0;
+        let custom_face = custom_shape.then(|| RoundedFace {
+            background: background_color,
+            corners,
+            border,
         });
-        focus_shadow.extend(base_shadow.iter().cloned());
-
         let mut root = div()
             .id(element_id)
             .flex()
             .flex_row()
+            .when(rtl, |root| root.flex_row_reverse())
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .h(size.height())
+            .h(height)
+            .when_some(max_width, |root, width| root.max_w(width))
             .font_family(font_family)
             .text_size(font_size)
-            .line_height(size.height())
-            .font_weight(gpui::FontWeight::NORMAL)
+            .line_height(height)
+            .font_weight(font_weight)
             .text_color(text_color)
-            .bg(background)
             .border_1()
-            .border_color(border.unwrap_or_else(crate::styling::invisible_border))
-            .shadow(base_shadow)
+            .border_color(crate::styling::invisible_border())
+            .when(standard_size, |root| root.shadow(style.shadow.clone()))
+            .when(standard_size && !custom_shape, |root| {
+                root.bg(background_color)
+                    .border_color(border.unwrap_or_else(crate::styling::invisible_border))
+            })
             .corners(corners)
-            .cursor_pointer();
+            .cursor_pointer()
+            .when_some(custom_face.filter(|_| standard_size), |root, face| {
+                root.child(face.element_with_edges(layout_border, paint_width, border_style, 1.0))
+            });
 
         if icon_only {
-            root = root.w(size.height()).px(px(0.0));
+            root = root.w(height).px(px(0.0));
         } else {
-            let inner_padding = size.padding() - px(1.0);
-            let padding_start = if start_icon.is_some() {
-                (inner_padding - icon_inset).max(px(0.0))
-            } else {
-                inner_padding
-            };
-            let padding_end = if end_icon.is_some() {
-                (inner_padding - icon_inset).max(px(0.0))
-            } else {
-                inner_padding
-            };
-            root = root.pl(padding_start).pr(padding_end);
+            root = root.px(padding);
         }
         if width == ButtonWidth::Max {
             root = root.w_full();
@@ -917,76 +1312,264 @@ impl RenderOnce for Button {
         if remove_right {
             root = root.border_r_0();
         }
-        if tab_stop {
-            if let Some(focus_handle) = focus_handle.as_ref() {
-                root = root.track_focus(focus_handle);
+        if let Some(focus_handle) = focus_handle.as_ref() {
+            root = root.track_focus(focus_handle);
+            root = if styled_focus {
+                root.capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
+            } else {
+                keyboard_focus_ring_scaled(
+                    root,
+                    focus_handle,
+                    focus_color,
+                    focus_offset,
+                    scale,
+                    window,
+                    cx,
+                )
+            };
+            if href.is_none() {
+                let state = motion.clone();
+                let handle = focus_handle.clone();
+                root = root.on_key_down(move |event, window, cx| {
+                    if event.keystroke.key == "space"
+                        && !event.keystroke.modifiers.modified()
+                        && handle.is_focused(window)
+                    {
+                        state.update(cx, |motion, cx| {
+                            if motion.press(PressSource::Keyboard) {
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+                let state = motion.clone();
+                root = root.on_key_up(move |event, _, cx| {
+                    if event.keystroke.key == "space" {
+                        state.update(cx, |motion, cx| {
+                            if motion.release(PressSource::Keyboard, Instant::now()) {
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
             }
         }
         if let Some(tooltip) = tooltip {
             root = root.tooltip(move |window, cx| tooltip(window, cx));
         }
-        if let Some(handler) = on_click {
-            root = root.on_click(move |event, window, cx| handler(event, window, cx));
-        }
         if enabled {
-            root = root.hover(move |style| style.bg(background_hover).text_color(text_hover));
+            let hover_state = motion.clone();
+            root = root.on_hover(move |hovered, _, cx| {
+                hover_state.update(cx, |motion, cx| {
+                    if motion.hovered != *hovered {
+                        motion.hovered = *hovered;
+                        cx.notify();
+                    }
+                });
+            });
+            let press_state = motion.clone();
+            root = root.capture_any_mouse_down(move |event, _, cx| {
+                if event.button == MouseButton::Left {
+                    press_state.update(cx, |motion, cx| {
+                        if motion.press(PressSource::Pointer) {
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+            root = root.child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        let released = motion.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture
+                                && event.button == MouseButton::Left
+                                && released.read(cx).held == Some(PressSource::Pointer)
+                            {
+                                released.update(cx, |motion, cx| {
+                                    if motion.release(PressSource::Pointer, Instant::now()) {
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        });
+                        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture
+                                && motion.read(cx).held == Some(PressSource::Pointer)
+                            {
+                                motion.update(cx, |motion, cx| {
+                                    if motion.release(PressSource::Pointer, Instant::now()) {
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            );
+            if let Some(href) = href {
+                root = root.on_click(move |event, window, cx| {
+                    if !is_link_activation(event, window, cx) {
+                        return;
+                    }
+                    if let Some(handler) = &on_click {
+                        handler(event, window, cx);
+                    }
+                    if !window.default_prevented() && !href.is_empty() {
+                        cx.open_url(href.as_ref());
+                    }
+                });
+            } else if let Some(handler) = on_click {
+                root = root.on_click(move |event, window, cx| handler(event, window, cx));
+            }
         } else {
             root = root.cursor_default();
         }
-        root = root.focus(move |style| style.shadow(focus_shadow.clone()));
 
         if loading {
-            // Gravity's loading pattern: background-color stays the view's background, and
-            // the diagonal stripes are painted in the view's *hover* background.
-            root = root.child(
-                LoadingStripes::new(background)
-                    .stripe(background_hover)
-                    .id(ElementId::Name(format!("{id}-loading").into())),
-            );
+            let paint_border = if border.is_some() {
+                layout_border.map(|edge| {
+                    if *edge > Pixels::ZERO {
+                        paint_width
+                    } else {
+                        Pixels::ZERO
+                    }
+                })
+            } else {
+                Edges::default()
+            };
+            let stripes = LoadingStripes::new(loading_color)
+                .stripe(background_hover)
+                .rounded(corners, layout_border, paint_border)
+                .id(ElementId::Name(format!("{id}-loading").into()));
+            root = if crate::prefers_reduced_motion(cx) {
+                root.child(stripes)
+            } else {
+                root.child(stripes.animated())
+            };
         }
 
-        // Icons are laid out in square boxes with negative horizontal margins, exactly like
-        // Gravity's `.g-button__icon` (the box is as wide as the button is high, the icon is
-        // centred inside it, and the negative margins cancel the button padding).
-        let icon_color = text_color;
-        let icon = |icon: ButtonIcon| -> Div {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .w(icon_box)
-                .h(icon_box - px(2.0))
-                .child(icon.render(icon_size, icon_color))
+        let content = ButtonContents {
+            label,
+            start: start_icon,
+            end: end_icon,
+            truncate: width == ButtonWidth::Max || max_width.is_some(),
+            rtl,
+            icon_size,
+            icon_width: if icon_only { height } else { size.icon_space() },
+            icon_height: height - px(2.0),
         };
-
-        if let Some(icon_element) = start_icon {
-            root = root.child(icon(icon_element));
-        }
-        if let Some(label) = label {
-            let mut label_element = div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(label);
-            if width == ButtonWidth::Max {
-                label_element = label_element.flex_1().min_w_0();
-            }
-            root = root.child(label_element);
-        }
-        if let Some(icon_element) = end_icon {
-            root = root.child(icon(icon_element));
-        }
         if has_icon && !icon_only {
             root = root.gap(icon_offset);
         }
-        root
+        if standard_size {
+            return content
+                .append(root, text_color, 1.0, false)
+                .children(outline);
+        }
+        root = content.measurement().append(root, text_color, 1.0, true);
+        let shadows = if pressed && !style.shadow_active.is_empty() {
+            style.shadow_active
+        } else {
+            style.shadow
+        };
+        let face = canvas(
+            move |bounds, window, cx| {
+                let bounds = scale_from_center(bounds, scale);
+                let mut face = div()
+                    .flex()
+                    .when(rtl, |face| face.flex_row_reverse())
+                    .items_center()
+                    .justify_center()
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .when(!custom_shape, |face| face.bg(background_color))
+                    .text_color(text_color)
+                    .text_size(font_size * scale)
+                    .line_height(height * scale)
+                    .px(if icon_only { px(0.0) } else { padding * scale })
+                    .gap(if has_icon && !icon_only {
+                        icon_offset * scale
+                    } else {
+                        px(0.0)
+                    })
+                    .corners(CornerRadii {
+                        top_left: corners.top_left * scale,
+                        top_right: corners.top_right * scale,
+                        bottom_right: corners.bottom_right * scale,
+                        bottom_left: corners.bottom_left * scale,
+                    })
+                    .shadow(
+                        shadows
+                            .into_iter()
+                            .map(|shadow| BoxShadow {
+                                offset: gpui::point(
+                                    shadow.offset.x * scale,
+                                    shadow.offset.y * scale,
+                                ),
+                                blur_radius: shadow.blur_radius * scale,
+                                spread_radius: shadow.spread_radius * scale,
+                                ..shadow
+                            })
+                            .collect(),
+                    )
+                    .when(!custom_shape, |face| {
+                        face.border_color(border.unwrap_or_else(crate::styling::invisible_border))
+                    })
+                    .when_some(custom_face, |face, paint| {
+                        face.child(paint.element_with_edges(
+                            layout_border,
+                            paint_width,
+                            border_style,
+                            scale,
+                        ))
+                    });
+                let scaled_border = px(scale);
+                face.style().border_widths.top = Some(scaled_border.into());
+                face.style().border_widths.bottom = Some(scaled_border.into());
+                face.style().border_widths.left = Some((layout_border.left * scale).into());
+                face.style().border_widths.right = Some((layout_border.right * scale).into());
+                let mut face = content
+                    .append(face, text_color, scale, false)
+                    .into_any_element();
+                face.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                face
+            },
+            |_, mut face, window, cx| face.paint(window, cx),
+        )
+        .absolute()
+        .top(-px(1.0))
+        .bottom(-px(1.0))
+        .left(-layout_border.left)
+        .right(-layout_border.right);
+        root.child(face).children(outline)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_snaps_to_the_shrunk_face_and_release_eases_back() {
+        let mut motion = ButtonMotion::default();
+        let now = Instant::now();
+        assert_eq!(motion.scale(now), 1.0);
+        assert!(motion.press(PressSource::Pointer));
+        assert_eq!(motion.scale(now), PRESSED_SCALE);
+        assert!(!motion.release(PressSource::Keyboard, now));
+        assert!(motion.release(PressSource::Pointer, now));
+        assert_eq!(motion.scale(now), PRESSED_SCALE);
+        let mid = motion.scale(now + RELEASE_TRANSITION / 2);
+        assert!(mid > (PRESSED_SCALE + 1.0) / 2.0 && mid < 1.0);
+        assert_eq!(motion.scale(now + RELEASE_TRANSITION), 1.0);
+
+        assert!(motion.press(PressSource::Keyboard));
+        assert_eq!(motion.scale(now), PRESSED_SCALE);
+    }
 
     #[test]
     fn all_views_have_css_names() {
@@ -999,12 +1582,33 @@ mod tests {
     #[test]
     fn pin_maps_to_corner_radii() {
         let theme = Theme::light();
-        let (radii, left, right) = ButtonPin::ClearRound.corners(ButtonSize::M, &theme);
+        let (radii, left, right) =
+            ButtonPin::ClearRound.corners(ButtonSize::M, &theme, Direction::Ltr);
         assert!(left);
         assert!(!right);
         assert_eq!(radii.top_left, px(0.0));
         assert_eq!(radii.top_right, theme.radius.m);
-        let (radii, _, _) = ButtonPin::CircleCircle.corners(ButtonSize::M, &theme);
+        let (radii, _, _) = ButtonPin::CircleCircle.corners(ButtonSize::M, &theme, Direction::Ltr);
         assert_eq!(radii.top_left, px(100.0));
+    }
+
+    #[test]
+    fn right_to_left_mirrors_corner_radii_and_border_edges() {
+        let theme = Theme::light();
+        for pin in ButtonPin::ALL {
+            let (ltr, left, right) = pin.corners(ButtonSize::M, &theme, Direction::Ltr);
+            let (rtl, mirrored_left, mirrored_right) =
+                pin.corners(ButtonSize::M, &theme, Direction::Rtl);
+            assert_eq!(
+                rtl,
+                CornerRadii {
+                    top_left: ltr.top_right,
+                    top_right: ltr.top_left,
+                    bottom_right: ltr.bottom_left,
+                    bottom_left: ltr.bottom_right,
+                }
+            );
+            assert_eq!((mirrored_left, mirrored_right), (right, left));
+        }
     }
 }

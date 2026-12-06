@@ -1,142 +1,346 @@
-//! Gallery section: Popup.
-//!
-//! Mirrors the Gravity UI Storybook "Popup" stories: the default popup, placement and the
-//! optional arrow. The popups are open by default so the screenshot captures the floating panel;
-//! the trigger buttons toggle them.
+//! Gravity UI 8.3.0 Popup stories from `Popup.stories.tsx`.
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{
+    App, Bounds, Context, Div, Hsla, IntoElement, Pixels, Point, Render, Window, div, prelude::*,
+    px, size,
+};
 
-use gravity_uikit::popup::PopupPlacement;
+use gravity_uikit::popup::{PopupAutoAlignment, PopupPlacement};
 use gravity_uikit::prelude::*;
-use gravity_uikit::{Button, Popup};
+use gravity_uikit::{Button, Popup, Switch, TextInput, TextInputState};
 
-struct PopupDemo {
-    bottom_start: bool,
-    bottom_end: bool,
-    top: bool,
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "placement",
+        title: "Placement",
+    },
+    ExampleInfo {
+        id: "position",
+        title: "Position",
+    },
+];
+
+fn popup_content(text: &'static str) -> Div {
+    div().p(px(10.0)).child(Text::new(text))
 }
 
-impl PopupDemo {
-    fn new() -> Self {
-        Self {
-            bottom_start: true,
-            bottom_end: true,
-            top: true,
+fn placement_board(open: bool, color: Hsla, toggle: Button) -> Div {
+    let width = px(304.0);
+    let height = px(204.0);
+    h_flex()
+        .relative()
+        .w(width)
+        .h(height)
+        .items_center()
+        .justify_center()
+        .border_2()
+        .border_dashed()
+        .border_color(color)
+        .children(PopupPlacement::ALL.map(|placement| {
+            div().absolute().top(px(-2.0)).left(px(-2.0)).child(
+                Popup::new(placement.name())
+                    .open(open)
+                    .focus_on_open(false)
+                    .placement(placement)
+                    .trigger(div().w(width).h(height))
+                    .child(popup_content(placement.name())),
+            )
+        }))
+        .child(toggle)
+}
+
+pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let color = cx.theme().color.private_black_1000_solid.into();
+    match id {
+        "default" => {
+            let open = window.use_keyed_state("popup-default-open", cx, |_, _| false);
+            let showing = *open.read(cx);
+            let toggle = open.clone();
+            h_flex()
+                .w_full()
+                .h(px(200.0))
+                .items_center()
+                .justify_center()
+                .child(
+                    Popup::new("popup-default")
+                        .open(showing)
+                        .trigger(
+                            Button::new("popup-default-trigger")
+                                .label(if showing { "Hide" } else { "Show" })
+                                .on_click(move |_, _, cx| {
+                                    toggle.update(cx, |open, cx| {
+                                        *open = !*open;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .on_dismiss(move |_, cx| {
+                            open.update(cx, |open, cx| {
+                                *open = false;
+                                cx.notify();
+                            });
+                        })
+                        .child(popup_content("Popup content")),
+                )
         }
+        "placement" => {
+            let open = window.use_keyed_state("popup-placement-open", cx, |_, _| true);
+            placement_board(
+                *open.read(cx),
+                color,
+                Button::new("popup-placement-trigger")
+                    .label("Toggle open")
+                    .on_click(move |_, _, cx| {
+                        open.update(cx, |open, cx| {
+                            *open = !*open;
+                            cx.notify();
+                        });
+                    }),
+            )
+        }
+        "position" => {
+            let position =
+                window.use_keyed_state("popup-cursor-position", cx, |_, _| None::<Point<Pixels>>);
+            let pointer = *position.read(cx);
+            let moved = position.clone();
+            h_flex()
+                .relative()
+                .w(px(404.0))
+                .h(px(404.0))
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .border_2()
+                .border_dashed()
+                .border_color(color)
+                .child(Text::new("Move cursor here").color(TextColor::Complementary))
+                .child(
+                    Popup::new("popup-cursor")
+                        .open(pointer.is_some())
+                        .anchor_to(Bounds::new(
+                            pointer.unwrap_or_default(),
+                            size(px(0.0), px(0.0)),
+                        ))
+                        .inline(true)
+                        .focus_on_open(false)
+                        .child(popup_content("Popup content")),
+                )
+                .child(
+                    div()
+                        .id("popup-cursor-area")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_move(move |event, _, cx| {
+                            moved.update(cx, |position, cx| {
+                                *position = Some(event.position);
+                                cx.notify();
+                            });
+                        })
+                        .on_hover(move |hovered, window, cx| {
+                            position.update(cx, |pointer, cx| {
+                                *pointer = hovered.then(|| window.mouse_position());
+                                cx.notify();
+                            });
+                        }),
+                )
+        }
+        _ => unreachable!(),
     }
 }
 
-fn panel() -> impl IntoElement {
-    div().p(px(10.0)).child(Text::new("Popup content"))
+struct PopupDemo {
+    placements_open: bool,
+    arrow_open: bool,
+    auto_open: bool,
+    draft_open: bool,
+    clip_open: bool,
+    clip_inline: bool,
 }
 
 impl Render for PopupDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let toggle_start = cx.entity();
-        let close_start = cx.entity();
-        let toggle_end = cx.entity();
-        let close_end = cx.entity();
-        let toggle_top = cx.entity();
-        let close_top = cx.entity();
+        let theme = cx.theme();
+        let anchor_color = theme.color.private_black_1000_solid.into();
+        let arrow_state = cx.entity();
+        let auto_state = cx.entity();
+        let draft_state = cx.entity();
+        let clip_state = cx.entity();
 
-        h_flex()
-            .gap(px(48.0))
-            .items_start()
+        let anchor = placement_board(
+            self.placements_open,
+            anchor_color,
+            Button::new("toggle-placements")
+                .label("Toggle open")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.placements_open = !this.placements_open;
+                    cx.notify();
+                })),
+        );
+
+        v_flex()
+            .w_full()
+            .items_center()
+            .py(px(64.0))
+            .gap(px(64.0))
+            .child(anchor)
             .child(
-                Popup::new("popup-bottom-start")
-                    .open(self.bottom_start)
-                    .placement(PopupPlacement::BottomStart)
-                    .arrow(true)
-                    .trigger(
-                        Button::new("popup-bottom-start-trigger")
-                            .label(if self.bottom_start {
-                                "Hide popup"
-                            } else {
-                                "Show popup"
-                            })
-                            .on_click(move |_, _window, cx| {
-                                toggle_start.update(cx, |this, cx| {
-                                    this.bottom_start = !this.bottom_start;
+                h_flex()
+                    .gap(px(16.0))
+                    .flex_wrap()
+                    .child(
+                        Popup::new("popup-arrow")
+                            .open(self.arrow_open)
+                            .arrow(true)
+                            .trigger(
+                                Button::new("toggle-arrow-popup")
+                                    .label(if self.arrow_open {
+                                        "Hide popup with arrow"
+                                    } else {
+                                        "Show popup with arrow"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.arrow_open = !this.arrow_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .on_dismiss(move |_, cx| {
+                                arrow_state.update(cx, |this, cx| {
+                                    this.arrow_open = false;
                                     cx.notify();
                                 });
-                            }),
+                            })
+                            .child(div().p(px(10.0)).child(Text::new("Popup content"))),
                     )
-                    .on_dismiss(move |_window, cx| {
-                        close_start.update(cx, |this, cx| {
-                            this.bottom_start = false;
-                            cx.notify();
-                        });
-                    })
-                    .child(panel()),
+                    .child(
+                        Popup::new("popup-auto")
+                            .open(self.auto_open)
+                            .auto_placement(PopupAutoAlignment::End)
+                            .focus_on_open(false)
+                            .dismiss_on_focus_out(true)
+                            .trigger(
+                                Button::new("toggle-auto-popup")
+                                    .label(if self.auto_open {
+                                        "Hide automatic popup"
+                                    } else {
+                                        "Show automatic popup"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.auto_open = !this.auto_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .on_dismiss(move |_, cx| {
+                                auto_state.update(cx, |this, cx| {
+                                    this.auto_open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .child(div().p(px(10.0)).child(Text::new("Popup content"))),
+                    )
+                    .child(
+                        Popup::new("popup-draft")
+                            .open(self.draft_open)
+                            .keep_mounted(true)
+                            .trigger(
+                                Button::new("toggle-popup-draft")
+                                    .label("Edit a draft")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.draft_open = !this.draft_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .on_dismiss(move |_, cx| {
+                                draft_state.update(cx, |this, cx| {
+                                    this.draft_open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .content(|window, cx| {
+                                let state =
+                                    window.use_keyed_state("popup-draft-state", cx, |_, cx| {
+                                        TextInputState::new(cx, "")
+                                    });
+                                div()
+                                    .w(px(240.0))
+                                    .p(px(12.0))
+                                    .child(
+                                        TextInput::new("popup-draft-input", state)
+                                            .label("Draft name"),
+                                    )
+                                    .into_any_element()
+                            }),
+                    ),
             )
             .child(
-                Popup::new("popup-bottom-end")
-                    .open(self.bottom_end)
-                    .placement(PopupPlacement::BottomEnd)
-                    .trigger(
-                        Button::new("popup-bottom-end-trigger")
-                            .label(if self.bottom_end {
-                                "Hide popup"
-                            } else {
-                                "Show popup"
-                            })
-                            .view(ButtonView::Outlined)
-                            .on_click(move |_, _window, cx| {
-                                toggle_end.update(cx, |this, cx| {
-                                    this.bottom_end = !this.bottom_end;
+                v_flex()
+                    .gap(px(12.0))
+                    .child(
+                        Switch::new("clip-popup")
+                            .label("Clip popup to container")
+                            .checked(self.clip_inline)
+                            .on_change(move |checked, _, cx| {
+                                clip_state.update(cx, |this, cx| {
+                                    this.clip_inline = checked;
                                     cx.notify();
                                 });
                             }),
                     )
-                    .on_dismiss(move |_window, cx| {
-                        close_end.update(cx, |this, cx| {
-                            this.bottom_end = false;
-                            cx.notify();
-                        });
-                    })
-                    .child(div().p(px(10.0)).child(Text::new("No arrow"))),
-            )
-            .child(
-                Popup::new("popup-top")
-                    .open(self.top)
-                    .placement(PopupPlacement::TopStart)
-                    .arrow(true)
-                    .trigger(
-                        Button::new("popup-top-trigger")
-                            .label(if self.top { "Hide popup" } else { "Show popup" })
-                            .view(ButtonView::Outlined)
-                            .on_click(move |_, _window, cx| {
-                                toggle_top.update(cx, |this, cx| {
-                                    this.top = !this.top;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .on_dismiss(move |_window, cx| {
-                        close_top.update(cx, |this, cx| {
-                            this.top = false;
-                            cx.notify();
-                        });
-                    })
-                    .child(panel()),
+                    .child(
+                        div()
+                            .w(px(260.0))
+                            .h(px(104.0))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(theme.color.line_generic)
+                            .p(px(12.0))
+                            .child(
+                                Popup::new("popup-clipping")
+                                    .open(self.clip_open)
+                                    .inline(self.clip_inline)
+                                    .placements([PopupPlacement::BottomStart])
+                                    .trigger(
+                                        Button::new("toggle-clipping-popup")
+                                            .label("Open popup")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.clip_open = !this.clip_open;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .on_dismiss({
+                                        let state = cx.entity();
+                                        move |_, cx| {
+                                            state.update(cx, |this, cx| {
+                                                this.clip_open = false;
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(196.0))
+                                            .h(px(96.0))
+                                            .p(px(12.0))
+                                            .child(Text::new("Popup content")),
+                                    ),
+                            ),
+                    ),
             )
     }
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let demo = window.use_keyed_state("section-popup", cx, |_window, _cx| PopupDemo::new());
-
-    v_flex()
-        .gap(px(20.0))
-        .child(
-            Text::new(
-                "Floating panel anchored to a trigger: base-float surface, 1px line-generic-solid \
-                 border, 4px radius, popup shadow, optional arrow. Click outside or press Escape \
-                 to dismiss.",
-            )
-            .color(TextColor::Secondary),
-        )
-        .child(div().h(px(60.0)))
-        .child(demo)
-        .child(div().h(px(220.0)))
+    window.use_keyed_state("section-popup", cx, |_, _| PopupDemo {
+        placements_open: true,
+        arrow_open: false,
+        auto_open: false,
+        draft_open: false,
+        clip_open: false,
+        clip_inline: true,
+    })
 }

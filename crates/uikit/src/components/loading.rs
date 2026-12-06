@@ -1,18 +1,38 @@
 //! Shared loading visuals.
 //!
 //! Gravity's loading state is a repeating diagonal stripe pattern (`@mixin loading` in
-//! `styles/mixins.scss`): 4px of colour, 4px of transparency, at −45°, animated by shifting the
-//! pattern. GPUI has no gradient fills, so the stripes are painted as parallelogram paths on a
-//! [`gpui::canvas`] and animated with [`gpui::Animation`].
+//! `styles/mixins.scss`): two 4px bands at −45°, animated by shifting the pattern. The
+//! stripes are painted on a [`gpui::canvas`].
 //!
 //! [`Spinner`] is the rotating ring used by `Spin`/`Loader`/`Progress`.
 
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Pixels,
-    RenderOnce, Styled, Window, canvas, point, px,
+    App, Bounds, ContentMask, Edges, ElementId, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce,
+    Styled, Window, canvas, point, px, size,
 };
+
+use crate::styling::CornerRadii;
+
+use super::rounded_face::{fitted_corners, offset_corners, rounded_outline};
+
+#[derive(Clone, Copy)]
+struct RoundedStripes {
+    corners: CornerRadii,
+    layout_border: Edges<Pixels>,
+    paint_border: Edges<Pixels>,
+}
+
+enum StripeClip {
+    Rectangular,
+    Rounded(RoundedStripes),
+    Track {
+        bounds: Rc<Cell<Bounds<Pixels>>>,
+        radius: Pixels,
+        translated_rtl: Option<bool>,
+    },
+}
 
 /// A Gravity loading indicator built from diagonal stripes.
 #[derive(IntoElement)]
@@ -20,7 +40,8 @@ pub struct LoadingStripes {
     id: ElementId,
     base: Hsla,
     stripe: Hsla,
-    progress: f32,
+    animated: bool,
+    clip: StripeClip,
 }
 
 impl LoadingStripes {
@@ -34,7 +55,8 @@ impl LoadingStripes {
             id: ElementId::Name("gravity-loading-stripes".into()),
             base,
             stripe: base,
-            progress: 0.0,
+            animated: false,
+            clip: StripeClip::Rectangular,
         }
     }
 
@@ -51,56 +73,225 @@ impl LoadingStripes {
         self
     }
 
-    /// The overlay with Gravity's 500ms repeating animation applied.
-    pub fn animated(self) -> impl IntoElement {
-        let id = self.id.clone();
-        self.with_animation(
-            id,
-            Animation::new(Duration::from_millis(500)).repeat(),
-            |this, delta| this.progress(delta),
-        )
+    pub(super) fn rounded(
+        mut self,
+        corners: CornerRadii,
+        layout_border: Edges<Pixels>,
+        paint_border: Edges<Pixels>,
+    ) -> Self {
+        self.clip = StripeClip::Rounded(RoundedStripes {
+            corners,
+            layout_border,
+            paint_border,
+        });
+        self
     }
 
-    fn progress(mut self, progress: f32) -> Self {
-        self.progress = progress;
+    pub(super) fn track_clip(
+        mut self,
+        bounds: Rc<Cell<Bounds<Pixels>>>,
+        radius: Pixels,
+        translated_rtl: Option<bool>,
+    ) -> Self {
+        self.clip = StripeClip::Track {
+            bounds,
+            radius,
+            translated_rtl,
+        };
+        self
+    }
+
+    /// The overlay with Gravity's 500ms repeating animation applied.
+    pub fn animated(mut self) -> impl IntoElement {
+        self.animated = true;
         self
     }
 }
 
 impl RenderOnce for LoadingStripes {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let start = self.animated.then(|| {
+            *window
+                .use_keyed_state(self.id.clone(), cx, |_, _| Instant::now())
+                .read(cx)
+        });
+        let outset = match &self.clip {
+            StripeClip::Rounded(rounded) => rounded.layout_border,
+            _ => Edges::default(),
+        };
         canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                paint_stripes(bounds, self.base, self.stripe, self.progress, window)
+            move |bounds, window, _| visible_phase(bounds, window, start, 0.5),
+            move |bounds, phase, window, _| {
+                let Some(phase) = phase else { return };
+                let translation = if self.animated {
+                    px(-12.0 * (1.0 - phase))
+                } else {
+                    Pixels::ZERO
+                };
+                match &self.clip {
+                    StripeClip::Rounded(rounded) => {
+                        paint_rounded_stripes(
+                            bounds,
+                            *rounded,
+                            [self.base, self.stripe],
+                            translation,
+                            window,
+                        );
+                    }
+                    StripeClip::Track {
+                        bounds: track,
+                        radius,
+                        translated_rtl,
+                    } => {
+                        let track = track.get();
+                        let mut pattern = bounds;
+                        if let Some(rtl) = translated_rtl {
+                            pattern.size.width = track.size.width;
+                            if !rtl {
+                                pattern.origin.x = bounds.right() - track.size.width;
+                            }
+                        }
+                        let corners = fitted_corners(track, CornerRadii::all(*radius));
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            paint_clipped_stripes(
+                                track,
+                                corners,
+                                pattern,
+                                [self.base, self.stripe],
+                                translation,
+                                window,
+                            );
+                        });
+                    }
+                    StripeClip::Rectangular => {
+                        paint_stripes(bounds, self.base, self.stripe, translation, window);
+                    }
+                }
             },
         )
         .absolute()
-        .inset_0()
+        .top(-outset.top)
+        .bottom(-outset.bottom)
+        .left(-outset.left)
+        .right(-outset.right)
         .overflow_hidden()
     }
+}
+
+pub(super) fn visible_phase(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    start: Option<Instant>,
+    period: f32,
+) -> Option<f32> {
+    (bounds.size.width > Pixels::ZERO
+        && bounds.size.height > Pixels::ZERO
+        && bounds.intersects(&window.content_mask().bounds))
+    .then(|| {
+        start.map_or(0.0, |start| {
+            window.request_animation_frame();
+            (start.elapsed().as_secs_f32() / period).fract()
+        })
+    })
+}
+
+fn paint_rounded_stripes(
+    outer: Bounds<Pixels>,
+    rounded: RoundedStripes,
+    colors: [Hsla; 2],
+    translation: Pixels,
+    window: &mut Window,
+) {
+    let border = rounded.paint_border;
+    let width = outer.size.width - border.left - border.right;
+    let height = outer.size.height - border.top - border.bottom;
+    if width <= Pixels::ZERO || height <= Pixels::ZERO {
+        return;
+    }
+
+    let origin = outer.origin + point(border.left, border.top);
+    let bounds = Bounds::new(origin, size(width, height));
+    let corners = offset_corners(fitted_corners(outer, rounded.corners), 1.0, -border.top);
+    paint_clipped_stripes(bounds, corners, bounds, colors, translation, window);
+}
+
+fn paint_clipped_stripes(
+    bounds: Bounds<Pixels>,
+    corners: CornerRadii,
+    pattern: Bounds<Pixels>,
+    colors: [Hsla; 2],
+    translation: Pixels,
+    window: &mut Window,
+) {
+    let origin = pattern.origin;
+    let outline = rounded_outline(bounds, corners);
+    // For a 45° band, x + y is constant along each edge.
+    let projected: Vec<_> = outline
+        .iter()
+        .map(|point| {
+            let point = *point - origin;
+            (point.x + point.y, point.y)
+        })
+        .collect();
+    let stripe = px(4.0 * std::f32::consts::SQRT_2);
+    let period = stripe * 2.0;
+    let (start, end) = stripe_range(pattern.size.width, pattern.size.height, stripe, translation);
+    for (offset, color) in [(Pixels::ZERO, colors[1]), (stripe, colors[0])] {
+        if color.a <= 0.0 {
+            continue;
+        }
+        let mut path = PathBuilder::fill();
+        let mut x = start + offset;
+        while x < end {
+            let band = clip_x(&projected, x, x + stripe);
+            if let [first, rest @ ..] = band.as_slice()
+                && rest.len() >= 2
+            {
+                path.move_to(origin + point(first.0 - first.1, first.1));
+                for &(projected_x, y) in rest {
+                    path.line_to(origin + point(projected_x - y, y));
+                }
+                path.close();
+            }
+            x += period;
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    }
+}
+
+fn stripe_range(
+    width: Pixels,
+    height: Pixels,
+    stripe: Pixels,
+    translation: Pixels,
+) -> (Pixels, Pixels) {
+    let period = stripe * 2.0;
+    let phase = f32::from(width * 1.5 + height - stripe + translation);
+    (
+        px(phase.rem_euclid(f32::from(period))) - period,
+        width + height + period,
+    )
 }
 
 fn paint_stripes(
     bounds: Bounds<Pixels>,
     base: Hsla,
     stripe_color: Hsla,
-    progress: f32,
+    translation: Pixels,
     window: &mut Window,
 ) {
     let width = bounds.size.width;
     let height = bounds.size.height;
-    let origin = bounds.origin;
     window.paint_quad(gpui::fill(bounds, base));
-    let period = px(STRIPE_PERIOD);
-    let stripe = px(STRIPE_WIDTH);
-    let offset = period * progress;
+    let stripe = px(4.0 * std::f32::consts::SQRT_2);
+    let period = stripe * 2.0;
     // Stripes lean at 45° upwards to the right (CSS `repeating-linear-gradient(-45deg, …)`): a
     // stripe entering the top edge at x leaves the bottom edge at x - height. Clip every
     // parallelogram to the rect so nothing bleeds outside the element.
-    let start = px(0.0) - period;
-    let mut x = start + offset;
-    while x < width + height + period {
+    let (mut x, end) = stripe_range(width, height, stripe, translation);
+    while x < end {
         let top_left = (x, px(0.0));
         let top_right = (x + stripe, px(0.0));
         let bottom_right = (x + stripe - height, height);
@@ -112,9 +303,12 @@ fn paint_stripes(
         );
         if clipped.len() >= 3 {
             let mut path = PathBuilder::fill();
-            path.move_to(point(origin.x + clipped[0].0, origin.y + clipped[0].1));
+            path.move_to(point(
+                bounds.origin.x + clipped[0].0,
+                bounds.origin.y + clipped[0].1,
+            ));
             for (px_x, px_y) in clipped.iter().skip(1) {
-                path.line_to(point(origin.x + *px_x, origin.y + *px_y));
+                path.line_to(point(bounds.origin.x + *px_x, bounds.origin.y + *px_y));
             }
             path.close();
             if let Ok(path) = path.build() {
@@ -165,17 +359,13 @@ fn clip_x(points: &[(Pixels, Pixels)], min: Pixels, max: Pixels) -> Vec<(Pixels,
     clip_edge(&points, |x| x <= max, max)
 }
 
-/// Stripe geometry of Gravity's loading pattern.
-const STRIPE_WIDTH: f32 = 4.0;
-const STRIPE_PERIOD: f32 = 8.0;
-
 /// A rotating ring — Gravity's `Spin`/`Loader` skin.
 #[derive(IntoElement)]
 pub struct Spinner {
     id: ElementId,
     size: Pixels,
     color: Hsla,
-    progress: f32,
+    animated: bool,
 }
 
 impl Spinner {
@@ -185,7 +375,7 @@ impl Spinner {
             id: ElementId::Name("gravity-spinner".into()),
             size: size.into(),
             color: color.into(),
-            progress: 0.0,
+            animated: false,
         }
     }
 
@@ -196,26 +386,26 @@ impl Spinner {
     }
 
     /// The spinner with a one-second repeating rotation.
-    pub fn animated(self) -> impl IntoElement {
-        let id = self.id.clone();
-        self.with_animation(
-            id,
-            Animation::new(Duration::from_millis(1000)).repeat(),
-            |this, delta| this.progress(delta),
-        )
-    }
-
-    fn progress(mut self, progress: f32) -> Self {
-        self.progress = progress;
+    pub fn animated(mut self) -> impl IntoElement {
+        self.animated = true;
         self
     }
 }
 
 impl RenderOnce for Spinner {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let start = self.animated.then(|| {
+            *window
+                .use_keyed_state(self.id, cx, |_, _| Instant::now())
+                .read(cx)
+        });
         canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| paint_spinner(bounds, self.color, self.progress, window),
+            move |bounds, window, _| visible_phase(bounds, window, start, 1.0),
+            move |bounds, phase, window, _| {
+                if let Some(phase) = phase {
+                    paint_spinner(bounds, self.color, phase, window);
+                }
+            },
         )
         .size(self.size)
     }

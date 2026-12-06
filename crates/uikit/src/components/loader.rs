@@ -8,24 +8,14 @@
 //!
 //! Sizes (`$base-height-*`): `s` 20, `m` 28, `l` 36 px (default `s`).
 //!
-//! # Deviations from the web component
-//!
-//! * CSS keyframes with per-bar delays are expressed as three independent
-//!   [`gpui::Animation`]s with a phase offset; the CSS `ease` timing function is approximated
-//!   with a cubic smoothstep.
-//! * `prefers-reduced-motion` cannot be queried from GPUI; the animation always runs (apps can
-//!   render a static [`crate::Progress`] instead).
-//! * The task description suggested a "centered spinner with optional text/overlay", but the
-//!   actual Gravity 8.3.0 `Loader` is this three-bar indicator — the port mirrors the real
-//!   component (and its SCSS) rather than that description.
-
-use std::time::Duration;
+use std::time::Instant;
 
 use gpui::{
-    Animation, AnimationExt, App, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
-    Styled, Window, div, prelude::*, px,
+    App, Bounds, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window,
+    canvas, fill, point, px, size,
 };
 
+use crate::components::overlay::OverlayEasing;
 use crate::theme::ActiveTheme;
 
 /// The size of a [`Loader`], mirroring Gravity's `size` prop.
@@ -64,7 +54,7 @@ impl LoaderSize {
 }
 
 /// The animation length of one pulse cycle (`$pulse-duration: 800ms`).
-const PULSE_DURATION_MS: u64 = 800;
+const PULSE_DURATION: f32 = 0.8;
 /// The keyframe opacity (`50% { opacity: 15% }`).
 const PULSE_MIN_OPACITY: f32 = 0.15;
 
@@ -81,6 +71,7 @@ const PULSE_MIN_OPACITY: f32 = 0.15;
 pub struct Loader {
     id: SharedString,
     size: LoaderSize,
+    rtl: Option<bool>,
 }
 
 impl Loader {
@@ -89,6 +80,7 @@ impl Loader {
         Self {
             id: id.into(),
             size: LoaderSize::S,
+            rtl: None,
         }
     }
 
@@ -97,134 +89,70 @@ impl Loader {
         self.size = size;
         self
     }
+
+    /// Start the staggered pulse from the right, as in a right-to-left Gravity layout.
+    pub fn rtl(mut self, rtl: bool) -> Self {
+        self.rtl = Some(rtl);
+        self
+    }
 }
 
 impl RenderOnce for Loader {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rtl = self
+            .rtl
+            .unwrap_or_else(|| crate::theme::direction(cx).is_rtl());
+        let id = ElementId::Name(self.id);
+        let start = window.use_keyed_state(id, cx, |_, _| Instant::now());
+        let start = *start.read(cx);
         let color: Hsla = cx.theme().color.base_brand.into();
         let height = self.size.base_height();
         let bar_width = height * 0.25;
         let side_height = height / 1.5;
-        let id = self.id;
-
-        // `g-loader`: inline-flex, align-items: center; bars are brand-coloured and animated
-        // with 0/200/400/600 ms delays.
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_shrink_0()
-            .child(
-                LoaderBar::new(
-                    ElementId::Name(format!("{id}-left").into()),
-                    bar_width,
-                    side_height,
-                    px(0.0),
-                    color,
-                )
-                .phase(0.75)
-                .animated(),
-            )
-            .child(
-                LoaderBar::new(
-                    ElementId::Name(format!("{id}-center").into()),
-                    bar_width,
-                    height,
-                    bar_width,
-                    color,
-                )
-                .phase(0.5)
-                .animated(),
-            )
-            .child(
-                LoaderBar::new(
-                    ElementId::Name(format!("{id}-right").into()),
-                    bar_width,
-                    side_height,
-                    bar_width,
-                    color,
-                )
-                .phase(0.25)
-                .animated(),
-            )
-    }
-}
-
-/// One of the three pulsing bars.
-#[derive(IntoElement)]
-struct LoaderBar {
-    id: ElementId,
-    width: Pixels,
-    height: Pixels,
-    margin_left: Pixels,
-    color: Hsla,
-    /// Phase offset of the pulse, in turns (`delay / duration`).
-    phase: f32,
-    progress: f32,
-}
-
-impl LoaderBar {
-    fn new(id: ElementId, width: Pixels, height: Pixels, margin_left: Pixels, color: Hsla) -> Self {
-        Self {
-            id,
-            width,
-            height,
-            margin_left,
-            color,
-            phase: 0.0,
-            progress: 0.0,
-        }
-    }
-
-    fn phase(mut self, phase: f32) -> Self {
-        self.phase = phase;
-        self
-    }
-
-    fn progress(mut self, progress: f32) -> Self {
-        self.progress = progress;
-        self
-    }
-
-    fn animated(self) -> impl IntoElement {
-        let id = self.id.clone();
-        self.with_animation(
-            id,
-            Animation::new(Duration::from_millis(PULSE_DURATION_MS)).repeat(),
-            |bar, delta| bar.progress(delta),
+        canvas(
+            |bounds, window, _| {
+                let visible = bounds.intersects(&window.content_mask().bounds);
+                if visible {
+                    window.request_animation_frame();
+                }
+                visible
+            },
+            move |bounds, visible, window, _| {
+                if !visible {
+                    return;
+                }
+                let elapsed = start.elapsed().as_secs_f32();
+                for (index, (bar_height, delay)) in
+                    [(side_height, 0.2), (height, 0.4), (side_height, 0.6)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let offset = if rtl { 2 - index } else { index };
+                    let bar = Bounds::new(
+                        point(
+                            bounds.origin.x + bar_width * (2 * offset) as f32,
+                            bounds.origin.y + (height - bar_height) / 2.0,
+                        ),
+                        size(bar_width, bar_height),
+                    );
+                    let opacity = pulse_opacity((elapsed - delay).max(0.0) / PULSE_DURATION);
+                    window.paint_quad(fill(bar, color.opacity(opacity)));
+                }
+            },
         )
+        .w(bar_width * 5.0)
+        .h(height)
+        .flex_shrink_0()
     }
 }
 
-impl RenderOnce for LoaderBar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let t = (self.progress + self.phase).rem_euclid(1.0);
-        div()
-            .w(self.width)
-            .h(self.height)
-            .ml(self.margin_left)
-            .flex_shrink_0()
-            .bg(self.color)
-            .opacity(pulse_opacity(t))
-    }
-}
-
-/// The opacity of a bar at cycle position `t` in `[0, 1)`.
-///
-/// CSS `@keyframes gpulse { 50% { opacity: 15% } }` with `ease` timing per keyframe segment.
 fn pulse_opacity(t: f32) -> f32 {
     let t = t.rem_euclid(1.0);
     if t < 0.5 {
-        1.0 + (PULSE_MIN_OPACITY - 1.0) * ease(t * 2.0)
+        1.0 + (PULSE_MIN_OPACITY - 1.0) * OverlayEasing::Ease.at(t * 2.0)
     } else {
-        PULSE_MIN_OPACITY + (1.0 - PULSE_MIN_OPACITY) * ease((t - 0.5) * 2.0)
+        PULSE_MIN_OPACITY + (1.0 - PULSE_MIN_OPACITY) * OverlayEasing::Ease.at((t - 0.5) * 2.0)
     }
-}
-
-/// Approximation of the CSS `ease` timing function (cubic-bezier(0.25, 0.1, 0.25, 1)).
-fn ease(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

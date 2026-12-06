@@ -51,6 +51,7 @@ pub mod assets;
 pub mod components;
 pub mod fonts;
 pub mod icons;
+mod selectable_text;
 pub mod styling;
 pub mod theme;
 pub mod typography;
@@ -59,8 +60,8 @@ pub use assets::Assets;
 pub use components::*;
 pub use icons::{Icon, IconName};
 pub use styling::{RoundCorners, StyledExt, h_flex, v_flex};
-pub use theme::{ActiveTheme, Theme, ThemeMode};
-pub use typography::{Text, TextColor, TextStyled, TextVariant};
+pub use theme::{ActiveTheme, Direction, Theme, ThemeMode, ThemeProvider};
+pub use typography::{Text, TextColor, TextStyled, TextVariant, TextWhiteSpace, TextWordBreak};
 
 /// Library version, mirroring the Gravity UI release the port tracks.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -98,8 +99,16 @@ pub mod prelude {
     pub use crate::icons::{Icon, IconName};
     pub use crate::styling::{RoundCorners as _, StyledExt as _, h_flex, v_flex};
     pub use crate::theme::ActiveTheme as _;
-    pub use crate::theme::{Theme, ThemeMode};
-    pub use crate::typography::{Text, TextColor, TextStyled as _, TextVariant};
-    pub use crate::{Button, ButtonPin, ButtonSize, ButtonView, ButtonWidth};
-    pub use crate::{Container, Flex, LayoutBox};
+    pub use crate::theme::{Direction, Theme, ThemeMode, ThemeProvider};
+    pub use crate::typography::{
+        Text, TextColor, TextStyled as _, TextVariant, TextWhiteSpace, TextWordBreak,
+    };
+    pub use crate::{
+        Breakpoint, Col, Container, Flex, Grid, GridAreas, GridAutoFlow, GridItemAlignment,
+        GridTrack, GridTrackBreadth, GridTrackMax, LayoutBox, LayoutBreakpoints, LayoutProvider,
+        LayoutSpacing, Responsive, Row,
+    };
+    pub use crate::{
+        Button, ButtonPin, ButtonSize, ButtonView, ButtonWidth, ScrollAxes, ScrollContainer,
+    };
 }

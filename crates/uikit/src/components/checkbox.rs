@@ -1,4 +1,4 @@
-//! Gravity [`Checkbox`] — a controlled checkbox with an optional indeterminate state.
+//! Gravity [`Checkbox`] — a checkbox with an optional indeterminate state.
 //!
 //! Ports `@gravity-ui/uikit` v8.3.0:
 //! * `src/components/Checkbox/Checkbox.tsx` and `Checkbox.scss` (sizes, states, colours),
@@ -8,14 +8,7 @@
 //!   8px text gap, 0.6 label opacity when disabled, baseline alignment).
 //!
 //! Deliberate deviations from the web component:
-//! * controlled only — the app owns `checked` and receives [`Checkbox::on_change`] calls; there is
-//!   no uncontrolled `defaultChecked` (the gallery keeps the state in a small entity);
-//! * GPUI has no CSS transitions, so the tick's slide-in and the 0.1s background fade are rendered
-//!   in their final state immediately;
-//! * the native `<input>` is not rendered: focus lives on the indicator, `Space` toggles while it
-//!   is focused (GPUI's automatic Enter/Space activation is not used to avoid double toggles),
-//!   and the focus ring is painted by the component. The ring touches the box instead of Gravity's
-//!   `outline-offset: 1px`, because GPUI box shadows cannot leave a transparent gap;
+//! * focus and Space release are handled by the native indicator;
 //! * `title` tooltips are the host app's business (wrap the element in a GPUI tooltip).
 //!
 //! ```no_run
@@ -30,18 +23,61 @@
 //! # }
 //! ```
 
-use std::rc::Rc;
-
-use gpui::{
-    App, Bounds, ElementId, Hsla, PathBuilder, Pixels, RenderOnce, SharedString, Styled, Window,
-    canvas, div, point, prelude::*, px,
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
-use crate::styling::keyed_focus_handle;
-use crate::theme::{ActiveTheme, spacing};
-use crate::typography::{TextStyled as _, TextVariant};
+use gpui::{
+    App, Bounds, ClickEvent, ElementId, Hsla, PathBuilder, Pixels, RenderOnce, SharedString,
+    Styled, Window, canvas, div, point, prelude::*, px,
+};
 
-type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+use crate::components::control_label::{ControlLabelLayout, ControlLabelSize};
+use crate::components::overlay::{OverlayEasing, OverlayMotion};
+use crate::styling::{
+    ColorMotion, keyboard_focus_ring, keyed_focus_handle, pointer_focus, with_alpha,
+};
+use crate::theme::{ActiveTheme, direction};
+use crate::typography::TextVariant;
+
+pub(super) type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+pub(super) fn resolve_checked(
+    key: ElementId,
+    checked: Option<bool>,
+    default_checked: bool,
+    on_change: Option<ChangeHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (bool, impl Fn(bool, &mut Window, &mut App) + Clone + use<>) {
+    let owned = checked
+        .is_none()
+        .then(|| window.use_keyed_state(key, cx, |_, _| default_checked));
+    let current = owned.as_ref().map_or_else(
+        || checked.unwrap_or(default_checked),
+        |owned| *owned.read(cx),
+    );
+    let toggle = move |force_checked, window: &mut Window, cx: &mut App| {
+        let checked = owned.as_ref().map_or(current, |owned| *owned.read(cx));
+        let next = next_checked(checked, force_checked);
+        if let Some(owned) = &owned {
+            owned.update(cx, |checked, cx| {
+                *checked = next;
+                cx.notify();
+            });
+            window.refresh();
+        }
+        if let Some(handler) = &on_change {
+            handler(next, window, cx);
+        }
+    };
+    (current, toggle)
+}
+
+fn next_checked(checked: bool, force_checked: bool) -> bool {
+    force_checked || !checked
+}
 
 /// The size of a checkbox, mirroring Gravity's `CheckboxSize` (`m | l | xl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -115,14 +151,14 @@ impl CheckboxSize {
 
 /// A Gravity checkbox.
 ///
-/// The control is controlled: pass [`Checkbox::checked`] and handle [`Checkbox::on_change`].
 /// `indeterminate` renders the dash glyph and a brand-filled box; clicking it reports
 /// `checked = true`, exactly like the native checkbox behind Gravity's React component.
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: SharedString,
     size: CheckboxSize,
-    checked: bool,
+    checked: Option<bool>,
+    default_checked: bool,
     indeterminate: bool,
     disabled: bool,
     label: Option<SharedString>,
@@ -135,7 +171,8 @@ impl Checkbox {
         Self {
             id: id.into(),
             size: CheckboxSize::M,
-            checked: false,
+            checked: None,
+            default_checked: false,
             indeterminate: false,
             disabled: false,
             label: None,
@@ -149,9 +186,15 @@ impl Checkbox {
         self
     }
 
-    /// Whether the box is filled with the brand colour and shows the tick.
+    /// Sets the controlled selection.
     pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
+        self.checked = Some(checked);
+        self
+    }
+
+    /// Sets the initial local selection. [`Checkbox::checked`] takes precedence.
+    pub fn default_checked(mut self, checked: bool) -> Self {
+        self.default_checked = checked;
         self
     }
 
@@ -184,38 +227,106 @@ impl Checkbox {
     pub fn on_update(self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_change(handler)
     }
+}
 
-    /// The value reported when the box is activated: `true` out of the indeterminate state,
-    /// otherwise the opposite of the current value.
-    fn next_checked(&self) -> bool {
-        if self.indeterminate {
-            true
-        } else {
-            !self.checked
+struct CheckboxMotion {
+    hovered: bool,
+    space_pressed: bool,
+    background: ColorMotion,
+    glyph_opacity: OverlayMotion,
+    glyph_slide: OverlayMotion,
+}
+
+impl CheckboxMotion {
+    fn new(selected: bool) -> Self {
+        Self {
+            hovered: false,
+            space_pressed: false,
+            background: ColorMotion::default(),
+            glyph_opacity: OverlayMotion::settled(selected),
+            glyph_slide: OverlayMotion::settled(selected),
         }
+    }
+
+    fn sample(&mut self, target: Hsla, selected: bool, now: Instant) -> (Hsla, f32, f32, bool) {
+        let (background, background_moving) =
+            self.background
+                .color(target, now, Duration::from_millis(100), true);
+        let opacity = self.glyph_opacity.progress(
+            selected,
+            true,
+            now,
+            Duration::from_millis(100),
+            OverlayEasing::Ease,
+        );
+        let slide = self.glyph_slide.progress(
+            selected,
+            true,
+            now,
+            Duration::from_millis(200),
+            OverlayEasing::Ease,
+        );
+        let glyph_moving =
+            self.glyph_opacity.is_transitioning() || self.glyph_slide.is_transitioning();
+        (
+            background,
+            opacity,
+            slide,
+            background_moving || selected && glyph_moving,
+        )
     }
 }
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let next = self.next_checked();
         let Self {
             id,
             size,
             checked,
+            default_checked,
             indeterminate,
             disabled,
             label,
             on_change,
         } = self;
+        let (checked, toggle) = resolve_checked(
+            ElementId::Name(format!("{id}-checkbox-checked").into()),
+            checked,
+            default_checked,
+            on_change,
+            window,
+            cx,
+        );
         let element_id = ElementId::Name(id.clone());
         let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
         let focus_handle = focus_handle.tab_stop(true);
-        let theme = cx.theme();
         let enabled = !disabled;
         let selected = checked || indeterminate;
+        let motion =
+            window.use_keyed_state(element_id.clone(), cx, |_, _| CheckboxMotion::new(selected));
+        let palette = &cx.theme().color;
+        let disabled_background = palette.base_generic_accent_disabled;
+        let brand_background = palette.base_brand;
+        let hover_background = palette.base_brand_hover;
+        let keyboard_focused =
+            enabled && focus_handle.is_focused(window) && window.is_window_active();
+        let (background, opacity, slide, moving) = motion.update(cx, |motion, _| {
+            motion.hovered &= enabled;
+            motion.space_pressed &= keyboard_focused;
+            let target = match (disabled, selected, motion.hovered) {
+                (true, _, _) => disabled_background.into(),
+                (false, true, true) => hover_background.into(),
+                (false, true, false) => brand_background.into(),
+                _ => Hsla::transparent_black(),
+            };
+            motion.sample(target, selected, Instant::now())
+        });
+        if moving {
+            window.request_animation_frame();
+        }
 
         let group_name: SharedString = format!("checkbox-{id}").into();
+        let theme = cx.theme();
 
         // The indicator (`.g-checkbox__indicator`): a 4px-radius box that is transparent with a
         // 1px `line-generic-accent` border, or brand-filled when checked/indeterminate.
@@ -227,12 +338,9 @@ impl RenderOnce for Checkbox {
             .justify_center()
             .w(size.indicator_size())
             .h(size.indicator_size())
-            .rounded(px(4.0));
-        if disabled {
-            indicator = indicator.bg(theme.color.base_generic_accent_disabled);
-        } else if selected {
-            indicator = indicator.bg(theme.color.base_brand);
-        } else {
+            .rounded(px(4.0))
+            .bg(background);
+        if enabled && !selected {
             indicator = indicator
                 .border_1()
                 .border_color(theme.color.line_generic_accent);
@@ -243,69 +351,94 @@ impl RenderOnce for Checkbox {
             } else {
                 theme.color.text_brand_contrast.into()
             };
-            indicator = indicator.child(checkbox_glyph(size, indeterminate, glyph_color));
+            indicator = indicator.child(checkbox_glyph(
+                size,
+                indeterminate,
+                with_alpha(glyph_color, opacity),
+                px(-5.0) * (1.0 - slide),
+            ));
         }
         if enabled {
+            indicator = keyboard_focus_ring(
+                indicator.track_focus(&focus_handle),
+                &focus_handle,
+                theme.color.line_focus,
+                px(1.0),
+                window,
+                cx,
+            );
+            let press = motion.clone();
+            let release = motion.clone();
+            let toggle = toggle.clone();
+            let focus = focus_handle.clone();
             indicator = indicator
-                .track_focus(&focus_handle)
-                .focus(|style| style.shadow(theme.shadows.focus_ring.clone()));
-            let handler = on_change.clone();
-            indicator = indicator.on_key_down(move |event, window, cx| {
-                if event.is_held || event.keystroke.modifiers.modified() {
-                    return;
-                }
-                if event.keystroke.key == "space" {
-                    cx.stop_propagation();
-                    if let Some(handler) = &handler {
-                        handler(next, window, cx);
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.key != "space" || event.keystroke.modifiers.modified() {
+                        return;
                     }
-                }
-            });
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        press.update(cx, |motion, _| motion.space_pressed = true);
+                    }
+                })
+                .on_key_up(move |event, window, cx| {
+                    if event.keystroke.key != "space" {
+                        return;
+                    }
+                    let pressed =
+                        release.update(cx, |motion, _| std::mem::take(&mut motion.space_pressed));
+                    if pressed && focus.is_focused(window) && window.is_window_active() {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        toggle(indeterminate, window, cx);
+                    }
+                });
         }
-        if enabled {
-            let hover_bg = selected.then_some(theme.color.base_brand_hover);
-            let hover_border = (!selected).then_some(theme.color.line_generic_accent_hover);
+        if enabled && !selected {
+            let hover_border = theme.color.line_generic_accent_hover;
             indicator = indicator.group_hover(group_name.clone(), move |style| {
-                let mut style = style;
-                if let Some(background) = hover_bg {
-                    style = style.bg(background);
-                }
-                if let Some(border) = hover_border {
-                    style = style.border_color(border);
-                }
-                style
+                style.border_color(hover_border)
             });
         }
 
-        // The label row (`ControlLabel`): inline-flex, baseline text, 8px gap between the
-        // indicator and the text (`--g-spacing-2`).
-        let mut root = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(size.control_height())
-            .text_variant(size.text_variant(), theme)
-            .text_color(theme.color.text_primary)
+        let label_size = match size {
+            CheckboxSize::M => ControlLabelSize::M,
+            CheckboxSize::L => ControlLabelSize::L,
+            CheckboxSize::Xl => ControlLabelSize::Xl,
+        };
+        let layout =
+            ControlLabelLayout::new(label_size, size.indicator_size(), theme, direction(cx));
+        let mut root = layout
+            .row(theme)
+            .min_h(size.control_height())
             .group(group_name)
-            .child(indicator);
+            .child(indicator.mt(layout.indicator_top));
         if let Some(label) = label {
-            let mut text = div().ml(spacing::X2).child(label);
-            if disabled {
-                text = text.opacity(0.6);
-            }
-            root = root.child(text);
+            root = root.child(layout.text(disabled).child(label));
         }
 
         let mut root = root.id(element_id);
         if enabled {
-            let handler = on_change.clone();
             let focus_for_click = focus_handle.clone();
-            root = root.cursor_pointer().on_click(move |_, window, cx| {
-                window.focus(&focus_for_click);
-                if let Some(handler) = &handler {
-                    handler(next, window, cx);
-                }
-            });
+            root = root
+                .cursor_pointer()
+                .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
+                .on_hover(move |hovered, _, cx| {
+                    motion.update(cx, |motion, cx| {
+                        if motion.hovered != *hovered {
+                            motion.hovered = *hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_click(move |event, window, cx| {
+                    if !matches!(event, ClickEvent::Mouse(_)) {
+                        return;
+                    }
+                    window.focus(&focus_for_click);
+                    toggle(indeterminate, window, cx);
+                });
         } else {
             root = root.cursor_default();
         }
@@ -314,7 +447,12 @@ impl RenderOnce for Checkbox {
 }
 
 /// Paints the tick (checked) or dash (indeterminate) glyph inside `bounds`.
-fn checkbox_glyph(size: CheckboxSize, indeterminate: bool, color: Hsla) -> impl IntoElement {
+fn checkbox_glyph(
+    size: CheckboxSize,
+    indeterminate: bool,
+    color: Hsla,
+    offset: Pixels,
+) -> impl IntoElement {
     let (width, height) = if indeterminate {
         (size.dash_size(), size.dash_size())
     } else {
@@ -322,7 +460,8 @@ fn checkbox_glyph(size: CheckboxSize, indeterminate: bool, color: Hsla) -> impl 
     };
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
+        move |mut bounds, _, window, _| {
+            bounds.origin.y += offset;
             if indeterminate {
                 paint_dash(bounds, color, window);
             } else {
@@ -445,9 +584,30 @@ mod tests {
 
     #[test]
     fn indeterminate_activation_reports_checked() {
-        let box_ = Checkbox::new("test").indeterminate(true);
-        assert!(box_.next_checked());
-        assert!(!Checkbox::new("test").checked(true).next_checked());
-        assert!(Checkbox::new("test").next_checked());
+        assert!(next_checked(false, true));
+        assert!(next_checked(true, true));
+        assert!(!next_checked(true, false));
+        assert!(next_checked(false, false));
+    }
+
+    #[test]
+    fn fill_fades_before_the_glyph_finishes_sliding() {
+        let mut motion = CheckboxMotion::new(false);
+        let start = Instant::now();
+        let clear = Hsla::transparent_black();
+        let brand = gpui::rgb(0xffbe5c).into();
+        assert_eq!(motion.sample(clear, false, start), (clear, 0.0, 0.0, false));
+        assert_eq!(motion.sample(brand, true, start), (clear, 0.0, 0.0, true));
+
+        let (fill, opacity, slide, moving) =
+            motion.sample(brand, true, start + Duration::from_millis(40));
+        assert!((fill.a - 0.4).abs() < 0.001);
+        assert!((opacity - 0.6825).abs() < 0.001);
+        assert!((slide - 0.2952).abs() < 0.001);
+        assert!(moving);
+        assert_eq!(
+            motion.sample(brand, true, start + Duration::from_millis(200)),
+            (brand, 1.0, 1.0, false),
+        );
     }
 }

@@ -3,8 +3,8 @@
 //! Ported from `@gravity-ui/uikit` v8.3.0 `Spin/` (`Spin.tsx` + `Spin.scss`). Gravity draws the
 //! ring with pure CSS: a `size`×`size` box is rotated by a 1 s linear infinite animation and
 //! contains a right-half element with a 2 px brand-coloured border, no left border and fully
-//! rounded right corners — i.e. a 180° ring arc of 2 px thickness. [`Spin`] paints exactly that
-//! arc on a [`gpui::canvas`] and rotates it with [`gpui::Animation`].
+//! rounded right corners — i.e. a 180° ring arc of 2 px thickness. [`Spin`] paints that
+//! arc on a [`gpui::canvas`], mirrored for right-to-left layouts.
 //!
 //! Sizes (`g-spin_size_*`): `xs` 16, `s` 24, `m` 28, `l` 32, `xl` 36 px. The ring colour is
 //! `--g-spin-color`, defaulting to `--g-color-base-brand`; the `color` builder is the Rust
@@ -16,15 +16,13 @@
 //!   size-dependent stroke and a spinner-specific geometry, so it cannot represent Gravity's
 //!   Spin skin (a 2 px half-ring). The exact arc is drawn locally instead; `loading.rs` is
 //!   untouched.
-//! * The single-colour ring has no gradients or shadows, exactly like the CSS version; GPUI
-//!   supports neither anyway.
 //! * `style`/`className`/`data-qa` DOM passthroughs have no GPUI equivalent.
 
-use std::time::Duration;
+use std::time::Instant;
 
 use gpui::{
-    Animation, AnimationExt, App, ElementId, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce,
-    SharedString, Styled, Window, canvas, point, px,
+    App, ElementId, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce, SharedString, Styled,
+    Window, canvas, point, px,
 };
 
 use crate::theme::ActiveTheme;
@@ -89,6 +87,7 @@ pub struct Spin {
     id: SharedString,
     size: SpinSize,
     color: Option<Hsla>,
+    rtl: Option<bool>,
 }
 
 impl Spin {
@@ -98,6 +97,7 @@ impl Spin {
             id: id.into(),
             size: SpinSize::M,
             color: None,
+            rtl: None,
         }
     }
 
@@ -113,68 +113,65 @@ impl Spin {
         self.color = Some(color.into());
         self
     }
-}
 
-impl RenderOnce for Spin {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = self
-            .color
-            .unwrap_or_else(|| cx.theme().color.base_brand.into());
-        let ring = SpinRing {
-            size: self.size.size(),
-            color,
-            progress: 0.0,
-        };
-        // The whole ring rotates once per second, linearly and endlessly (Spin.scss keyframes).
-        ring.with_animation(
-            ElementId::Name(self.id),
-            Animation::new(Duration::from_millis(1000)).repeat(),
-            |ring, delta| ring.progress(delta),
-        )
-    }
-}
-
-/// The paint-only ring that carries the animation state.
-#[derive(IntoElement)]
-struct SpinRing {
-    size: Pixels,
-    color: Hsla,
-    progress: f32,
-}
-
-impl SpinRing {
-    fn progress(mut self, progress: f32) -> Self {
-        self.progress = progress;
+    /// Start on the left half of the ring, as in a right-to-left Gravity layout.
+    pub fn rtl(mut self, rtl: bool) -> Self {
+        self.rtl = Some(rtl);
         self
     }
 }
 
-impl RenderOnce for SpinRing {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+impl RenderOnce for Spin {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rtl = self
+            .rtl
+            .unwrap_or_else(|| crate::theme::direction(cx).is_rtl());
+        let color = self
+            .color
+            .unwrap_or_else(|| cx.theme().color.base_brand.into());
+        let start = (!crate::prefers_reduced_motion(cx)).then(|| {
+            *window
+                .use_keyed_state(ElementId::Name(self.id), cx, |_, _| Instant::now())
+                .read(cx)
+        });
+        let size = self.size.size();
         canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                paint_ring(bounds, self.size, self.color, self.progress, window)
+            move |bounds, window, _| {
+                let visible = bounds.intersects(&window.content_mask().bounds);
+                if visible && start.is_some() {
+                    window.request_animation_frame();
+                }
+                visible
+            },
+            move |bounds, visible, window, _| {
+                if visible {
+                    let progress = start.map_or(0.0, |start| start.elapsed().as_secs_f32().fract());
+                    paint_ring(bounds, size, color, progress, rtl, window);
+                }
             },
         )
-        .size(self.size)
+        .size(size)
     }
 }
 
-/// Paints the right half of a ring of outer diameter `size`, rotated by `progress` turns.
 fn paint_ring(
     bounds: gpui::Bounds<Pixels>,
     size: Pixels,
     color: Hsla,
     progress: f32,
+    rtl: bool,
     window: &mut Window,
 ) {
     let diameter = size.min(bounds.size.width).min(bounds.size.height);
     let center = bounds.center();
     let radius = diameter / 2.0 - px(RING_STROKE / 2.0);
     let rotation = progress * std::f32::consts::TAU;
-    // Spin.scss ring: the right half of the circle, from 12 o'clock to 6 o'clock.
-    let start = rotation - std::f32::consts::FRAC_PI_2;
+    let start = rotation
+        + if rtl {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            -std::f32::consts::FRAC_PI_2
+        };
     let sweep = std::f32::consts::PI;
     let segments = 48;
     let mut path = PathBuilder::stroke(px(RING_STROKE));

@@ -9,8 +9,199 @@ use gpui::{App, Context, Div, IntoElement, Render, Window, div, prelude::*, px};
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
     Slider, SliderMarks, SliderSize, SliderTooltipDisplay, SliderValue, Text, TextColor,
-    TextVariant, v_flex,
+    TextVariant, Theme, v_flex,
 };
+
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "showcase",
+        title: "Showcase",
+    },
+];
+
+#[derive(Clone, Copy)]
+enum ShowcaseStyle {
+    Plain,
+    Disabled,
+    Error,
+    Tooltip,
+    AutoTooltip,
+    FormattedTooltip,
+    DisabledTooltip,
+    ErrorTooltip,
+    Marks,
+    NoMarks,
+    SnapToMarks,
+    StartPoint,
+    Inverted,
+}
+
+impl ShowcaseStyle {
+    fn tooltip(self) -> SliderTooltipDisplay {
+        match self {
+            Self::Tooltip | Self::FormattedTooltip | Self::DisabledTooltip | Self::ErrorTooltip => {
+                SliderTooltipDisplay::On
+            }
+            Self::AutoTooltip => SliderTooltipDisplay::Auto,
+            _ => SliderTooltipDisplay::Off,
+        }
+    }
+
+    fn apply(self, slider: Slider, value: SliderValue) -> Slider {
+        let slider = slider.tooltip_display(self.tooltip()).allow_cross(true);
+        let slider = if matches!(self, Self::StartPoint) {
+            slider.start_point(50.0)
+        } else {
+            slider.default_value(value)
+        };
+        match self {
+            Self::Disabled | Self::DisabledTooltip => slider.disabled(true),
+            Self::Error | Self::ErrorTooltip => slider.error("Error description"),
+            Self::FormattedTooltip => slider.tooltip_format(|value| format!("Value: {value}%")),
+            Self::Marks => slider.marks(11),
+            Self::NoMarks => slider.marks(0),
+            Self::SnapToMarks => slider
+                .marks([10.0f32, 20.0, 50.0, 55.0, 65.0, 80.0])
+                .step(None)
+                .snap_to_marks(true),
+            Self::Inverted => slider.inverted(true),
+            _ => slider,
+        }
+    }
+}
+
+fn showcase_slider(
+    slider: Slider,
+    size: SliderSize,
+    tooltip: SliderTooltipDisplay,
+    theme: &Theme,
+) -> Div {
+    div()
+        .w_full()
+        .when(tooltip == SliderTooltipDisplay::Off, |frame| {
+            frame.pt(size.tooltip_area_height(theme))
+        })
+        .child(slider.size(size))
+}
+
+fn showcase_column(
+    title: impl Into<gpui::SharedString>,
+    style: ShowcaseStyle,
+    value: SliderValue,
+    rtl: bool,
+    theme: &Theme,
+) -> Div {
+    let title = title.into();
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .mb(px(12.0))
+                .when(rtl, Styled::text_right)
+                .child(Text::new(title.clone()).variant(TextVariant::Subheader3)),
+        )
+        .children(SliderSize::ALL.map(|size| {
+            let slider = style.apply(Slider::new(format!("{title}-{}", size.name())), value);
+            h_flex()
+                .when(rtl, Styled::flex_row_reverse)
+                .items_start()
+                .gap(px(20.0))
+                .mb(px(5.0))
+                .child(
+                    div()
+                        .w(px(20.0))
+                        .flex_shrink_0()
+                        .when(rtl, Styled::text_right)
+                        .child(Text::new(format!("{}:", size.name()))),
+                )
+                .child(div().flex_1().min_w_0().child(showcase_slider(
+                    slider,
+                    size,
+                    style.tooltip(),
+                    theme,
+                )))
+        }))
+}
+
+pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let theme = cx.theme();
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+    match id {
+        "default" => showcase_slider(
+            Slider::new("slider-default-story").tooltip_display(SliderTooltipDisplay::Off),
+            SliderSize::M,
+            SliderTooltipDisplay::Off,
+            theme,
+        ),
+        "showcase" => {
+            use ShowcaseStyle::*;
+            let row = || h_flex().when(rtl, Styled::flex_row_reverse).gap(px(60.0));
+            let single = |title, style| {
+                row()
+                    .child(showcase_column(
+                        title,
+                        style,
+                        SliderValue::Single(50.0),
+                        rtl,
+                        theme,
+                    ))
+                    .child(div().flex_1())
+            };
+            v_flex()
+                .w_full()
+                .px(px(40.0))
+                .gap(px(24.0))
+                .children(
+                    [
+                        ("size", Plain),
+                        ("disabled", Disabled),
+                        ("error", Error),
+                        ("tooltip", Tooltip),
+                        ("tooltip auto", AutoTooltip),
+                        ("tooltip with formatted text", FormattedTooltip),
+                        ("tooltip disabled", DisabledTooltip),
+                        ("tooltip error", ErrorTooltip),
+                        ("marks", Marks),
+                        ("no marks", NoMarks),
+                        ("select only marks values", SnapToMarks),
+                    ]
+                    .map(|(title, style)| {
+                        let end = if matches!(style, SnapToMarks) {
+                            50.0
+                        } else {
+                            40.0
+                        };
+                        row()
+                            .child(showcase_column(
+                                title,
+                                style,
+                                SliderValue::Single(20.0),
+                                rtl,
+                                theme,
+                            ))
+                            .child(showcase_column(
+                                format!("Range {title}"),
+                                style,
+                                SliderValue::Range(20.0, end),
+                                rtl,
+                                theme,
+                            ))
+                    }),
+                )
+                .child(single("custom start point", StartPoint))
+                .child(div())
+                .child(single("inverted", Inverted))
+        }
+        _ => unreachable!(),
+    }
+}
 
 fn caption(text: impl Into<gpui::SharedString>) -> impl IntoElement {
     Text::new(text)
@@ -39,8 +230,9 @@ struct SliderDemo {
     tooltip: f32,
     formatted: f32,
     error: f32,
-    start_point: f32,
     inverted: f32,
+    rtl_value: f32,
+    rtl_range: (f32, f32),
     marks_all: f32,
     marks_selected: f32,
     unbounded: f32,
@@ -54,8 +246,9 @@ impl SliderDemo {
             tooltip: 20.0,
             formatted: 20.0,
             error: 20.0,
-            start_point: 60.0,
             inverted: 30.0,
+            rtl_value: 20.0,
+            rtl_range: (20.0, 40.0),
             marks_all: 55.0,
             marks_selected: 55.0,
             unbounded: 30.0,
@@ -83,6 +276,7 @@ impl Render for SliderDemo {
             let slider = Slider::new(format!("range-{}", size.name()))
                 .size(size)
                 .value(SliderValue::Range(start, end))
+                .allow_cross(true)
                 .on_change(cx.listener(move |this, value: &SliderValue, _window, cx| {
                     this.range_sizes[index] = (value.start(), value.end());
                     cx.notify();
@@ -99,7 +293,11 @@ impl Render for SliderDemo {
             }));
         let tooltip_auto = Slider::new("tooltip-auto")
             .value(self.tooltip)
-            .tooltip_display(SliderTooltipDisplay::Auto);
+            .tooltip_display(SliderTooltipDisplay::Auto)
+            .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
+                this.tooltip = value.end();
+                cx.notify();
+            }));
         let formatted = Slider::new("tooltip-formatted")
             .value(self.formatted)
             .tooltip_display(SliderTooltipDisplay::On)
@@ -127,25 +325,47 @@ impl Render for SliderDemo {
         let marks_selected = Slider::new("marks-selected")
             .value(self.marks_selected)
             .marks([10.0f32, 20.0, 50.0, 55.0, 65.0, 80.0])
+            .step(None)
+            .snap_to_marks(true)
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
                 this.marks_selected = value.end();
                 cx.notify();
             }));
+        let range_marks = Slider::new("range-marks-selected")
+            .default_value((20.0, 50.0))
+            .marks([10.0f32, 20.0, 50.0, 55.0, 65.0, 80.0])
+            .step(None)
+            .snap_to_marks(true)
+            .allow_cross(true);
         let no_marks = Slider::new("no-marks")
             .value(self.unbounded)
-            .marks(SliderMarks::Number(0));
-        let start_point = Slider::new("start-point")
-            .value(self.start_point)
-            .start_point(20.0)
+            .marks(SliderMarks::Number(0))
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
-                this.start_point = value.end();
+                this.unbounded = value.end();
                 cx.notify();
             }));
+        let start_point = Slider::new("start-point")
+            .start_point(50.0)
+            .tooltip_display(SliderTooltipDisplay::On);
         let inverted = Slider::new("inverted")
             .value(self.inverted)
             .inverted(true)
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
                 this.inverted = value.end();
+                cx.notify();
+            }));
+        let rtl = Slider::new("rtl")
+            .value(self.rtl_value)
+            .rtl(true)
+            .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
+                this.rtl_value = value.end();
+                cx.notify();
+            }));
+        let rtl_range = Slider::new("rtl-range")
+            .value(self.rtl_range)
+            .rtl(true)
+            .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
+                this.rtl_range = (value.start(), value.end());
                 cx.notify();
             }));
 
@@ -168,7 +388,7 @@ impl Render for SliderDemo {
                     .w(px(300.0))
                     .child(heading("Tooltip"))
                     .child(block("tooltip: on", tooltip_on))
-                    .child(block("tooltip: auto (drag)", tooltip_auto))
+                    .child(block("tooltip: auto", tooltip_auto))
                     .child(block("tooltip + formatted marks", formatted))
                     .child(block("disabled", disabled))
                     .child(block("error", error)),
@@ -179,10 +399,14 @@ impl Render for SliderDemo {
                     .w(px(300.0))
                     .child(heading("Marks & track"))
                     .child(block("marks: 11", marks_all))
-                    .child(block("marks: explicit values", marks_selected))
+                    .child(block("marks only", marks_selected))
+                    .child(block("range marks only", range_marks))
                     .child(block("no marks", no_marks))
-                    .child(block("startPoint = 20", start_point))
-                    .child(block("inverted", inverted)),
+                    .child(block("Starts at 50", start_point))
+                    .child(block("inverted", inverted))
+                    .child(heading("Right to left"))
+                    .child(block("Single", rtl))
+                    .child(block("Range", rtl_range)),
             )
     }
 }

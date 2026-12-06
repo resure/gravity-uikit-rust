@@ -5,14 +5,8 @@
 //! v8.3.0): the four sizes, the disabled state, the 8px gap between control and text and the
 //! baseline-aligned inline layout. CSS class block: `.g-control-label`.
 //!
-//! Deviations from the web component:
-//! * A browser `<label>` forwards clicks to its control; GPUI elements cannot be activated
-//!   programmatically, so clicking the text does not toggle the wrapped control. Wire the same
-//!   callback to both the control and (optionally) an outer clickable wrapper if needed.
-//! * The hidden baseline spacer (`::after { content: '\00a0' }`) is not reproduced; the items are
-//!   centred instead of baseline-aligned, which is visually identical for the 18px line height
-//!   of the small/medium/large sizes.
-//! * `title` has no GPUI equivalent and is not exposed.
+//! Labels align their control with the first line of text. In GPUI, use
+//! [`ControlLabel::on_label_click`] to forward label activation to a custom control.
 //!
 //! ```no_run
 //! # use gpui::prelude::*;
@@ -23,10 +17,15 @@
 //! ```
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, TextAlign, Window, div,
+    prelude::FluentBuilder, px,
 };
 
-use crate::theme::{ActiveTheme, Theme};
+use crate::theme::{ActiveTheme, Direction, TextMetrics, Theme, direction, spacing};
+use crate::typography::TextStyled as _;
+
+type LabelClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// The size of a [`ControlLabel`], mirroring Gravity's `size` prop (`s`/`m`/`l`/`xl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -54,34 +53,84 @@ impl ControlLabelSize {
     }
 }
 
-/// The typography of the label root `(font size, line height)`.
-fn root_metrics(size: ControlLabelSize, theme: &Theme) -> (Pixels, Pixels) {
-    match size {
-        ControlLabelSize::S | ControlLabelSize::M | ControlLabelSize::L => (
-            theme.typography.body_1.font_size,
-            theme.typography.body_1.line_height,
-        ),
-        ControlLabelSize::Xl => (theme.typography.body_2.font_size, px(25.0)),
+pub(crate) struct ControlLabelLayout {
+    text_metrics: TextMetrics,
+    pub(crate) indicator_top: Pixels,
+    text_top: Pixels,
+    direction: Direction,
+}
+
+impl ControlLabelLayout {
+    pub(crate) fn new(
+        size: ControlLabelSize,
+        indicator_height: Pixels,
+        theme: &Theme,
+        direction: Direction,
+    ) -> Self {
+        let (text_metrics, baseline_height) = if size == ControlLabelSize::Xl {
+            // Gravity centers its hidden indicator spacer on an effective 19px line for xl.
+            (theme.typography.body_2, px(19.0))
+        } else {
+            (theme.typography.body_1, theme.typography.body_1.line_height)
+        };
+        let delta = (baseline_height - indicator_height) / 2.0;
+        Self {
+            text_metrics,
+            indicator_top: delta.max(Pixels::ZERO),
+            text_top: (-delta).max(Pixels::ZERO),
+            direction,
+        }
+    }
+
+    pub(crate) fn row(&self, theme: &Theme) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .when(self.direction.is_rtl(), |row| row.flex_row_reverse())
+            .items_start()
+            .min_w_0()
+            .text_metrics(self.text_metrics, theme)
+            .text_color(theme.color.text_primary)
+    }
+
+    pub(crate) fn text(&self, disabled: bool) -> Div {
+        let label = div()
+            .flex()
+            .flex_col()
+            .pt(self.text_top)
+            .min_w_0()
+            .flex_grow()
+            .whitespace_normal();
+        let label = if self.direction.is_rtl() {
+            label.mr(spacing::X2).text_align(TextAlign::Right)
+        } else {
+            label.ml(spacing::X2)
+        };
+        if disabled { label.opacity(0.6) } else { label }
     }
 }
 
 /// A control + text pair.
 #[derive(IntoElement)]
 pub struct ControlLabel {
-    control: Option<AnyElement>,
+    control: AnyElement,
     children: Vec<AnyElement>,
     size: ControlLabelSize,
     disabled: bool,
+    indicator_height: Option<Pixels>,
+    on_label_click: Option<(SharedString, LabelClick)>,
 }
 
 impl ControlLabel {
     /// A label wrapping `control` (Gravity's `control` prop) with no text yet.
     pub fn new(control: impl IntoElement) -> Self {
         Self {
-            control: Some(control.into_any_element()),
+            control: control.into_any_element(),
             children: Vec::new(),
             size: ControlLabelSize::M,
             disabled: false,
+            indicator_height: None,
+            on_label_click: None,
         }
     }
 
@@ -91,9 +140,25 @@ impl ControlLabel {
         self
     }
 
-    /// The disabled state: labels are muted and not clickable.
+    /// Mutes the text and disables its label action.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The height of a custom indicator, used to align it with the first line.
+    pub fn indicator_height(mut self, height: Pixels) -> Self {
+        self.indicator_height = Some(height.max(Pixels::ZERO));
+        self
+    }
+
+    /// A callback for clicks on the label text. Use the same action as the wrapped control.
+    pub fn on_label_click(
+        mut self,
+        id: impl Into<SharedString>,
+        listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_label_click = Some((id.into(), Box::new(listener)));
         self
     }
 
@@ -113,49 +178,35 @@ impl ParentElement for ControlLabel {
 impl RenderOnce for ControlLabel {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (font_size, root_line_height) = root_metrics(self.size, theme);
-        let text_metrics = match self.size {
-            ControlLabelSize::Xl => theme.typography.body_2,
-            _ => theme.typography.body_1,
-        };
-
-        let mut root = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .font_family(theme.font_sans)
-            .text_size(font_size)
-            .line_height(root_line_height)
-            .font_weight(gpui::FontWeight::NORMAL)
-            .text_color(theme.color.text_primary);
-
-        if self.disabled {
-            root = root.cursor_default();
-        } else {
-            root = root.cursor_pointer();
-        }
-
+        let indicator_height = self.indicator_height.unwrap_or_else(|| {
+            if self.size == ControlLabelSize::Xl {
+                px(24.0)
+            } else {
+                theme.typography.body_1.line_height
+            }
+        });
+        let layout = ControlLabelLayout::new(self.size, indicator_height, theme, direction(cx));
         let indicator = div()
             .flex()
             .items_center()
-            .justify_center()
             .flex_shrink_0()
-            .children(self.control);
-
-        let mut text = div()
-            .ml(px(8.0))
-            .flex_grow()
-            .font_family(theme.font_sans)
-            .text_size(text_metrics.font_size)
-            .line_height(text_metrics.line_height)
-            .font_weight(text_metrics.font_weight)
-            .text_color(theme.color.text_primary)
-            .children(self.children);
-        if self.disabled {
-            text = text.opacity(0.6);
+            .min_h(indicator_height)
+            .mt(layout.indicator_top)
+            .child(self.control);
+        let mut row = layout.row(theme).child(indicator);
+        if !self.children.is_empty() {
+            let text = layout.text(self.disabled).children(self.children);
+            if let Some((id, activate)) = self.on_label_click.filter(|_| !self.disabled) {
+                row = row.child(
+                    text.id(ElementId::Name(id))
+                        .cursor_pointer()
+                        .on_click(activate),
+                );
+            } else {
+                row = row.child(text);
+            }
         }
-
-        root.child(indicator).child(text)
+        row
     }
 }
 
@@ -172,10 +223,17 @@ mod tests {
     }
 
     #[test]
-    fn xl_size_uses_body_2_typography() {
+    fn first_line_geometry_matches_gravity() {
         let theme = Theme::light();
-        let (font_size, line_height) = root_metrics(ControlLabelSize::Xl, &theme);
-        assert_eq!(font_size, theme.typography.body_2.font_size);
-        assert_eq!(line_height, px(25.0));
+        let (m, tall, xl) = (
+            ControlLabelLayout::new(ControlLabelSize::M, px(14.0), &theme, Direction::Ltr),
+            ControlLabelLayout::new(ControlLabelSize::L, px(24.0), &theme, Direction::Ltr),
+            ControlLabelLayout::new(ControlLabelSize::Xl, px(24.0), &theme, Direction::Ltr),
+        );
+        assert_eq!(m.text_metrics, theme.typography.body_1);
+        assert_eq!((m.indicator_top, m.text_top), (px(2.0), Pixels::ZERO));
+        assert_eq!((tall.indicator_top, tall.text_top), (Pixels::ZERO, px(3.0)));
+        assert_eq!(xl.text_metrics, theme.typography.body_2);
+        assert_eq!((xl.indicator_top, xl.text_top), (Pixels::ZERO, px(2.5)));
     }
 }

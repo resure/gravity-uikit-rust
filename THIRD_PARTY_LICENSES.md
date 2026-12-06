@@ -26,6 +26,12 @@ apply to the redistributed material:
 * License: SIL Open Font License 1.1 (see `assets/fonts/LICENSE.txt`)
 * Redistributed material: `assets/fonts/Inter-*.ttf`.
 
+## Chroma.js v3.2.0
+
+* Source: https://github.com/gka/chroma.js
+* License: BSD-3-Clause (see `assets/gravity/chroma-js-LICENSE.txt`).
+* Derived material: the Branding stories' color parsing, named colors, and palette interpolation.
+
 ## GPUI
 
 * Source: https://github.com/zed-industries/zed (crate `gpui` v0.2.2)

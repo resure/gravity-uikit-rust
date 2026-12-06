@@ -4,13 +4,207 @@
 //! and column directions, sizes (s/m/l/promo), left/center alignment inside a flex parent, action
 //! buttons (stateful click demo), custom actions and a custom max width.
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, IntoElement, Render, StyleRefinement, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    ButtonSize, ButtonView, PlaceholderAction, PlaceholderAlign, PlaceholderContainer,
-    PlaceholderDirection, PlaceholderSize,
+    ButtonSize, ButtonView, Dialog, DropdownMenu, MenuItem, PlaceholderAction, PlaceholderAlign,
+    PlaceholderContainer, PlaceholderDirection, PlaceholderSize,
 };
+
+use super::ExampleInfo;
+use gravity_uikit::theme::{direction, spacing};
+
+pub const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "direction",
+        title: "Direction",
+    },
+    ExampleInfo {
+        id: "align",
+        title: "Align",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+    ExampleInfo {
+        id: "actions",
+        title: "Actions",
+    },
+    ExampleInfo {
+        id: "custom-max-width",
+        title: "Custom Max Width",
+    },
+];
+
+const DESCRIPTION: &str = concat!(
+    "Some long descriptionProps text that can contain of long long very long text etc. ",
+    "It can be repeated like this. Some long descriptionProps text that can contain of ",
+    "long long very long text etc."
+);
+
+fn showcase(frame: impl IntoElement, width: f32) -> Div {
+    div().w(px(width)).max_w_full().child(frame)
+}
+
+fn size_border(cx: &App) -> Div {
+    let mut frame = div()
+        .border_dashed()
+        .border_color(cx.theme().color.line_generic);
+    let width = px(3.0).into();
+    frame.style().border_widths = gpui::EdgesRefinement {
+        top: Some(width),
+        right: Some(width),
+        bottom: Some(width),
+        left: Some(width),
+    };
+    frame
+}
+
+const CUSTOM_WIDTH_DESCRIPTION: &str = "This example demonstrates how to override the default max-width of the content using the maxWidth prop.";
+
+pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
+    let rtl = direction(cx).is_rtl();
+    let frame = v_flex().w_full().gap(spacing::X9).when_else(
+        rtl,
+        |frame| frame.items_end(),
+        |frame| frame.items_start(),
+    );
+    let standard = |title| {
+        PlaceholderContainer::new(image(230.0, cx))
+            .title(title)
+            .description(DESCRIPTION)
+    };
+
+    match id {
+        "default" => frame.child(standard("Some title")),
+        "direction" => frame
+            .child(showcase(standard("Direction: row"), 656.0))
+            .child(showcase(
+                standard("Direction: column").direction(PlaceholderDirection::Column),
+                486.0,
+            )),
+        "align" => frame
+            .child(standard("Align of component inside flex parent: center"))
+            .child(
+                standard("Align of component inside flex parent: left")
+                    .align(PlaceholderAlign::Left),
+            ),
+        "size" => frame.children(
+            [
+                (PlaceholderSize::S, "Size S", 263.0),
+                (PlaceholderSize::M, "Size M", 337.0),
+                (PlaceholderSize::L, "Size L", 429.0),
+                (PlaceholderSize::Promo, "Size promo", 441.0),
+            ]
+            .map(|(size, title, width)| {
+                let body_style: StyleRefinement = size_border(cx).style().clone();
+                size_border(cx)
+                    .w_full()
+                    .when(rtl, |frame| frame.flex().flex_row_reverse())
+                    .child(showcase(
+                        PlaceholderContainer::new(image(f32::from(size.image_size()), cx))
+                            .title(title)
+                            .description("Description text")
+                            .size(size)
+                            .body_style(body_style),
+                        width,
+                    ))
+            }),
+        ),
+        "actions" => frame.child(story_actions(window, cx)),
+        "custom-max-width" => frame
+            .child(showcase(
+                standard("Default max-width").description(CUSTOM_WIDTH_DESCRIPTION),
+                656.0,
+            ))
+            .child(showcase(
+                standard("Custom max-width: 800")
+                    .description(CUSTOM_WIDTH_DESCRIPTION)
+                    .max_width(px(800.0)),
+                856.0,
+            )),
+        _ => unreachable!(),
+    }
+}
+
+fn story_actions(window: &mut Window, cx: &mut App) -> Div {
+    let alert = window.use_keyed_state("placeholder-story-alert", cx, |_, _| None::<&'static str>);
+    let message = *alert.read(cx);
+    let notify = |text| {
+        let alert = alert.clone();
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            alert.update(cx, |message, cx| {
+                *message = Some(text);
+                cx.notify();
+            });
+        }
+    };
+    let main_action = notify("Click by main button");
+    let additional_action = notify("Click by additional button");
+    let close = move |_: &mut Window, cx: &mut App| {
+        alert.update(cx, |message, cx| {
+            *message = None;
+            cx.notify();
+        });
+    };
+    let rtl = direction(cx).is_rtl();
+    v_flex()
+        .w_full()
+        .gap(spacing::X9)
+        .when_else(rtl, |frame| frame.items_end(), |frame| frame.items_start())
+        .child(showcase(
+            PlaceholderContainer::new(image(230.0, cx))
+                .id("placeholder-story-actions")
+                .title("Array of actions")
+                .description(DESCRIPTION)
+                .actions([
+                    PlaceholderAction::new("Main button").on_click(main_action),
+                    PlaceholderAction::new("Additional button")
+                        .view(ButtonView::FlatSecondary)
+                        .on_click(additional_action),
+                    PlaceholderAction::new("Link button")
+                        .view(ButtonView::FlatInfo)
+                        .on_click(|_, _, cx| cx.open_url("https://gravity-ui.com/")),
+                ]),
+            656.0,
+        ))
+        .child(showcase(
+            PlaceholderContainer::new(image(230.0, cx))
+                .title("Custom actions component")
+                .description(DESCRIPTION)
+                .custom_actions(
+                    div().mt(spacing::X5).child(
+                        DropdownMenu::new("placeholder-story-menu")
+                            .trigger(
+                                Button::new("placeholder-story-menu-trigger")
+                                    .label("Text")
+                                    .focusable(false)
+                                    .end_icon(IconName::ChevronDown),
+                            )
+                            .items([
+                                MenuItem::new("text 1", "text 1"),
+                                MenuItem::new("text 2", "text 2"),
+                            ]),
+                    ),
+                ),
+            656.0,
+        ))
+        .child(
+            Dialog::new("placeholder-story-acknowledgement")
+                .open(message.is_some())
+                .close_button(false)
+                .width(px(320.0))
+                .body(Text::new(message.unwrap_or_default()))
+                .on_close(close.clone())
+                .apply_button("OK", close),
+        )
+}
 
 fn block(title: &'static str, children: impl IntoElement) -> gpui::Div {
     v_flex()
@@ -23,33 +217,43 @@ fn block(title: &'static str, children: impl IntoElement) -> gpui::Div {
         .child(children)
 }
 
-/// The 1:1 placeholder image from Gravity's story (`ImageComponentTest`): a `#dddddd` square with
-/// a centred `#999999` "1:1" caption in the SVG's 26px font, scaled with the image width. The
-/// colours are literal because they belong to the story's SVG fixture, not to a theme token.
 fn image(size: f32, cx: &App) -> gpui::Div {
+    image_slot(size, 230.0, cx)
+}
+
+fn image_slot(width: f32, height: f32, cx: &App) -> gpui::Div {
     let theme = cx.theme();
+    let size = width.min(height);
     div()
-        .w(px(size))
-        .h(px(size))
+        .w(px(width))
+        .h(px(height))
         .flex()
         .items_center()
         .justify_center()
-        .bg(gpui::rgb(0xdddddd))
-        .font_family(theme.font_sans)
-        .text_size(px(26.0 * size / 230.0))
-        .text_color(gpui::rgb(0x999999))
-        .child("1:1")
+        .child(
+            h_flex()
+                .size(px(size))
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgb(0xdddddd))
+                .font_family(theme.font_family(theme.typography.body_1.font_family))
+                .text_size(px(49.0 * size / 230.0))
+                .text_color(gpui::rgb(0x999999))
+                .child("1:1"),
+        )
 }
 
 struct ActionsDemo {
     clicks: usize,
+    choice: Option<gpui::SharedString>,
 }
 
 impl Render for ActionsDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        PlaceholderContainer::new(image(230.0, cx))
+        let choice = cx.entity();
+        let action_array = PlaceholderContainer::new(image(230.0, cx))
             .id("placeholder-actions-demo")
-            .title("Actions")
+            .title("Array of actions")
             .description(format!("Click count: {}", self.clicks))
             .actions(vec![
                 PlaceholderAction::new("Main button")
@@ -58,16 +262,54 @@ impl Render for ActionsDemo {
                         this.clicks += 1;
                         cx.notify();
                     })),
-                PlaceholderAction::new("Additional button").view(ButtonView::FlatSecondary),
-                PlaceholderAction::new("Link button").view(ButtonView::FlatInfo),
-            ])
+                PlaceholderAction::new("Additional button")
+                    .view(ButtonView::FlatSecondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.clicks = 0;
+                        cx.notify();
+                    })),
+                PlaceholderAction::new("Link button")
+                    .view(ButtonView::FlatInfo)
+                    .on_click(|_, _, cx| cx.open_url("https://gravity-ui.com/")),
+            ]);
+        let custom_actions = PlaceholderContainer::new(image(230.0, cx))
+            .id("placeholder-custom-actions")
+            .title("Custom actions component")
+            .when_some(self.choice.clone(), |placeholder, choice| {
+                placeholder.description(choice)
+            })
+            .custom_actions(
+                div().mt(px(20.0)).child(
+                    DropdownMenu::new("placeholder-custom-action")
+                        .trigger(
+                            Button::new("placeholder-custom-action-trigger")
+                                .label("Text")
+                                .size(ButtonSize::M)
+                                .focusable(false)
+                                .end_icon(IconName::ChevronDown),
+                        )
+                        .items([
+                            MenuItem::new("text 1", "text 1"),
+                            MenuItem::new("text 2", "text 2"),
+                        ])
+                        .on_select(move |value, _, cx| {
+                            choice.update(cx, |this, cx| {
+                                this.choice = Some(value);
+                                cx.notify();
+                            });
+                        }),
+                ),
+            );
+        v_flex().child(action_array).child(custom_actions)
     }
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let actions_demo = window.use_keyed_state("section-placeholder-actions", cx, |_, _cx| {
-        ActionsDemo { clicks: 0 }
-    });
+    let actions_demo =
+        window.use_keyed_state("section-placeholder-actions", cx, |_, _cx| ActionsDemo {
+            clicks: 0,
+            choice: None,
+        });
 
     let description = "Some long description text that can contain of long long very long \
                        text etc. It can be repeated like this to show how the placeholder \
@@ -88,12 +330,13 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .max_width(px(900.0)),
         )
         .child(
-            PlaceholderContainer::new(image(230.0, cx))
+            PlaceholderContainer::new(image_slot(230.0, 100.0, cx))
                 .id("placeholder-column")
                 .direction(PlaceholderDirection::Column)
-                .title("Direction: column")
-                .description("Image above the content, centred.")
-                .max_width(px(600.0)),
+                .size(PlaceholderSize::S)
+                .align(PlaceholderAlign::Left)
+                .title("Column aligned left")
+                .description(description),
         );
 
     let sizes = v_flex()
@@ -153,22 +396,10 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .id("placeholder-align-left")
                 .size(PlaceholderSize::S)
                 .align(PlaceholderAlign::Left)
-                .title("Align: left")
+                .title("Align: start")
                 .description("Description"),
             cx,
         ));
-
-    let custom_actions = PlaceholderContainer::new(image(230.0, cx))
-        .id("placeholder-custom-actions")
-        .title("Custom actions node")
-        .description("The actions slot also accepts an arbitrary element.")
-        .custom_actions(
-            Button::new("placeholder-custom-action")
-                .label("Select")
-                .size(ButtonSize::M)
-                .view(ButtonView::Outlined)
-                .end_icon(IconName::ChevronDown),
-        );
 
     let max_width = PlaceholderContainer::new(image(230.0, cx))
         .id("placeholder-max-width")
@@ -183,6 +414,5 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(block("Sizes", sizes))
         .child(block("Align", align))
         .child(block("Actions", actions_demo))
-        .child(block("Custom actions", custom_actions))
         .child(block("Custom max width", max_width))
 }

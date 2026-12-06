@@ -10,10 +10,9 @@
 //! Deviations from the web component:
 //!
 //! * No DOM attributes: `title`, `role`, `aria-*` and `data-qa` do not exist in GPUI.
-//! * `imgUrl` is accepted for API parity, but remote/data URLs are not decoded — the crate
-//!   deliberately has no image-loading dependency (only `gpui` + std). Such avatars render a
-//!   neutral “picture” placeholder instead of a bitmap. A local image file *can* be shown with
-//!   [`Avatar::image_path`], which uses GPUI's own image element (no extra dependency).
+//! * HTTP(S) and raster data URLs use the shared bounded image loader. HTTP requests use the
+//!   GPUI application's configured client. Non-square sources retain the limits of GPUI's
+//!   rounded cover images.
 //! * Colour props take GPUI `Hsla` values instead of CSS colour strings; they come from the
 //!   theme by default, so avatars follow light/dark mode automatically.
 //! * The SCSS pseudo-elements `::before`/`::after` are painted as two absolutely positioned
@@ -22,10 +21,11 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, Hsla, IntoElement, ObjectFit, Pixels, RenderOnce, SharedString, Styled,
-    Window, div, img, prelude::*, px,
+    AnyElement, App, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, div,
+    prelude::*, px,
 };
 
+use crate::components::raster_image::{RasterSource, RoundedCover};
 use crate::icons::{Icon, IconName};
 use crate::theme::{ActiveTheme, TextMetrics, Theme};
 use crate::typography::TextStyled;
@@ -201,18 +201,21 @@ impl AvatarShape {
 }
 
 /// The image source of an [`AvatarContent::Image`] avatar.
-///
-/// The web component always takes an `imgUrl`. GPUI cannot decode a URL or a `data:` URI without
-/// pulling in an image-loading stack, so the two cases are spelled out instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AvatarImage {
-    /// A remote (`http(s)://`) or `data:` URL, kept for API parity with Gravity's `imgUrl`.
-    ///
-    /// It is **not** decoded: the avatar shows the neutral picture placeholder. This is a
-    /// deliberate deviation (see the module docs).
+    /// An HTTP(S) or inline raster data URL (Gravity's `imgUrl`).
     Url(SharedString),
-    /// A local file path (`.png`, `.jpg`, `.svg`, …), rendered by GPUI's built-in `img` element.
+    /// A local file path (`.png`, `.jpg`, `.svg`, …).
     Path(PathBuf),
+}
+
+impl AvatarImage {
+    fn source(&self) -> Option<RasterSource> {
+        match self {
+            Self::Url(url) => RasterSource::url(url),
+            Self::Path(path) => Some(RasterSource::Path(path.clone())),
+        }
+    }
 }
 
 impl From<&str> for AvatarImage {
@@ -331,6 +334,9 @@ pub fn avatar_display_text(text: &str, size: AvatarSize) -> SharedString {
 #[derive(Clone, Debug, IntoElement)]
 pub struct Avatar {
     content: Option<AvatarContent>,
+    source_set: Vec<(f32, AvatarImage)>,
+    image_fallback: Option<AvatarImage>,
+    image_border: bool,
     size: AvatarSize,
     theme: AvatarTheme,
     view: AvatarView,
@@ -348,6 +354,9 @@ impl Avatar {
     pub fn new() -> Self {
         Self {
             content: None,
+            source_set: Vec::new(),
+            image_fallback: None,
+            image_border: false,
             size: AvatarSize::M,
             theme: AvatarTheme::Normal,
             view: AvatarView::Filled,
@@ -370,17 +379,41 @@ impl Avatar {
         Self::new().content(AvatarContent::Icon(icon))
     }
 
-    /// An avatar whose `imgUrl` is a remote or `data:` URL.
-    ///
-    /// The URL is kept for API parity only — it is not loaded (see [`AvatarImage::Url`]);
-    /// the avatar renders the picture placeholder instead.
+    /// An avatar whose `imgUrl` is an HTTP(S) or inline raster data URL.
     pub fn img_url(url: impl Into<SharedString>) -> Self {
         Self::new().content(AvatarContent::Image(AvatarImage::Url(url.into())))
     }
 
-    /// An avatar rendered from a local image file via GPUI's `img` element.
+    /// An avatar rendered from a local image file.
     pub fn image_path(path: impl Into<PathBuf>) -> Self {
         Self::new().content(AvatarContent::Image(AvatarImage::Path(path.into())))
+    }
+
+    /// Supplies image candidates by device scale (Gravity's density-based `srcSet`).
+    /// The smallest candidate at or above the display scale wins, with the primary image as 1x.
+    pub fn source_set<I>(mut self, images: impl IntoIterator<Item = (f32, I)>) -> Self
+    where
+        I: Into<AvatarImage>,
+    {
+        self.source_set = images
+            .into_iter()
+            .filter(|(density, _)| density.is_finite() && *density > 0.0)
+            .map(|(density, image)| (density, image.into()))
+            .collect();
+        self.source_set.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self
+    }
+
+    /// Uses another image if the primary image fails to load (Gravity's `fallbackImgUrl`).
+    pub fn fallback_image(mut self, image: impl Into<AvatarImage>) -> Self {
+        self.image_fallback = Some(image.into());
+        self
+    }
+
+    /// Draws a 1px border around the image (Gravity's `withImageBorder`).
+    pub fn with_image_border(mut self, border: bool) -> Self {
+        self.image_border = border;
+        self
     }
 
     /// Sets the content of the avatar.
@@ -487,7 +520,24 @@ impl Avatar {
         }
     }
 
-    fn render_content(&self, theme: &Theme) -> Option<AnyElement> {
+    fn image_for_scale<'a>(&'a self, source: &'a AvatarImage, scale: f32) -> &'a AvatarImage {
+        if let Some((density, image)) = self
+            .source_set
+            .iter()
+            .find(|(density, _)| *density >= scale)
+        {
+            if scale <= 1.0 && *density > 1.0 {
+                return source;
+            }
+            return image;
+        }
+        self.source_set
+            .last()
+            .filter(|(density, _)| *density >= 1.0)
+            .map_or(source, |(_, image)| image)
+    }
+
+    fn render_content(&self, theme: &Theme, radius: Pixels, scale: f32) -> Option<AnyElement> {
         let size = self.size;
         let content = self.content.as_ref()?;
         let element: AnyElement = match content {
@@ -499,23 +549,44 @@ impl Avatar {
                 .child(avatar_display_text(text, size))
                 .into_any_element(),
             AvatarContent::Icon(name) => Icon::new(*name).size(size.icon_size()).into_any_element(),
-            AvatarContent::Image(AvatarImage::Path(path)) => img(path.clone())
-                .object_fit(ObjectFit::Cover)
-                .w_full()
-                .h_full()
-                .into_any_element(),
-            // No image loader for remote/data URLs: show the neutral picture placeholder.
-            AvatarContent::Image(AvatarImage::Url(_)) => div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w_full()
-                .h_full()
-                .child(Icon::new(IconName::Picture).size(size.icon_size()))
-                .into_any_element(),
+            AvatarContent::Image(source) => {
+                let size = size.icon_size();
+                let fallback = avatar_bitmap(
+                    self.image_fallback.as_ref().and_then(AvatarImage::source),
+                    radius,
+                    avatar_picture(size),
+                );
+                avatar_bitmap(
+                    self.image_for_scale(source, scale).source(),
+                    radius,
+                    fallback,
+                )
+            }
         };
         Some(element)
     }
+}
+
+fn avatar_bitmap(source: Option<RasterSource>, radius: Pixels, fallback: AnyElement) -> AnyElement {
+    match source {
+        Some(source) => RoundedCover {
+            source,
+            radius,
+            fallback,
+        }
+        .into_any_element(),
+        None => fallback,
+    }
+}
+
+fn avatar_picture(size: Pixels) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(IconName::Picture).size(size))
+        .into_any_element()
 }
 
 impl Default for Avatar {
@@ -532,7 +603,7 @@ struct AvatarPalette {
 }
 
 impl RenderOnce for Avatar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let size = self.size;
         let side = size.size();
@@ -566,8 +637,19 @@ impl RenderOnce for Avatar {
             .bg(background)
             .text_color(text_color);
 
-        if let Some(content) = self.render_content(theme) {
+        if let Some(content) = self.render_content(theme, radius, window.scale_factor()) {
             root = root.child(content);
+        }
+
+        if self.image_border && matches!(self.content, Some(AvatarContent::Image(_))) {
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(theme.color.line_generic),
+            );
         }
 
         if with_border {
@@ -607,6 +689,30 @@ mod tests {
         assert_eq!(avatar_display_text("ui", AvatarSize::X2s), "UI");
         assert_eq!(avatar_display_text("Charles-Darwin", AvatarSize::L), "CD");
         assert_eq!(avatar_display_text("", AvatarSize::M), "");
+    }
+
+    #[test]
+    fn image_sources_follow_display_density() {
+        let primary = AvatarImage::from("primary");
+        let avatar = Avatar::img_url("primary").source_set([
+            (3.0, "high-density"),
+            (f32::NAN, "invalid"),
+            (2.0, "retina"),
+            (0.5, "low-density"),
+        ]);
+        for (density, expected) in [
+            (0.5, "low-density"),
+            (1.0, "primary"),
+            (1.5, "retina"),
+            (2.0, "retina"),
+            (2.5, "high-density"),
+            (4.0, "high-density"),
+        ] {
+            assert_eq!(
+                avatar.image_for_scale(&primary, density),
+                &AvatarImage::from(expected)
+            );
+        }
     }
 
     #[test]

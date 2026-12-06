@@ -5,30 +5,25 @@
 //! `xs`/`s`/`m` (4/10/20 px tall, radius `--g-border-radius-xs` = 3 px, empty track
 //! `base-generic`), themes `default`/`success`/`warning`/`danger`/`info`/`misc` (the
 //! `base-*-medium` tokens), inner text (`body-short`, 10 px side padding) shown on `m` only,
-//! the animated loading stripes, and multi-segment stacked bars with optional per-segment
-//! content.
-//!
-//! # Deviations from the web component
-//!
-//! * Gravity draws the centred label twice — an empty-track layer under the fill and a
-//!   clipped filled layer inside it — so `--g-progress-empty-text-color` and
-//!   `--g-progress-filled-text-color` can differ. This port paints a single label above the
-//!   bar (`text-primary` by default, overridable with [`Progress::text_color`]); both Gravity
-//!   defaults are `text-primary`, so the default rendering is identical.
-//! * `colorStops`/`colorStopsValue` theme breakpoints are not implemented; custom colours can be
-//!   given directly through [`Progress::color`] / [`ProgressStackItem::color`] (the equivalent of
-//!   the `--g-progress-filled-background-color` CSS variable, e.g. in Gravity's "Custom" story).
-//! * CSS transitions (0.6 s transform/width/background easing) and `prefers-reduced-motion` are
-//!   not reproduced; value changes are immediate, as elsewhere in this port.
-//! * The `title` attribute of stack items has no GPUI equivalent.
+//! loading stripes, color stops, right-to-left flow, and stacked segments with optional text.
+//! Values and colors use Gravity's 600 ms transition and shortcut interrupted reversals.
+//! Reduced motion holds the loading stripes in place.
+
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    App, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, div,
-    prelude::*, px, relative,
+    AnyElement, App, Bounds, ContentMask, Corners, Div, ElementId, Hsla, IntoElement, Pixels,
+    RenderOnce, SharedString, Styled, Window, canvas, div, fill, prelude::*, px, relative,
 };
 
 use crate::components::loading::LoadingStripes;
-use crate::styling::{h_flex, with_alpha_value};
+use crate::components::overlay::OverlayEasing;
+use crate::components::tooltip::Tooltip;
+use crate::styling::{mix_color, with_alpha_value};
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{TextStyled, TextVariant};
 
@@ -130,6 +125,7 @@ pub struct ProgressStackItem {
     color: Option<Hsla>,
     loading: bool,
     content: Option<SharedString>,
+    title: Option<SharedString>,
 }
 
 impl ProgressStackItem {
@@ -141,6 +137,7 @@ impl ProgressStackItem {
             color: None,
             loading: false,
             content: None,
+            title: None,
         }
     }
 
@@ -168,6 +165,36 @@ impl ProgressStackItem {
         self.content = Some(content.into());
         self
     }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+}
+
+/// A Gravity `colorStops` entry for a determinate progress bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProgressColorStop {
+    stop: f32,
+    theme: ProgressTheme,
+    color: Option<Hsla>,
+}
+
+impl ProgressColorStop {
+    /// The theme through `stop` percent, inclusive. The last entry covers the remaining range.
+    pub fn new(stop: f32, theme: ProgressTheme) -> Self {
+        Self {
+            stop,
+            theme,
+            color: None,
+        }
+    }
+
+    /// An explicit fill color for the stop.
+    pub fn color(mut self, color: impl Into<Hsla>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
 }
 
 /// A linear progress bar.
@@ -190,9 +217,14 @@ pub struct Progress {
     size: ProgressSize,
     text: Option<SharedString>,
     text_color: Option<Hsla>,
+    filled_text_color: Option<Hsla>,
+    track_color: Option<Hsla>,
     loading: bool,
+    rtl: Option<bool>,
     color: Option<Hsla>,
     stack: Option<Vec<ProgressStackItem>>,
+    color_stops: Vec<ProgressColorStop>,
+    color_stops_value: Option<f32>,
 }
 
 impl Progress {
@@ -205,9 +237,14 @@ impl Progress {
             size: ProgressSize::M,
             text: None,
             text_color: None,
+            filled_text_color: None,
+            track_color: None,
             loading: false,
+            rtl: None,
             color: None,
             stack: None,
+            color_stops: Vec::new(),
+            color_stops_value: None,
         }
     }
 
@@ -241,9 +278,26 @@ impl Progress {
         self
     }
 
+    /// Overrides the centered label color over the filled track only.
+    pub fn filled_text_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.filled_text_color = Some(color.into());
+        self
+    }
+
+    /// Overrides the unfilled track color (`--g-progress-empty-background-color`).
+    pub fn track_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.track_color = Some(color.into());
+        self
+    }
+
     /// Adds Gravity's animated diagonal loading stripes to the filled part.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    pub fn rtl(mut self, rtl: bool) -> Self {
+        self.rtl = Some(rtl);
         self
     }
 
@@ -258,108 +312,405 @@ impl Progress {
         self.stack = Some(items.into_iter().collect());
         self
     }
+
+    /// Sets the ordered fill-color breakpoints for a determinate bar.
+    pub fn color_stops(mut self, stops: impl IntoIterator<Item = ProgressColorStop>) -> Self {
+        self.color_stops = stops.into_iter().collect();
+        self
+    }
+
+    /// Looks up a color stop at this value without changing how far the bar fills.
+    pub fn color_stops_value(mut self, value: f32) -> Self {
+        self.color_stops_value = Some(value);
+        self
+    }
+
+    fn fill_color(&self, value: f32, theme: &Theme) -> Hsla {
+        let value = self.color_stops_value.unwrap_or(value);
+        let stop = self.color_stops.iter().enumerate().find(|(index, stop)| {
+            let lower = if *index > 1 {
+                self.color_stops[index - 1].stop
+            } else {
+                0.0
+            };
+            let upper = if index + 1 == self.color_stops.len() {
+                100.0
+            } else {
+                stop.stop
+            };
+            value >= lower && value <= upper
+        });
+        self.color.unwrap_or_else(|| {
+            if let Some((_, stop)) = stop {
+                stop.color.unwrap_or_else(|| stop.theme.filled_color(theme))
+            } else {
+                self.theme.filled_color(theme)
+            }
+        })
+    }
 }
 
-/// Gravity's animated loading stripes: white 30 % (`@mixin loading` default) over the fill.
-fn loading_stripes(theme: &Theme, id: &str) -> impl IntoElement {
-    LoadingStripes::new(with_alpha_value(theme.color.text_light_primary, 0.3))
-        .id(ElementId::Name(format!("{id}-loading").into()))
-        .animated()
+fn loading_stripes(
+    theme: &Theme,
+    id: ElementId,
+    animate: bool,
+    track_bounds: &Rc<Cell<Bounds<Pixels>>>,
+    radius: Pixels,
+    translated_rtl: Option<bool>,
+) -> AnyElement {
+    let stripes = LoadingStripes::new(Hsla::transparent_black())
+        .stripe(with_alpha_value(theme.color.text_light_primary, 0.3))
+        .track_clip(track_bounds.clone(), radius, translated_rtl)
+        .id(id);
+    if animate {
+        stripes.animated().into_any_element()
+    } else {
+        stripes.into_any_element()
+    }
+}
+
+fn segment_fill(
+    track_bounds: &Rc<Cell<Bounds<Pixels>>>,
+    radius: Pixels,
+    color: Hsla,
+) -> impl IntoElement {
+    let track_bounds = track_bounds.clone();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window
+                    .paint_quad(fill(track_bounds.get(), color).corner_radii(Corners::all(radius)));
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn progress_text(text: SharedString, color: Hsla, theme: &Theme, height: Pixels) -> Div {
+    div()
+        .h(height)
+        .px(px(10.0))
+        .text_align(gpui::TextAlign::Center)
+        .text_variant(TextVariant::BodyShort, theme)
+        .line_height(height)
+        .text_color(color)
+        .child(text)
+}
+
+struct Segment {
+    width: f32,
+    color: Hsla,
+    loading: bool,
+    content: Option<SharedString>,
+    title: Option<SharedString>,
+}
+
+const TRANSITION: Duration = Duration::from_millis(600);
+
+#[derive(Default)]
+struct ProgressMotion {
+    extent: Tween<f32>,
+    segments: Vec<(Tween<f32>, Tween<Hsla>)>,
+}
+
+struct Tween<T>(Option<Transition<T>>);
+
+#[derive(Clone, Copy)]
+struct Transition<T> {
+    from: T,
+    to: T,
+    reversing_start: T,
+    start: Instant,
+    shortening: f32,
+}
+
+impl<T> Default for Tween<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Copy + PartialEq> Tween<T> {
+    fn sample(
+        &mut self,
+        target: T,
+        now: Instant,
+        animate: bool,
+        mix: impl Fn(T, T, f32) -> T,
+    ) -> (T, bool) {
+        let Some(previous) = self.0.filter(|_| animate) else {
+            self.0 = Some(Transition {
+                from: target,
+                to: target,
+                reversing_start: target,
+                start: now,
+                shortening: 1.0,
+            });
+            return (target, false);
+        };
+        let elapsed = now.saturating_duration_since(previous.start);
+        let duration = TRANSITION.mul_f32(previous.shortening);
+        let moving = elapsed < duration && previous.from != previous.to;
+        let progress = if moving {
+            OverlayEasing::Ease.at(elapsed.as_secs_f32() / duration.as_secs_f32())
+        } else {
+            1.0
+        };
+        let current = if moving {
+            mix(previous.from, previous.to, progress)
+        } else {
+            previous.to
+        };
+        if target == previous.to {
+            return (current, moving);
+        }
+        let reversing = moving && target == previous.reversing_start;
+        self.0 = Some(Transition {
+            from: current,
+            to: target,
+            reversing_start: if reversing { previous.to } else { current },
+            start: now,
+            shortening: if reversing {
+                1.0 - previous.shortening * (1.0 - progress)
+            } else {
+                1.0
+            },
+        });
+        (current, current != target)
+    }
+}
+
+fn mix_value(from: f32, to: f32, progress: f32) -> f32 {
+    from + (to - from) * progress
 }
 
 impl RenderOnce for Progress {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rtl = self
+            .rtl
+            .unwrap_or_else(|| crate::theme::direction(cx).is_rtl());
+        let theme = cx.theme().clone();
         let height = self.size.height();
-        // `g-progress`: relative, overflow hidden, 3px radius, base-generic track.
+        let stacked = self.stack.is_some();
+        let mut segments: Vec<_> = if let Some(items) = &self.stack {
+            items
+                .iter()
+                .map(|item| {
+                    let finite = item.value.is_finite();
+                    Segment {
+                        width: if finite {
+                            (item.value * 0.01).max(0.0)
+                        } else {
+                            0.0
+                        },
+                        color: item
+                            .color
+                            .unwrap_or_else(|| item.theme.filled_color(&theme)),
+                        loading: finite && item.loading,
+                        content: item.content.clone().filter(|_| finite),
+                        title: item
+                            .title
+                            .clone()
+                            .filter(|title| finite && !title.is_empty()),
+                    }
+                })
+                .collect()
+        } else if let Some(value) = self.value.filter(|value| value.is_finite()) {
+            vec![Segment {
+                width: (value * 0.01).clamp(0.0, 1.0),
+                color: self.fill_color(value, &theme),
+                loading: self.loading,
+                content: None,
+                title: None,
+            }]
+        } else {
+            Vec::new()
+        };
+
+        let mut extent = if let Some(stack) = &self.stack {
+            let value = self
+                .value
+                .filter(|value| *value != 0.0 && !value.is_nan())
+                .unwrap_or_else(|| stack.iter().map(|item| item.value).sum());
+            (value * 0.01).clamp(0.0, 1.0)
+        } else {
+            segments.first().map_or(0.0, |segment| segment.width)
+        };
+        if extent.is_nan() {
+            extent = 1.0;
+        }
+        let id = ElementId::NamedInteger(self.id.clone(), u64::from(stacked));
+        let motion = window.use_keyed_state(id.clone(), cx, |_, _| ProgressMotion::default());
+        let now = Instant::now();
+        let (extent, moving) = motion.update(cx, |motion, _| {
+            let animate = stacked || (!segments.is_empty() && !motion.segments.is_empty());
+            let (extent, mut moving) = motion.extent.sample(extent, now, animate, mix_value);
+            motion
+                .segments
+                .resize_with(segments.len(), Default::default);
+            for (segment, (width, color)) in segments.iter_mut().zip(&mut motion.segments) {
+                let (value, changing_width) = if stacked {
+                    width.sample(segment.width, now, animate, mix_value)
+                } else {
+                    (extent, false)
+                };
+                let (fill, changing_color) = color.sample(segment.color, now, animate, mix_color);
+                segment.width = value;
+                segment.color = fill;
+                moving |= changing_width || changing_color;
+            }
+            (extent, moving)
+        });
+        let animate_stripes = !crate::prefers_reduced_motion(cx);
+        let label = self.text.filter(|_| self.size == ProgressSize::M);
+        let text_color = self
+            .text_color
+            .unwrap_or_else(|| theme.color.text_primary.into());
+        let filled_text_color = self.filled_text_color.unwrap_or(text_color);
+        let track_bounds = Rc::new(Cell::new(Bounds::default()));
+        let measure = track_bounds.clone();
+        let radius = theme.radius.xs;
         let mut root = div()
+            .id(id)
             .relative()
             .w_full()
             .h(height)
             .overflow_hidden()
-            .rounded(theme.radius.xs)
-            .bg(theme.color.base_generic);
+            .rounded(radius)
+            .bg(self
+                .track_color
+                .unwrap_or_else(|| theme.color.base_generic.into()))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        measure.set(bounds);
+                        if moving
+                            && bounds.size.width > Pixels::ZERO
+                            && bounds.intersects(&window.content_mask().bounds)
+                        {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .when_some(label.clone(), |root, text| {
+                root.child(
+                    progress_text(text, text_color, &theme, height)
+                        .absolute()
+                        .inset_0(),
+                )
+            });
 
-        let text_color = self
-            .text_color
-            .unwrap_or_else(|| theme.color.text_primary.into());
-
-        if let Some(stack) = self.stack {
-            // `g-progress__stack`: flush segments; the optional `value` shifts the whole stack
-            // left the same way Gravity translates it by `getOffset(value)` percent.
-            let offset = self
-                .value
-                .map(|value| if value < 100.0 { value - 100.0 } else { 0.0 })
-                .unwrap_or(0.0);
-            let mut row = h_flex().h_full().w_full().flex_wrap();
-            for (index, item) in stack.into_iter().enumerate() {
-                let fill = item.color.unwrap_or_else(|| item.theme.filled_color(theme));
-                let mut segment = div()
+        let has_fill = stacked || !segments.is_empty();
+        if stacked {
+            let filler = 1.0 - extent;
+            let mut row = div()
+                .flex()
+                .when(rtl, |row| row.flex_row_reverse())
+                .relative()
+                .h_full()
+                .w_full()
+                .flex_wrap()
+                .child(div().flex_shrink_0().h_full().w(relative(filler)));
+            for (index, segment) in segments.into_iter().enumerate() {
+                let segment = div()
+                    .id(ElementId::named_usize("progress-stack-item", index))
                     .relative()
                     .flex_shrink_0()
                     .h_full()
-                    .w(relative((item.value / 100.0).clamp(0.0, 1.0)))
+                    .w(relative(segment.width))
                     .overflow_hidden()
-                    .bg(fill);
-                if item.loading {
-                    segment =
-                        segment.child(loading_stripes(theme, &format!("{}-{index}", self.id)));
-                }
-                if let Some(content) = item.content {
-                    segment = segment.child(
-                        div()
-                            .w_full()
-                            .h_full()
-                            .text_align(gpui::TextAlign::Center)
-                            .text_variant(TextVariant::Body1, theme)
-                            .line_height(height)
-                            .text_color(theme.color.text_light_primary)
-                            .child(content),
-                    );
-                }
+                    .child(segment_fill(&track_bounds, radius, segment.color))
+                    .when(segment.loading, |element| {
+                        let id = ElementId::NamedInteger("progress-stripes".into(), index as u64);
+                        element.child(loading_stripes(
+                            &theme,
+                            id,
+                            animate_stripes,
+                            &track_bounds,
+                            radius,
+                            None,
+                        ))
+                    })
+                    .when_some(segment.title, |element, title| {
+                        element.tooltip(move |window, cx| {
+                            Tooltip::new(title.clone()).build(window, cx)
+                        })
+                    })
+                    .when_some(segment.content, |element, text| {
+                        element.child(
+                            div()
+                                .w_full()
+                                .h_full()
+                                .text_align(gpui::TextAlign::Center)
+                                .text_variant(TextVariant::Body1, &theme)
+                                .line_height(height)
+                                .text_color(theme.color.text_light_primary)
+                                .child(text),
+                        )
+                    });
                 row = row.child(segment);
             }
-            let stack = div()
-                .absolute()
-                .top(px(0.0))
-                .left(relative(offset / 100.0))
-                .h_full()
-                .w_full()
-                .child(row);
-            root = root.child(stack);
-        } else if let Some(value) = self.value {
-            // `g-progress__item`: the filled part, here anchored to the left edge instead of
-            // being a 100%-wide item translated by `getOffset(value)` percent.
-            let fill = self.color.unwrap_or_else(|| self.theme.filled_color(theme));
-            let mut item = div()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .h_full()
-                .w(relative((value / 100.0).clamp(0.0, 1.0)))
-                .overflow_hidden()
-                .bg(fill);
-            if self.loading {
-                item = item.child(loading_stripes(theme, &self.id));
-            }
-            root = root.child(item);
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .when(rtl, |element| element.right(relative(-filler)))
+                    .when(!rtl, |element| element.left(relative(-filler)))
+                    .h_full()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(row),
+            );
+        } else if let Some(segment) = segments.first() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .when(rtl, Styled::right_0)
+                    .when(!rtl, Styled::left_0)
+                    .h_full()
+                    .w(relative(extent))
+                    .overflow_hidden()
+                    .child(segment_fill(&track_bounds, radius, segment.color))
+                    .when(segment.loading, |element| {
+                        element.child(loading_stripes(
+                            &theme,
+                            "progress-stripes".into(),
+                            animate_stripes,
+                            &track_bounds,
+                            radius,
+                            Some(rtl),
+                        ))
+                    }),
+            );
         }
 
-        // `g-progress__text`: `body-short`, 10px side padding, only shown at size `m`.
-        if self.size == ProgressSize::M {
-            if let Some(text) = self.text {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .px(px(10.0))
-                        .text_align(gpui::TextAlign::Center)
-                        .text_variant(TextVariant::BodyShort, theme)
-                        .line_height(height)
-                        .text_color(text_color)
-                        .child(text),
-                );
-            }
+        let filled_extent = if has_fill { extent } else { 0.0 };
+        if let Some(text) = label.filter(|_| filled_extent > 0.0) {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .when(rtl, Styled::right_0)
+                    .when(!rtl, Styled::left_0)
+                    .h_full()
+                    .w(relative(filled_extent))
+                    .overflow_hidden()
+                    .child(
+                        progress_text(text, filled_text_color, &theme, height)
+                            .absolute()
+                            .top_0()
+                            .when(rtl, Styled::right_0)
+                            .when(!rtl, Styled::left_0)
+                            .w(relative(1.0 / filled_extent)),
+                    ),
+            );
         }
 
         root
@@ -404,6 +755,63 @@ mod tests {
         assert_eq!(
             item.content.as_ref().map(|value| value.as_str()),
             Some("25%")
+        );
+    }
+
+    #[test]
+    fn progress_retargets_from_its_current_eased_value() {
+        let now = Instant::now();
+        let mut tween = Tween::default();
+        assert_eq!(tween.sample(0.4, now, true, mix_value), (0.4, false));
+        assert_eq!(tween.sample(0.6, now, true, mix_value), (0.4, true));
+        let halfway = now + TRANSITION / 2;
+        let (sample, moving) = tween.sample(0.3, halfway, true, mix_value);
+        assert!(moving && (sample - 0.5605).abs() < 0.001);
+        assert_eq!(tween.sample(0.3, halfway, true, mix_value), (sample, true));
+        assert_eq!(
+            tween.sample(0.3, halfway + TRANSITION, true, mix_value),
+            (0.3, false)
+        );
+    }
+
+    #[test]
+    fn progress_reversal_uses_the_css_shortened_duration() {
+        let start = Instant::now();
+        let mut tween = Tween::default();
+        tween.sample(0.4, start, true, mix_value);
+        tween.sample(0.6, start, true, mix_value);
+        let half = start + TRANSITION / 2;
+        let (value, moving) = tween.sample(0.4, half, true, mix_value);
+        assert!(moving && (value - 0.5605).abs() < 0.001);
+        let end = half + TRANSITION.mul_f32(OverlayEasing::Ease.at(0.5));
+        assert!(
+            tween
+                .sample(0.4, end - Duration::from_millis(1), true, mix_value)
+                .1
+        );
+        assert_eq!(tween.sample(0.4, end, true, mix_value), (0.4, false));
+    }
+
+    #[test]
+    fn color_stops_are_inclusive_and_can_use_a_separate_lookup_value() {
+        let theme = Theme::light();
+        let progress = Progress::new("colors").color_stops([
+            ProgressColorStop::new(20.0, ProgressTheme::Danger),
+            ProgressColorStop::new(50.0, ProgressTheme::Warning),
+            ProgressColorStop::new(100.0, ProgressTheme::Success),
+        ]);
+        assert_eq!(
+            progress.fill_color(20.0, &theme),
+            ProgressTheme::Danger.filled_color(&theme)
+        );
+        assert_eq!(
+            progress.fill_color(21.0, &theme),
+            ProgressTheme::Warning.filled_color(&theme)
+        );
+        let progress = progress.color_stops_value(100.0);
+        assert_eq!(
+            progress.fill_color(10.0, &theme),
+            ProgressTheme::Success.filled_color(&theme)
         );
     }
 }

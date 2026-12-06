@@ -1,0 +1,11 @@
+/* Palette from UIkit 8.3.0 Progress.stories.tsx, Custom, Stack, and Color Stops. */
+.g-root {
+    --g-color-base-info-heavy: #5282ff;
+    --g-color-base-info-light: rgba(82, 130, 255, 0.15);
+    --g-color-base-danger-medium: #ff0000;
+    --g-color-base-positive-medium: #008000;
+    --g-color-base-danger-light: #ffc0cb;
+    --g-color-base-danger-heavy: #ff0051;
+    --g-color-base-warning-heavy: #ffdd00;
+    --g-color-base-positive-heavy: #00ff8c;
+}

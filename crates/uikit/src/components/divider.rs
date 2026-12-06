@@ -5,16 +5,14 @@
 //! around the content exactly like the web component's `::before`/`::after` pseudo-elements.
 //! CSS class block: `.g-divider`.
 //!
-//! Deviations from the web component:
-//! * The divider colour and thickness are Gravity CSS variables (`--g-divider-color`,
-//!   `--g-divider-size`); here they default to the theme's `line-generic` token and 1px. They are
-//!   not exposed as builder methods so every divider stays on the design tokens.
-//! * A content-less horizontal divider fills the available width; a vertical one stretches to the
-//!   height of its flex parent, matching CSS block/flex auto sizing.
+//! The defaults are `line-generic` and 1px. Use the color and thickness builders to
+//! override the corresponding Gravity CSS variables.
 
-use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div};
+use gpui::{
+    AnyElement, App, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div,
+};
 
-use crate::theme::{ActiveTheme, Theme};
+use crate::theme::ActiveTheme;
 
 /// The direction of a divider, mirroring Gravity's `orientation` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -59,9 +57,7 @@ impl DividerAlign {
     }
 }
 
-/// The gap between the divider line and its content (`--_--content-gap`).
 const CONTENT_GAP: Pixels = gpui::px(8.0);
-/// The line thickness (`--_--size`).
 const LINE_SIZE: Pixels = gpui::px(1.0);
 
 /// A Gravity divider.
@@ -80,6 +76,8 @@ const LINE_SIZE: Pixels = gpui::px(1.0);
 pub struct Divider {
     orientation: DividerOrientation,
     align: DividerAlign,
+    color: Option<Hsla>,
+    thickness: Pixels,
     children: Vec<AnyElement>,
 }
 
@@ -89,6 +87,8 @@ impl Divider {
         Self {
             orientation: DividerOrientation::Horizontal,
             align: DividerAlign::Start,
+            color: None,
+            thickness: LINE_SIZE,
             children: Vec::new(),
         }
     }
@@ -107,6 +107,18 @@ impl Divider {
     /// How the optional content is aligned between the line segments.
     pub fn align(mut self, align: DividerAlign) -> Self {
         self.align = align;
+        self
+    }
+
+    /// The line color (`--g-divider-color`).
+    pub fn color(mut self, color: impl Into<Hsla>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+
+    /// The line thickness (`--g-divider-size`).
+    pub fn thickness(mut self, thickness: Pixels) -> Self {
+        self.thickness = thickness.max(Pixels::ZERO);
         self
     }
 
@@ -131,52 +143,46 @@ impl ParentElement for Divider {
 
 impl RenderOnce for Divider {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        self.render_with_theme(theme)
-    }
-}
-
-impl Divider {
-    fn render_with_theme(self, theme: &Theme) -> gpui::AnyElement {
-        let color = theme.color.line_generic;
-        let line_style = |line: gpui::Div| line.bg(color);
+        let color = self
+            .color
+            .unwrap_or_else(|| cx.theme().color.line_generic.into());
         let horizontal = self.orientation == DividerOrientation::Horizontal;
-
-        if self.children.is_empty() {
-            return if horizontal {
-                line_style(div().h(LINE_SIZE).w_full()).into_any_element()
+        let line = || {
+            let line = div().bg(color);
+            if horizontal {
+                line.h(self.thickness)
             } else {
-                line_style(div().w(LINE_SIZE)).into_any_element()
-            };
-        }
-
-        let mut children = self.children;
-        let content = match children.len() {
-            1 => children.pop().unwrap(),
-            _ => div().children(children).into_any_element(),
+                line.w(self.thickness)
+            }
         };
-
-        if horizontal {
-            let mut root = div().flex().flex_row().items_center().w_full();
-            if self.align != DividerAlign::Start {
-                root = root.child(line_style(div().h(LINE_SIZE).flex_grow().mr(CONTENT_GAP)));
-            }
-            root = root.child(content);
-            if self.align != DividerAlign::End {
-                root = root.child(line_style(div().h(LINE_SIZE).flex_grow().ml(CONTENT_GAP)));
-            }
-            root.into_any_element()
-        } else {
-            let mut root = div().flex().flex_col().items_center().h_full();
-            if self.align != DividerAlign::Start {
-                root = root.child(line_style(div().w(LINE_SIZE).flex_grow().mb(CONTENT_GAP)));
-            }
-            root = root.child(content);
-            if self.align != DividerAlign::End {
-                root = root.child(line_style(div().w(LINE_SIZE).flex_grow().mt(CONTENT_GAP)));
-            }
-            root.into_any_element()
+        if self.children.is_empty() {
+            let line = line().flex_shrink_0();
+            return if horizontal { line.w_full() } else { line };
         }
+        let root = div().flex().items_center();
+        let mut root = if horizontal {
+            root.flex_row().w_full()
+        } else {
+            root.flex_col()
+        };
+        if self.align != DividerAlign::Start {
+            let before = line().flex_grow();
+            root = root.child(if horizontal {
+                before.mr(CONTENT_GAP)
+            } else {
+                before.mb(CONTENT_GAP)
+            });
+        }
+        root = root.children(self.children);
+        if self.align != DividerAlign::End {
+            let after = line().flex_grow();
+            root = root.child(if horizontal {
+                after.ml(CONTENT_GAP)
+            } else {
+                after.mt(CONTENT_GAP)
+            });
+        }
+        root
     }
 }
 

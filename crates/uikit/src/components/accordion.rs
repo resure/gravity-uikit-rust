@@ -5,22 +5,18 @@
 //! `Accordion/AccordionSummary/AccordionSummary.tsx`, `Accordion/Accordion.scss`,
 //! `AccordionItem.scss`, `AccordionSummary.scss` and `Accordion/types.ts`).
 //!
-//! The accordion is a controlled component: pass the list of expanded item keys and update it in
-//! [`Accordion::on_change`]. Single-open (default) and `multiple` modes are supported, as are the
+//! Pass expanded keys and update them in [`Accordion::on_change`], or let [`Accordion::default_expanded`]
+//! manage the keys internally. Single-open (default) and `multiple` modes are supported, as are the
 //! `solid`/`top-bottom` views, `m`/`l`/`xl` sizes and start/end arrow positions. Every summary is a
 //! focusable trigger; Arrow Up/Down and Home/End move focus between summaries exactly like
 //! `AccordionSummaryContent`'s keyboard handler on the web.
 //!
 //! # Deviations from the web component
 //!
-//! * Controlled only: `defaultValue` is not implemented (the web component falls back to internal
-//!   state); the caller owns the expanded-key list.
 //! * `Accordion.Item` is data ([`AccordionItem`]) rather than a child element, because the
 //!   accordion has to know every item to implement single-open mode and keyboard navigation.
-//! * The `Accordion.Summary` render-prop (fully custom summary) is not ported; the built-in
-//!   summary supports a title, an optional description and an optional icon, which covers the
-//!   common Gravity usage. Use [`Disclosure`](crate::Disclosure) for a fully custom trigger.
-//! * The disclosure expand/collapse opacity animation is omitted (no GPUI transitions).
+//! * A custom summary supplies the full visual content while the accordion owns focus and activation.
+//! * Details appear and disappear immediately, matching the overrides in `Accordion.scss`.
 //! * `aria-*` semantics (region/heading roles/levels) are not exposed; the trigger row is a
 //!   focusable button-like element with Enter/Space activation.
 
@@ -28,12 +24,15 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
+    RenderOnce, SharedString, Styled, TextAlign, Window, canvas, div, prelude::*, px,
 };
 
+use crate::components::arrow_toggle::animated_expand_chevron;
 use crate::icons::{Icon, IconName};
-use crate::styling::{h_flex, keyed_focus_handle, v_flex};
-use crate::theme::{ActiveTheme, TextMetrics, Theme, control_heights, spacing};
+use crate::styling::{
+    h_flex, keyboard_focus_ring, keyboard_focus_visible, keyed_focus_handle, v_flex,
+};
+use crate::theme::{ActiveTheme, TextMetrics, Theme, control_heights, direction, spacing};
 use crate::typography::TextStyled as _;
 
 /// Size of an [`Accordion`], mirroring Gravity's `size` prop.
@@ -172,6 +171,8 @@ pub struct AccordionItem {
     description: Option<SharedString>,
     icon: Option<IconName>,
     disabled: bool,
+    keep_mounted: bool,
+    custom_summary: Option<AnyElement>,
     details: Vec<AnyElement>,
 }
 
@@ -184,6 +185,8 @@ impl AccordionItem {
             description: None,
             icon: None,
             disabled: false,
+            keep_mounted: false,
+            custom_summary: None,
             details: Vec::new(),
         }
     }
@@ -204,6 +207,17 @@ impl AccordionItem {
     /// (`g-accordion-item_disabled`).
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn keep_mounted(mut self, keep_mounted: bool) -> Self {
+        self.keep_mounted = keep_mounted;
+        self
+    }
+
+    /// Replace the default summary with custom visuals. The accordion owns focus and activation.
+    pub fn custom_summary(mut self, summary: impl IntoElement) -> Self {
+        self.custom_summary = Some(summary.into_any_element());
         self
     }
 
@@ -234,6 +248,7 @@ impl std::fmt::Debug for AccordionItem {
             .field("description", &self.description)
             .field("icon", &self.icon)
             .field("disabled", &self.disabled)
+            .field("keep_mounted", &self.keep_mounted)
             .finish_non_exhaustive()
     }
 }
@@ -258,7 +273,8 @@ type ChangeHandler = Rc<dyn Fn(&[SharedString], &mut Window, &mut App) + 'static
 pub struct Accordion {
     id: SharedString,
     items: Vec<AccordionItem>,
-    expanded: Vec<SharedString>,
+    expanded: Option<Vec<SharedString>>,
+    default_expanded: Option<Vec<SharedString>>,
     multiple: bool,
     size: AccordionSize,
     view: AccordionView,
@@ -273,7 +289,8 @@ impl Accordion {
         Self {
             id: id.into(),
             items: Vec::new(),
-            expanded: Vec::new(),
+            expanded: None,
+            default_expanded: None,
             multiple: false,
             size: AccordionSize::M,
             view: AccordionView::Solid,
@@ -297,7 +314,16 @@ impl Accordion {
 
     /// The keys of the expanded items (controlled; Gravity's `value`).
     pub fn expanded(mut self, expanded: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
-        self.expanded = expanded.into_iter().map(Into::into).collect();
+        self.expanded = Some(expanded.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Enable internal state, starting with these keys (Gravity's `defaultValue`).
+    pub fn default_expanded(
+        mut self,
+        keys: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) -> Self {
+        self.default_expanded = Some(keys.into_iter().map(Into::into).collect());
         self
     }
 
@@ -388,6 +414,7 @@ impl RenderOnce for Accordion {
             id,
             items,
             expanded,
+            default_expanded,
             multiple,
             size,
             view,
@@ -396,14 +423,31 @@ impl RenderOnce for Accordion {
             on_change,
         } = self;
 
+        let state = if expanded.is_none() {
+            default_expanded.map(|keys| {
+                window.use_keyed_state(
+                    ElementId::Name(format!("{id}-expanded").into()),
+                    cx,
+                    |_, _| keys,
+                )
+            })
+        } else {
+            None
+        };
+        let expanded = Rc::new(
+            expanded
+                .or_else(|| state.as_ref().map(|state| state.read(cx).clone()))
+                .unwrap_or_default(),
+        );
+
         // Cloned so the focus handles below can borrow `cx` mutably while the theme is still used.
         let theme = cx.theme().clone();
+        let rtl = direction(cx).is_rtl();
         let summary_metrics = size.summary_metrics(&theme);
         let (pad_block, pad_inline) = size.summary_padding();
         let (details_top, details_inline, details_bottom) = size.details_padding();
         let radius = size.radius(&theme);
         let line_color = theme.color.line_generic;
-        let focus_ring = theme.shadows.focus_ring.clone();
         let text_primary = theme.color.text_primary;
         let text_secondary = theme.color.text_secondary;
         let text_hint = theme.color.text_hint;
@@ -426,12 +470,28 @@ impl RenderOnce for Accordion {
                             window,
                             cx,
                         )
-                        .0,
+                        .0
+                        .tab_stop(true),
                     )
                 }
             })
             .collect();
 
+        let enabled = Rc::new(focus_handles.iter().flatten().cloned().collect::<Vec<_>>());
+        let focused_item = focus_handles.iter().position(|focus| {
+            focus
+                .as_ref()
+                .is_some_and(|focus| keyboard_focus_visible(focus, window, cx))
+        });
+        let latest_focus = window.use_keyed_state(
+            ElementId::Name(format!("{id}-summary-focus").into()),
+            cx,
+            |_, _| None,
+        );
+        let reveal = latest_focus.update(cx, |previous, _| {
+            let previous = std::mem::replace(previous, focused_item);
+            focused_item.filter(|_| previous != focused_item)
+        });
         let mut root = v_flex();
         for (index, item) in items.into_iter().enumerate() {
             let AccordionItem {
@@ -440,106 +500,127 @@ impl RenderOnce for Accordion {
                 description,
                 icon,
                 disabled: item_disabled,
+                keep_mounted,
+                custom_summary,
                 details,
             } = item;
             let item_disabled = disabled || item_disabled;
             let is_expanded = expanded.iter().any(|value| value == &item_id);
             let handle = focus_handles.get(index).cloned().flatten();
             let trigger_id = ElementId::Name(format!("{id}-item-{item_id}").into());
-            let focus_ring = focus_ring.clone();
-
-            let arrow = move || {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(
-                        Icon::new(if is_expanded {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(arrow_size),
-                    )
-            };
-
-            // `AccordionSummary.tsx` renders the summary content inside a heading wrapper; the
-            // built-in summary is a title row, optionally preceded by an icon, with an optional
-            // secondary description below it.
-            let mut content = v_flex();
-            let mut title_row = h_flex().items_center().gap(spacing::X2);
-            if let Some(icon) = icon {
-                title_row = title_row.child(Icon::new(icon).size_16());
-            }
-            title_row = title_row.child(div().child(title));
-            content = content.child(title_row);
-            if let Some(description) = description {
-                content = content.child(
-                    div()
-                        .text_metrics(body_metrics, &theme)
-                        .text_color(if item_disabled {
-                            text_hint
-                        } else {
-                            text_secondary
-                        })
-                        .child(description),
-                );
-            }
-
-            let mut trigger = div()
-                .id(trigger_id)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(spacing::X2)
-                .min_h(summary_height)
-                .py(pad_block)
-                .px(pad_inline)
-                .rounded(px(2.0))
-                .text_metrics(summary_metrics, &theme)
-                .text_color(if item_disabled {
-                    text_hint
+            let details_id = ElementId::NamedInteger(format!("{id}-item-{item_id}").into(), 1);
+            let details_focus = keyed_focus_handle(details_id.clone(), window, cx).0;
+            if !is_expanded && details_focus.contains_focused(window, cx) {
+                if let Some(handle) = &handle {
+                    handle.focus(window);
                 } else {
-                    text_primary
-                });
-            if arrow_position == AccordionArrowPosition::Start {
-                trigger = trigger.child(arrow()).child(content);
+                    window.blur();
+                }
+            }
+
+            let compact_trigger =
+                custom_summary.is_none() && arrow_position == AccordionArrowPosition::Start;
+            let mut trigger = div().id(trigger_id).rounded(px(2.0));
+            if let Some(custom_summary) = custom_summary {
+                trigger = trigger.child(custom_summary);
             } else {
-                // `g-accordion-summary_arrow_position_end` spreads the row: content left, arrow
-                // right, the full width of the accordion.
+                let arrow = animated_expand_chevron(
+                    ElementId::Name(format!("{id}-item-{item_id}-arrow").into()),
+                    is_expanded,
+                    arrow_size,
+                    window,
+                    cx,
+                );
+                let mut title_row = h_flex()
+                    .when(rtl, |title| {
+                        title.flex_row_reverse().text_align(TextAlign::Center)
+                    })
+                    .items_center()
+                    .gap(spacing::X2);
+                if let Some(icon) = icon {
+                    title_row = title_row.child(Icon::new(icon).size_16());
+                }
+                let content = v_flex().min_w_0().child(title_row.child(title)).when_some(
+                    description,
+                    |content, description| {
+                        content.child(
+                            div()
+                                .text_metrics(body_metrics, &theme)
+                                .when(rtl, |description| description.text_align(TextAlign::Right))
+                                .text_color(if item_disabled {
+                                    text_hint
+                                } else {
+                                    text_secondary
+                                })
+                                .child(description),
+                        )
+                    },
+                );
                 trigger = trigger
-                    .justify_between()
-                    .w_full()
-                    .child(content)
-                    .child(arrow());
+                    .flex()
+                    .flex_row()
+                    .when(rtl, |trigger| trigger.flex_row_reverse())
+                    .items_center()
+                    .gap(spacing::X2)
+                    .min_h(summary_height)
+                    .py(pad_block)
+                    .px(pad_inline)
+                    .text_metrics(summary_metrics, &theme)
+                    .text_color(if item_disabled {
+                        text_hint
+                    } else {
+                        text_primary
+                    });
+                trigger = match arrow_position {
+                    AccordionArrowPosition::Start => trigger.child(arrow).child(content),
+                    AccordionArrowPosition::End => trigger
+                        .justify_between()
+                        .w_full()
+                        .child(content)
+                        .child(arrow),
+                };
             }
 
             if !item_disabled {
                 let handler = on_change.clone();
+                let state = state.clone();
                 let expanded_snapshot = expanded.clone();
                 let toggle_id = item_id.clone();
                 if let Some(handle) = handle.as_ref() {
                     trigger = trigger.track_focus(handle);
                 }
-                trigger = trigger
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        if let Some(handler) = handler.as_ref() {
-                            let next =
-                                Accordion::toggle_key(&expanded_snapshot, &toggle_id, multiple);
-                            handler(&next, window, cx);
-                        }
-                    })
-                    .focus(move |style| style.shadow(focus_ring.clone()));
+                trigger = trigger.cursor_pointer().on_click(move |_, window, cx| {
+                    let current = state
+                        .as_ref()
+                        .map(|state| state.read(cx).as_slice())
+                        .unwrap_or(expanded_snapshot.as_slice());
+                    let next = Accordion::toggle_key(current, &toggle_id, multiple);
+                    if let Some(state) = state.as_ref() {
+                        state.update(cx, |value, cx| {
+                            value.clone_from(&next);
+                            cx.notify();
+                        });
+                        window.refresh();
+                    }
+                    if let Some(handler) = handler.as_ref() {
+                        handler(&next, window, cx);
+                    }
+                });
                 if let Some(focus_handle) = handle {
-                    let handles = focus_handles.clone();
+                    trigger = keyboard_focus_ring(
+                        trigger,
+                        &focus_handle,
+                        theme.color.line_focus,
+                        px(0.0),
+                        window,
+                        cx,
+                    );
+                    let enabled = enabled.clone();
+                    let current_index = enabled
+                        .iter()
+                        .position(|handle| handle == &focus_handle)
+                        .unwrap();
                     trigger = trigger.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        let enabled: Vec<FocusHandle> = handles.iter().flatten().cloned().collect();
-                        let current_index = enabled
-                            .iter()
-                            .position(|handle| handle == &focus_handle)
-                            .unwrap_or(0);
                         let target = match event.keystroke.key.as_str() {
                             "down" => Some((current_index + 1) % enabled.len()),
                             "up" => Some((current_index + enabled.len() - 1) % enabled.len()),
@@ -548,11 +629,23 @@ impl RenderOnce for Accordion {
                             _ => None,
                         };
                         if let Some(target) = target {
+                            window.prevent_default();
                             cx.stop_propagation();
                             window.focus(&enabled[target]);
                         }
                     });
                 }
+            }
+
+            if reveal == Some(index) {
+                trigger = trigger.relative().child(
+                    canvas(
+                        |bounds, window, _| window.request_autoscroll(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
             }
 
             let mut item_root = v_flex();
@@ -562,10 +655,24 @@ impl RenderOnce for Accordion {
             if item_disabled {
                 item_root = item_root.bg(disabled_bg);
             }
+            let trigger = if compact_trigger {
+                h_flex()
+                    .when(rtl, |row| row.flex_row_reverse())
+                    .child(trigger)
+                    .into_any_element()
+            } else {
+                trigger.into_any_element()
+            };
             item_root = item_root.child(trigger);
-            if is_expanded {
+            if is_expanded || keep_mounted {
                 item_root = item_root.child(
                     v_flex()
+                        .id(details_id)
+                        .track_focus(&details_focus)
+                        .when(!is_expanded, |details| details.hidden())
+                        .when(rtl, |details| {
+                            details.flex_wrap_reverse().text_align(TextAlign::Right)
+                        })
                         .pt(details_top)
                         .pb(details_bottom)
                         .px(details_inline)

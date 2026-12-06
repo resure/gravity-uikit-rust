@@ -9,6 +9,33 @@ use gpui::{App, IntoElement, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 
+use super::ExampleInfo;
+
+pub const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "size",
+        title: "Size",
+    },
+];
+
+pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+    let frame = h_flex()
+        .items_start()
+        .when(rtl, |row| row.flex_row_reverse());
+    match id {
+        "default" => frame.child(Icon::new(IconName::Gear).size_16()),
+        "size" => frame
+            .gap(px(24.0))
+            .children([16.0, 24.0, 36.0].map(|size| Icon::new(IconName::Gear).size(size))),
+        _ => unreachable!(),
+    }
+}
+
 /// How many icons to show (the set has 809; the gallery keeps the page printable).
 const SHOWN: usize = 128;
 

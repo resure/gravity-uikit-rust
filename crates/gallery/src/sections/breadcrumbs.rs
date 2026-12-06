@@ -1,22 +1,306 @@
 //! Gallery section: Breadcrumbs.
 //!
-//! Mirrors the Gravity UI Storybook "Breadcrumbs" stories: default, events, separators, icons,
-//! disabled items, root context (collapsed trail) and end content.
-
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Entity, IntoElement, Pixels, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
-    BreadcrumbItem, BreadcrumbSeparator, Breadcrumbs, Button, ButtonSize, IconName,
+    BreadcrumbItem, BreadcrumbSeparator, Breadcrumbs, Button, ButtonSize, Dialog, Direction,
+    IconName, SegmentedRadioGroup, SegmentedRadioGroupOption, ThemeProvider,
 };
+
+use super::ExampleInfo;
+
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "events",
+        title: "Events",
+    },
+    ExampleInfo {
+        id: "links",
+        title: "Links",
+    },
+    ExampleInfo {
+        id: "root-context",
+        title: "Root Context",
+    },
+    ExampleInfo {
+        id: "separator",
+        title: "Separator",
+    },
+    ExampleInfo {
+        id: "with-icons",
+        title: "With Icons",
+    },
+    ExampleInfo {
+        id: "landmarks",
+        title: "Landmarks",
+    },
+    ExampleInfo {
+        id: "disabled-items",
+        title: "Disabled Items",
+    },
+    ExampleInfo {
+        id: "end-content",
+        title: "End Content",
+    },
+    ExampleInfo {
+        id: "client-navigation",
+        title: "Client Navigation",
+    },
+    ExampleInfo {
+        id: "mutable-content",
+        title: "Mutable Content",
+    },
+];
+
+pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
+    match id {
+        "default" => v_flex().child(Breadcrumbs::new(id).items(location_items())),
+        "events" => event_story(window, cx),
+        "links" | "landmarks" => {
+            v_flex().child(Breadcrumbs::new(id).items(link_items(|url, cx| cx.open_url(url))))
+        }
+        "root-context" => v_flex()
+            .w(px(204.0))
+            .p(px(2.0))
+            .overflow_hidden()
+            .child(Breadcrumbs::new(id).show_root(true).items(root_items())),
+        "separator" => v_flex().children(
+            [
+                ("separator-chevron", BreadcrumbSeparator::from("›")),
+                ("separator-dash", BreadcrumbSeparator::from("—")),
+                (
+                    "separator-icon",
+                    BreadcrumbSeparator::Icon(IconName::ChevronRight),
+                ),
+            ]
+            .map(|(id, separator)| {
+                Breadcrumbs::new(id)
+                    .separator(separator)
+                    .items(documentation_items())
+            }),
+        ),
+        "with-icons" => v_flex().child(
+            Breadcrumbs::new(id).items(
+                [
+                    ("uikit", IconName::House),
+                    ("components", IconName::Flame),
+                    ("Breadcrumbs", IconName::Rocket),
+                ]
+                .map(|(label, icon)| BreadcrumbItem::new(label).icon(icon)),
+            ),
+        ),
+        "disabled-items" => {
+            v_flex().child(Breadcrumbs::new(id).items(
+                LOCATIONS.into_iter().enumerate().map(|(index, label)| {
+                    BreadcrumbItem::new(label).disabled(matches!(index, 1 | 4))
+                }),
+            ))
+        }
+        "end-content" => {
+            let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+            v_flex().child(
+                Breadcrumbs::new(id).items(location_items()).end_content(
+                    h_flex()
+                        .gap(px(4.0))
+                        .h(px(24.0))
+                        .items_center()
+                        .when_else(
+                            rtl,
+                            |row| row.flex_row_reverse().pr(px(4.0)),
+                            |row| row.pl(px(4.0)),
+                        )
+                        .children(["Test1", "Test2"].map(|label| Button::new(label).label(label))),
+                ),
+            )
+        }
+        "client-navigation" => client_navigation_story(window, cx),
+        "mutable-content" => mutable_story(window, cx),
+        _ => unreachable!(),
+    }
+}
+
+fn event_story(window: &mut Window, cx: &mut App) -> Div {
+    let clicked = window.use_keyed_state("breadcrumb-story-clicked", cx, |_, _| None::<usize>);
+    let message = match clicked.read(cx) {
+        Some(id) => format!("You clicked item ID: {id}"),
+        None => "You clicked item ID:".to_owned(),
+    };
+    v_flex()
+        .gap(px(13.0))
+        .child(
+            Breadcrumbs::new("breadcrumb-events")
+                .items(location_items())
+                .on_action(move |index, _, cx| {
+                    clicked.update(cx, |current, cx| {
+                        *current = Some(index + 1);
+                        cx.notify();
+                    })
+                }),
+        )
+        .child(Text::new(message))
+}
+
+const DESTINATIONS: [(&str, &str, &str); 3] = [
+    ("Home", "https://gravity-ui.com", "/"),
+    (
+        "Components",
+        "https://gravity-ui.com/components",
+        "/components",
+    ),
+    (
+        "Breadcrumbs",
+        "https://gravity-ui.com/components/uikit/breadcrumbs",
+        "/components/breadcrumbs",
+    ),
+];
+
+fn link_items(navigate: impl Fn(&str, &mut App) + Clone + 'static) -> [BreadcrumbItem; 3] {
+    DESTINATIONS.map(|(label, url, _)| {
+        let navigate = navigate.clone();
+        BreadcrumbItem::new(label).on_click(move |_, _, cx| navigate(url, cx))
+    })
+}
+
+fn client_navigation_story(window: &mut Window, cx: &mut App) -> Div {
+    let route = window.use_keyed_state("breadcrumb-client-destination", cx, |_, _| {
+        None::<&'static str>
+    });
+    let destination = *route.read(cx);
+    let close = {
+        let route = route.clone();
+        move |_: &mut Window, cx: &mut App| {
+            route.update(cx, |current, cx| {
+                *current = None;
+                cx.notify();
+            });
+        }
+    };
+    v_flex()
+        .child(
+            Breadcrumbs::new("breadcrumb-client-links").items(DESTINATIONS.map(
+                |(label, _, path)| {
+                    let route = route.clone();
+                    BreadcrumbItem::new(label).on_click(move |_, _, cx| {
+                        route.update(cx, |current, cx| {
+                            *current = Some(path);
+                            cx.notify();
+                        })
+                    })
+                },
+            )),
+        )
+        .child(
+            Dialog::new("breadcrumb-client-acknowledgement")
+                .open(destination.is_some())
+                .close_button(false)
+                .width(px(320.0))
+                .body(Text::new(destination.map_or_else(String::new, |path| {
+                    format!("navigate to {path}")
+                })))
+                .on_close(close.clone())
+                .apply_button("OK", close),
+        )
+}
+
+fn mutable_story(window: &mut Window, cx: &mut App) -> Div {
+    let more = window.use_keyed_state("breadcrumb-story-more", cx, |_, _| false);
+    let long = window.use_keyed_state("breadcrumb-story-long", cx, |_, _| false);
+    let labels: &[&str] = match (*more.read(cx), *long.read(cx)) {
+        (false, false) => &["squid", "coal", "nephew", "nephew", "status"],
+        (true, false) => &[
+            "hutch", "cope", "horst", "zebra", "jacket", "scout", "zebra", "muscat",
+        ],
+        (false, true) => &["crocodile", "density", "strategy", "overcoat", "avalanche"],
+        (true, true) => &[
+            "tomatillo",
+            "ceramic",
+            "awareness",
+            "emergent",
+            "pneumonia",
+            "handover",
+            "elevator",
+            "importance",
+        ],
+    };
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+    v_flex()
+        .child(
+            Breadcrumbs::new("breadcrumb-mutable")
+                .items(labels.iter().copied().map(BreadcrumbItem::new)),
+        )
+        .child(mutable_control(
+            "Count:",
+            "count",
+            ["Less", "More"],
+            more,
+            rtl,
+            cx,
+        ))
+        .child(mutable_control(
+            "Length:",
+            "length",
+            ["Short", "Long"],
+            long,
+            rtl,
+            cx,
+        ))
+}
+
+fn mutable_control(
+    label: &'static str,
+    id: &'static str,
+    values: [&'static str; 2],
+    state: Entity<bool>,
+    rtl: bool,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .when(rtl, Styled::flex_row_reverse)
+        .h(px(40.0))
+        .items_center()
+        .gap(px(3.0))
+        .child(Text::new(label))
+        .child(
+            div().child(
+                SegmentedRadioGroup::new(id)
+                    .options(
+                        values
+                            .map(|value| SegmentedRadioGroupOption::new(value, value))
+                            .to_vec(),
+                    )
+                    .value(values[usize::from(*state.read(cx))])
+                    .on_change(move |value, _, cx| {
+                        state.update(cx, |selected, cx| {
+                            *selected = value.as_ref() == values[1];
+                            cx.notify();
+                        })
+                    }),
+            ),
+        )
+}
+
+const LOCATIONS: [&str; 5] = ["Region", "Country", "City", "District", "Street"];
+
+fn documentation_items() -> impl Iterator<Item = BreadcrumbItem> {
+    ["uikit", "components", "Breadcrumbs"]
+        .into_iter()
+        .map(BreadcrumbItem::new)
+}
 
 struct BreadcrumbsDemo {
     clicked: Option<usize>,
+    trail_width: Pixels,
 }
 
 impl Render for BreadcrumbsDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let clicked = self.clicked;
+        let trail_width = self.trail_width;
         v_flex()
             .gap(px(8.0))
             .child(
@@ -39,17 +323,61 @@ impl Render for BreadcrumbsDemo {
                 })
                 .color(TextColor::Hint),
             )
+            .child(label("Root context"))
+            .child(
+                h_flex()
+                    .gap(px(4.0))
+                    .children([200.0, 300.0, 430.0].map(|width| {
+                        Button::new(format!("breadcrumb-width-{width}"))
+                            .size(ButtonSize::S)
+                            .label(format!("{width} px"))
+                            .selected(trail_width == px(width))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.trail_width = px(width);
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .child(
+                div().w(trail_width).p(px(2.0)).child(
+                    Breadcrumbs::new("gallery-breadcrumbs-root")
+                        .show_root(true)
+                        .items(root_items())
+                        .on_action(cx.listener(|this, index: &usize, _, cx| {
+                            this.clicked = Some(*index);
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(label("Right to left"))
+            .child(
+                ThemeProvider::new(cx.theme().clone())
+                    .id("gallery-breadcrumbs-rtl")
+                    .direction(Direction::Rtl)
+                    .w(trail_width)
+                    .p(px(2.0))
+                    .child(
+                        Breadcrumbs::new("gallery-breadcrumbs-rtl-root")
+                            .show_root(true)
+                            .separator("›")
+                            .items(root_items())
+                            .on_action(cx.listener(|this, index: &usize, _, cx| {
+                                this.clicked = Some(*index);
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 }
 
 fn location_items() -> Vec<BreadcrumbItem> {
-    vec![
-        BreadcrumbItem::new("Region"),
-        BreadcrumbItem::new("Country"),
-        BreadcrumbItem::new("City"),
-        BreadcrumbItem::new("District"),
-        BreadcrumbItem::new("Street"),
-    ]
+    LOCATIONS.into_iter().map(BreadcrumbItem::new).collect()
+}
+
+fn root_items() -> impl Iterator<Item = BreadcrumbItem> {
+    ["Home", "Trendy", "March 2020 Assets", "Winter", "Holiday"]
+        .into_iter()
+        .map(BreadcrumbItem::new)
 }
 
 fn label(text: &'static str) -> impl IntoElement {
@@ -61,6 +389,7 @@ fn label(text: &'static str) -> impl IntoElement {
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let demo = window.use_keyed_state("section-breadcrumbs", cx, |_window, _cx| BreadcrumbsDemo {
         clicked: None,
+        trail_width: px(200.0),
     });
 
     v_flex()
@@ -109,19 +438,6 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .item(BreadcrumbItem::new("District").disabled(true))
                     .item(BreadcrumbItem::new("Street")),
             ),
-        )
-        .child(
-            v_flex()
-                .gap(px(8.0))
-                .child(label("Root context (collapsed: showRoot + maxItems)"))
-                .child(
-                    div().w(px(320.0)).child(
-                        Breadcrumbs::new("gallery-breadcrumbs-root")
-                            .show_root(true)
-                            .max_items(3)
-                            .items(location_items()),
-                    ),
-                ),
         )
         .child(
             v_flex().gap(px(8.0)).child(label("End content")).child(

@@ -17,16 +17,51 @@
 //! Every token mirrors a Gravity UI CSS custom property. See [`tokens`] for the generated
 //! colour, typography and radius tables.
 
+mod provider;
 pub mod tokens;
 
+pub use provider::{ThemeProvider, direction, is_mobile};
+pub(crate) use provider::{ThemeScope, capture_theme_scope, with_theme_scope};
 pub use tokens::{
-    ACCENT_WEIGHTS, Colors, FONT_FAMILY_MONO, FONT_FAMILY_SANS, FontFamily, Radius, TextMetrics,
-    Typography,
+    ACCENT_WEIGHTS, AccentWeights, Colors, FONT_FAMILY_MONO, FONT_FAMILY_SANS, FontFamily, Radius,
+    TextMetrics, Typography,
 };
 
-use gpui::{App, BoxShadow, Global, Hsla, Point, Rgba, Window, WindowAppearance, px};
+use std::collections::HashMap;
 
-/// Light or dark appearance, matching Gravity's `g-root_theme_*` classes.
+use gpui::{
+    App, BoxShadow, Global, Hsla, Pixels, Point, Rgba, SharedString, Size, Window,
+    WindowAppearance, px,
+};
+
+pub(crate) const DEFAULT_SCROLLBAR_WIDTH: Pixels = px(12.0);
+pub(crate) const DEFAULT_POPUP_BORDER_RADIUS: Pixels = px(4.0);
+const DEFAULT_POPUP_BORDER_WIDTH: Pixels = px(1.0);
+pub(crate) const DEFAULT_MODAL_MARGIN: Pixels = px(20.0);
+pub(crate) const DEFAULT_MODAL_BORDER_RADIUS: Pixels = px(5.0);
+
+use crate::components::button::ButtonStyleOverrides;
+use crate::components::text_input::TextInputStyleOverrides;
+use crate::typography::TextVariant;
+
+/// Inline direction inherited by Gravity UI components in a theme scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Direction {
+    /// Inline start is the left edge.
+    #[default]
+    Ltr,
+    /// Inline start is the right edge.
+    Rtl,
+}
+
+impl Direction {
+    /// Whether inline start is the right edge.
+    pub fn is_rtl(self) -> bool {
+        self == Self::Rtl
+    }
+}
+
+/// Built-in appearances matching Gravity's `g-root_theme_*` classes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeMode {
     /// `.g-root_theme_light`
@@ -34,6 +69,10 @@ pub enum ThemeMode {
     Light,
     /// `.g-root_theme_dark`
     Dark,
+    /// `.g-root_theme_light-hc`
+    LightHighContrast,
+    /// `.g-root_theme_dark-hc`
+    DarkHighContrast,
 }
 
 impl ThemeMode {
@@ -46,17 +85,19 @@ impl ThemeMode {
     }
 
     pub fn is_dark(self) -> bool {
-        matches!(self, Self::Dark)
+        matches!(self, Self::Dark | Self::DarkHighContrast)
     }
 
     pub fn is_light(self) -> bool {
-        matches!(self, Self::Light)
+        !self.is_dark()
     }
 
     pub fn toggled(self) -> Self {
         match self {
             Self::Light => Self::Dark,
             Self::Dark => Self::Light,
+            Self::LightHighContrast => Self::DarkHighContrast,
+            Self::DarkHighContrast => Self::LightHighContrast,
         }
     }
 }
@@ -157,12 +198,128 @@ impl Shadows {
         Self {
             float: vec![shadow(1.0, 5.0, 0.0, sfx)],
             float_hover: vec![shadow(3.0, 10.0, 0.0, sfx)],
-            popup: vec![ring(line, 1.0, 0.0), shadow(8.0, 20.0, 1.0, sfx)],
-            toast: vec![shadow(0.0, 15.0, 0.0, sfx)],
+            // GPUI takes the Gaussian standard deviation, half the CSS blur radius.
+            popup: Self::popup_border_and_shadow(line, DEFAULT_POPUP_BORDER_WIDTH, sfx),
+            toast: vec![shadow(0.0, 7.5, 0.0, sfx)],
             modal: vec![shadow(2.0, 10.0, 0.0, sfx)],
             focus_ring: vec![ring(focus, 2.0, 0.0)],
             focus_ring_brand: vec![ring(brand, 2.0, 1.0)],
             focus_ring_danger: vec![ring(danger, 2.0, 0.0)],
+        }
+    }
+
+    fn popup_border_and_shadow(border: Hsla, width: Pixels, shadow: Hsla) -> Vec<BoxShadow> {
+        let mut shadows = Vec::with_capacity(2);
+        if width > Pixels::ZERO {
+            shadows.push(BoxShadow {
+                color: border,
+                offset: Point::default(),
+                blur_radius: Pixels::ZERO,
+                spread_radius: width,
+            });
+        }
+        shadows.push(BoxShadow {
+            color: shadow,
+            offset: Point::new(Pixels::ZERO, px(8.0)),
+            blur_radius: px(10.0),
+            spread_radius: width,
+        });
+        shadows
+    }
+}
+
+/// Theme tokens for Popup surfaces, including Popover and dropdown menus.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PopupStyle {
+    pub background: Option<Rgba>,
+    pub border_color: Option<Rgba>,
+    pub border_radius: Pixels,
+    pub border_width: Pixels,
+}
+
+impl Default for PopupStyle {
+    fn default() -> Self {
+        Self {
+            background: None,
+            border_color: None,
+            border_radius: DEFAULT_POPUP_BORDER_RADIUS,
+            border_width: DEFAULT_POPUP_BORDER_WIDTH,
+        }
+    }
+}
+
+/// A layout length with absolute pixels and optional fractions of the viewport or available axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewportLength {
+    pub pixels: Pixels,
+    pub available_fraction: f32,
+    pub viewport_width_fraction: f32,
+    pub viewport_height_fraction: f32,
+}
+
+impl From<Pixels> for ViewportLength {
+    fn from(pixels: Pixels) -> Self {
+        Self {
+            pixels,
+            ..Self::default()
+        }
+    }
+}
+
+impl ViewportLength {
+    pub(crate) fn resolve(self, viewport: Size<Pixels>, available: Pixels) -> Pixels {
+        (self.pixels
+            + available * self.available_fraction
+            + viewport.width * self.viewport_width_fraction
+            + viewport.height * self.viewport_height_fraction)
+            .max(Pixels::ZERO)
+    }
+}
+
+pub type ModalLength = ViewportLength;
+
+/// Theme values for the `--g-toaster-*` sizing tokens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToasterStyle {
+    pub width: Option<ViewportLength>,
+    pub item_padding: Pixels,
+    pub item_gap: Pixels,
+}
+
+impl Default for ToasterStyle {
+    fn default() -> Self {
+        Self {
+            width: None,
+            item_padding: px(16.0),
+            item_gap: px(10.0),
+        }
+    }
+}
+
+/// Theme values for the `--g-modal-*` sizing tokens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModalStyle {
+    pub margin: Pixels,
+    pub border_radius: Pixels,
+    pub width: Option<ModalLength>,
+    pub min_width: Option<ModalLength>,
+    pub max_width: Option<ModalLength>,
+    pub height: Option<ModalLength>,
+    pub min_height: Option<ModalLength>,
+    pub max_height: Option<ModalLength>,
+}
+
+impl Default for ModalStyle {
+    fn default() -> Self {
+        Self {
+            margin: DEFAULT_MODAL_MARGIN,
+            border_radius: DEFAULT_MODAL_BORDER_RADIUS,
+            width: None,
+            min_width: None,
+            max_width: None,
+            height: None,
+            min_height: None,
+            max_height: None,
         }
     }
 }
@@ -170,14 +327,25 @@ impl Shadows {
 /// The active Gravity UI theme: colours, typography, radii, fonts and shadows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
-    /// Light or dark variant.
+    /// Built-in appearance.
     pub mode: ThemeMode,
     /// All colour tokens.
     pub color: Colors,
     /// The typography scale.
     pub typography: Typography,
+    /// Accent font weights by typography group.
+    pub accent_weights: AccentWeights,
     /// Border radii.
     pub radius: Radius,
+    /// The size of either scrollbar rail (`--g-scrollbar-width`).
+    pub scrollbar_width: Pixels,
+    pub popup: PopupStyle,
+    pub modal: ModalStyle,
+    pub toaster: ToasterStyle,
+    pub help_mark_size: Option<Pixels>,
+    pub button: ButtonStyleOverrides,
+    pub text_input: TextInputStyleOverrides,
+    pub text_area: TextInputStyleOverrides,
     /// Box shadow presets.
     pub shadows: Shadows,
     /// Font family for regular UI text (`Inter` is bundled and registered by
@@ -185,6 +353,9 @@ pub struct Theme {
     pub font_sans: &'static str,
     /// Font family for monospace/code text.
     pub font_mono: &'static str,
+    font_sans_override: Option<SharedString>,
+    font_mono_override: Option<SharedString>,
+    text_font_overrides: HashMap<&'static str, SharedString>,
 }
 
 impl Theme {
@@ -205,6 +376,8 @@ impl Theme {
         match mode {
             ThemeMode::Light => Self::light(),
             ThemeMode::Dark => Self::dark(),
+            ThemeMode::LightHighContrast => Self::from_colors(mode, Colors::light_high_contrast()),
+            ThemeMode::DarkHighContrast => Self::from_colors(mode, Colors::dark_high_contrast()),
         }
     }
 
@@ -214,11 +387,80 @@ impl Theme {
             mode,
             color,
             typography: Typography::new(),
+            accent_weights: ACCENT_WEIGHTS,
             radius: Radius::new(),
+            scrollbar_width: DEFAULT_SCROLLBAR_WIDTH,
+            popup: PopupStyle::default(),
+            modal: ModalStyle::default(),
+            toaster: ToasterStyle::default(),
+            help_mark_size: None,
+            button: ButtonStyleOverrides::default(),
+            text_input: TextInputStyleOverrides::default(),
+            text_area: TextInputStyleOverrides::default(),
             shadows: Shadows::new(&color),
             font_sans: FONT_FAMILY_SANS,
             font_mono: FONT_FAMILY_MONO,
+            font_sans_override: None,
+            font_mono_override: None,
+            text_font_overrides: HashMap::new(),
         }
+    }
+
+    pub fn set_font_family(&mut self, family: FontFamily, name: impl Into<SharedString>) {
+        let slot = match family {
+            FontFamily::Sans => &mut self.font_sans_override,
+            FontFamily::Mono => &mut self.font_mono_override,
+        };
+        *slot = Some(name.into());
+    }
+
+    pub fn font_family(&self, family: FontFamily) -> SharedString {
+        let (name, override_name) = match family {
+            FontFamily::Sans => (self.font_sans, &self.font_sans_override),
+            FontFamily::Mono => (self.font_mono, &self.font_mono_override),
+        };
+        override_name.clone().unwrap_or_else(|| name.into())
+    }
+
+    /// Set the font family for the Gravity typography group of `variant`.
+    pub fn set_text_font_family(&mut self, variant: TextVariant, family: impl Into<SharedString>) {
+        self.text_font_overrides
+            .insert(variant.font_group(), family.into());
+    }
+
+    /// Resolve the font family of a Gravity typography variant in this theme.
+    pub fn text_font_family(&self, variant: TextVariant) -> SharedString {
+        self.text_font_overrides
+            .get(variant.font_group())
+            .cloned()
+            .unwrap_or_else(|| self.font_family(variant.metrics(self).font_family))
+    }
+
+    pub(crate) fn body_font(&self) -> SharedString {
+        self.text_font_family(TextVariant::Body1)
+    }
+
+    pub(crate) fn popup_background(&self) -> Rgba {
+        self.popup.background.unwrap_or(self.color.base_float)
+    }
+
+    pub(crate) fn popup_border(&self) -> Rgba {
+        self.popup
+            .border_color
+            .unwrap_or(self.color.line_generic_solid)
+    }
+
+    pub(crate) fn popup_shadows(&self) -> Vec<BoxShadow> {
+        if self.popup.border_color.is_none()
+            && self.popup.border_width == DEFAULT_POPUP_BORDER_WIDTH
+        {
+            return self.shadows.popup.clone();
+        }
+        Shadows::popup_border_and_shadow(
+            self.popup_border().into(),
+            self.popup.border_width,
+            self.color.sfx_shadow.into(),
+        )
     }
 
     /// Install the theme as the process-wide GPUI global.
@@ -234,7 +476,7 @@ impl Theme {
 
 impl Global for Theme {}
 
-/// Read the active theme from `App`, `Context<T>` or `Window`.
+/// Read the active theme from `App` or `Context<T>`.
 pub trait ActiveTheme {
     fn theme(&self) -> &Theme;
 }
@@ -242,14 +484,14 @@ pub trait ActiveTheme {
 impl ActiveTheme for App {
     #[inline]
     fn theme(&self) -> &Theme {
-        self.global::<Theme>()
+        provider::scoped_theme(self).map_or_else(|| self.global::<Theme>(), AsRef::as_ref)
     }
 }
 
 impl<T> ActiveTheme for gpui::Context<'_, T> {
     #[inline]
     fn theme(&self) -> &Theme {
-        self.global::<Theme>()
+        (**self).theme()
     }
 }
 
@@ -280,7 +522,61 @@ pub fn follow_system_appearance(window: &mut Window, cx: &mut App) -> gpui::Subs
     })
 }
 
+/// Follow the system window appearance using the supplied light and dark themes.
+///
+/// The themes may use custom palettes or the built-in high-contrast modes. Keep
+/// the subscription alive for appearance updates, and drop it for manual overrides.
+pub fn follow_system_appearance_with(
+    window: &mut Window,
+    cx: &mut App,
+    light: Theme,
+    dark: Theme,
+) -> gpui::Subscription {
+    let resolve = move |window: &mut Window, cx: &mut App| {
+        let theme = if ThemeMode::for_window(window).is_dark() {
+            &dark
+        } else {
+            &light
+        };
+        if cx.try_global::<Theme>() != Some(theme) {
+            cx.set_global(theme.clone());
+            cx.refresh_windows();
+        }
+    };
+    resolve(window, cx);
+    window.observe_window_appearance(resolve)
+}
+
 /// The window background colour for the current theme (`--g-color-base-background`).
 pub fn background_color(cx: &App) -> Rgba {
     cx.theme().color.base_background
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{rgb, rgba};
+
+    #[test]
+    fn high_contrast_modes_resolve_upstream_colors() {
+        let light = Theme::mode(ThemeMode::LightHighContrast);
+        let dark = Theme::mode(ThemeMode::DarkHighContrast);
+
+        assert_eq!(light.color.text_primary, rgb(0x000000));
+        assert_eq!(light.color.line_generic, rgba(0x00000033));
+        assert_eq!(dark.color.text_primary, rgb(0xffffff));
+        let background = dark.color.base_background;
+        let expected = rgb(0x121112);
+        for (actual, expected) in [
+            (background.r, expected.r),
+            (background.g, expected.g),
+            (background.b, expected.b),
+        ] {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+        assert_eq!(light.mode.toggled(), dark.mode);
+        assert_eq!(dark.mode.toggled(), light.mode);
+        assert_eq!(light.typography, Theme::light().typography);
+        assert_eq!(dark.radius, Theme::dark().radius);
+    }
 }

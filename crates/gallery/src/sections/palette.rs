@@ -1,188 +1,334 @@
-//! Gallery section: Palette.
-//!
-//! Mirrors the Gravity UI Storybook "Palette" stories: the default emoji palette, all five sizes,
-//! `columns`, single-select and disabled variants. Selection is controlled by the demo entity.
+use gpui::{App, Axis, Div, IntoElement, Pixels, ScrollHandle, Window, canvas, prelude::*, px};
 
-use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
+use gravity_uikit::styling::keyboard_focus_ring;
+use gravity_uikit::theme::{direction, spacing};
+use gravity_uikit::{
+    ActiveTheme, HorizontalScrollbar, IconName, Palette, PaletteOption, PaletteSize, Text,
+    TextVariant, h_flex, scroll_horizontal_on_key, v_flex,
+};
 
-use gravity_uikit::prelude::*;
-use gravity_uikit::{Palette, PaletteOption, PaletteSize, h_flex, v_flex};
+use super::{ExampleInfo, indicator_story_item, indicator_story_row};
 
-const EMOJIS: [&str; 20] = [
-    "😀", "❤️", "👍", "😂", "🥰", "😎", "😘", "😍", "🥳", "😊", "🌈", "😋", "😜", "😢", "😭", "😡",
-    "🤩", "😴", "😇", "😈",
+pub(super) const EXAMPLES: &[ExampleInfo] = &[
+    ExampleInfo {
+        id: "default",
+        title: "Default",
+    },
+    ExampleInfo {
+        id: "single-select",
+        title: "Single Select",
+    },
+    ExampleInfo {
+        id: "disabled",
+        title: "Disabled",
+    },
+    ExampleInfo {
+        id: "sizes",
+        title: "Sizes",
+    },
+    ExampleInfo {
+        id: "columns",
+        title: "Columns",
+    },
+    ExampleInfo {
+        id: "icons",
+        title: "Icons",
+    },
+    ExampleInfo {
+        id: "alphabet",
+        title: "Alphabet",
+    },
 ];
-const LETTERS: [&str; 12] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"];
 
-fn emoji_options() -> Vec<PaletteOption> {
+pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let rtl = direction(cx).is_rtl();
+    let story = indicator_story_row(rtl);
+    match id {
+        "default" => story.child(Palette::new("palette-story-default").options(emoji_options(0))),
+        "single-select" => story.child(
+            Palette::new("palette-story-single")
+                .multiple(false)
+                .options(emoji_options(0)),
+        ),
+        "disabled" => story
+            .child(indicator_story_item(
+                "All disabled",
+                Palette::new("palette-story-disabled")
+                    .disabled(true)
+                    .options(emoji_options(0)),
+                rtl,
+            ))
+            .child(indicator_story_item(
+                "Some disabled",
+                Palette::new("palette-story-some-disabled").options(emoji_options(5)),
+                rtl,
+            )),
+        "sizes" => story.children(PaletteSize::ALL.map(|size| {
+            indicator_story_item(
+                format!("Size {}", size.name()),
+                Palette::new(format!("palette-story-size-{}", size.name()))
+                    .size(size)
+                    .options(emoji_options(0)),
+                rtl,
+            )
+        })),
+        "columns" => columns_story(story, window, cx),
+        "icons" => story.child(Palette::new("palette-story-icons").options(icon_options())),
+        "alphabet" => {
+            story.child(Palette::new("palette-story-alphabet").options(alphabet_options()))
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn palette_width(columns: usize) -> Pixels {
+    (PaletteSize::M.height() + spacing::X2) * columns as f32 - spacing::X2
+}
+
+fn columns_story(story: Div, window: &mut Window, cx: &mut App) -> Div {
+    let direction = direction(cx);
+    let rtl = direction.is_rtl();
+    let (scroll, scrollbar, focus) = window
+        .use_keyed_state("palette-columns-scroll", cx, |_, cx| {
+            (
+                ScrollHandle::new(),
+                HorizontalScrollbar::default(),
+                cx.focus_handle(),
+            )
+        })
+        .read(cx)
+        .clone();
+    let measured_width = scroll.bounds().size.width;
+    let wrapping_width = if measured_width > Pixels::ZERO {
+        measured_width
+    } else {
+        window.viewport_size().width
+    };
+    let palettes = story.w(wrapping_width).flex_shrink_0().children(
+        [(1, "1 column"), (10, "10 columns"), (20, "20 columns")].map(|(columns, title)| {
+            indicator_story_item(
+                title,
+                Palette::new(format!("palette-story-columns-{columns}"))
+                    .columns(columns)
+                    .options(emoji_options(0)),
+                rtl,
+            )
+            .min_w(palette_width(columns))
+            .flex_shrink_0()
+        }),
+    );
+    let measurement = scroll.clone();
+    let overflowing = scroll.max_offset().width > Pixels::ZERO;
+    let focus = focus.tab_stop(overflowing);
+    let viewport = h_flex()
+        .id("palette-columns-viewport")
+        .relative()
+        .w_full()
+        .min_w_0()
+        .track_scroll(&scroll)
+        .when(overflowing, |viewport| {
+            let scroll = scroll.clone();
+            let focus = focus.clone();
+            viewport
+                .track_focus(&focus)
+                .on_key_down(move |event, window, cx| {
+                    if focus.is_focused(window) {
+                        scroll_horizontal_on_key(&scroll, event, window, cx);
+                    }
+                })
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .min_w(palette_width(20))
+                .flex_shrink_0()
+                .when(rtl, |canvas| canvas.justify_end())
+                .child(palettes),
+        )
+        .child(crate::viewport::focus_scroll_marker(
+            &scroll,
+            Axis::Horizontal,
+        ))
+        .child(
+            canvas(
+                move |_, window, cx| {
+                    if measurement.bounds().size.width != measured_width {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        );
+    let theme = cx.theme();
+    let region = scrollbar.wrap(viewport, &scroll, theme, direction);
+    keyboard_focus_ring(region, &focus, theme.color.line_focus, px(-2.0), window, cx)
+}
+
+const EMOJIS: [(&str, &str); 20] = [
+    ("😊", "smiling-face"),
+    ("❤️", "heart"),
+    ("👍", "thumbs-up"),
+    ("😂", "laughing"),
+    ("😍", "hearts-eyes"),
+    ("😎", "cool"),
+    ("😛", "tongue"),
+    ("😡", "angry"),
+    ("😢", "sad"),
+    ("😯", "surprised"),
+    ("😱", "face-screaming"),
+    ("🤗", "smiling-face-with-open-hands"),
+    ("🤢", "nauseated"),
+    ("🤥", "lying-face"),
+    ("🤩", "star-struck"),
+    ("🤭", "face-with-hand-over-mouth"),
+    ("🤮", "vomiting"),
+    ("🥳", "partying"),
+    ("🥴", "woozy"),
+    ("🥶", "cold-face"),
+];
+
+const ICONS: [IconName; 15] = [
+    IconName::ArrowDown,
+    IconName::ArrowDownFromLine,
+    IconName::ArrowDownToLine,
+    IconName::ArrowDownToSquare,
+    IconName::ArrowLeft,
+    IconName::ArrowLeftFromLine,
+    IconName::ArrowLeftToLine,
+    IconName::ArrowRight,
+    IconName::ArrowRightArrowLeft,
+    IconName::ArrowRightFromLine,
+    IconName::ArrowRightFromSquare,
+    IconName::ArrowRightToLine,
+    IconName::ArrowRightToSquare,
+    IconName::ArrowRotateLeft,
+    IconName::ArrowRotateRight,
+];
+
+fn emoji_options(disabled_count: usize) -> impl Iterator<Item = PaletteOption> {
     EMOJIS
         .iter()
-        .map(|emoji| PaletteOption::new(*emoji))
-        .collect()
+        .enumerate()
+        .map(move |(index, (emoji, title))| {
+            PaletteOption::new(format!("value-{}", index + 1))
+                .content(*emoji)
+                .title(*title)
+                .disabled(index < disabled_count)
+        })
 }
 
-fn letter_options() -> Vec<PaletteOption> {
-    LETTERS
-        .iter()
-        .map(|letter| PaletteOption::new(*letter))
-        .collect()
-}
-
-struct PaletteDemo {
-    multiple: Vec<SharedString>,
-    single: Vec<SharedString>,
-    sized: Vec<SharedString>,
-}
-
-impl PaletteDemo {
-    fn caption(text: &'static str, theme: &Theme) -> impl IntoElement {
-        div()
-            .text_variant(TextVariant::Caption2, theme)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(theme.color.text_hint)
-            .child(text)
-    }
-}
-
-impl Render for PaletteDemo {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-
-        let multiple_entity = cx.entity().downgrade();
-        let multiple = Palette::new("palette-multiple")
-            .options(emoji_options())
-            .value(self.multiple.clone())
-            .on_update(move |value, _window, cx| {
-                let _ = multiple_entity.update(cx, |this: &mut PaletteDemo, cx| {
-                    this.multiple = value;
-                    cx.notify();
-                });
-            });
-
-        let single_entity = cx.entity().downgrade();
-        let single = Palette::new("palette-single")
-            .columns(4)
-            .options(letter_options())
-            .multiple(false)
-            .value(self.single.clone())
-            .on_update(move |value, _window, cx| {
-                let _ = single_entity.update(cx, |this: &mut PaletteDemo, cx| {
-                    this.single = value;
-                    cx.notify();
-                });
-            });
-
-        let mut sizes = h_flex().items_end().gap(px(24.0));
-        for size in PaletteSize::ALL {
-            let options = EMOJIS[..6]
-                .iter()
-                .map(|emoji| PaletteOption::new(*emoji))
-                .collect::<Vec<_>>();
-            let entity = cx.entity().downgrade();
-            sizes = sizes.child(
-                v_flex()
-                    .gap(px(6.0))
-                    .child(Self::caption(size.name(), &theme))
-                    .child(
-                        Palette::new(format!("palette-size-{}", size.name()))
-                            .options(options)
-                            .size(size)
-                            .on_update(move |value, _window, cx| {
-                                let _ = entity.update(cx, |this: &mut PaletteDemo, cx| {
-                                    this.sized = value;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
-            );
-        }
-
-        let columns_entity = cx.entity().downgrade();
-        let columns = Palette::new("palette-columns")
-            .columns(3)
-            .options(emoji_options())
-            .size(PaletteSize::L)
-            .value(self.sized.clone())
-            .on_update(move |value, _window, cx| {
-                let _ = columns_entity.update(cx, |this: &mut PaletteDemo, cx| {
-                    this.sized = value;
-                    cx.notify();
-                });
-            });
-
-        let disabled = Palette::new("palette-disabled")
-            .options(emoji_options())
-            .size(PaletteSize::M)
-            .disabled(true);
-
-        let disabled_options = Palette::new("palette-disabled-options")
-            .options(
-                EMOJIS[..6]
-                    .iter()
-                    .enumerate()
-                    .map(|(index, emoji)| PaletteOption::new(*emoji).disabled(index % 2 == 0))
-                    .collect::<Vec<_>>(),
-            )
-            .size(PaletteSize::M);
-
-        v_flex()
-            .gap(px(24.0))
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(48.0))
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
-                            .child(Self::caption(
-                                "Multiple selection (default, columns=6)",
-                                &theme,
-                            ))
-                            .child(multiple),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
-                            .child(Self::caption("Single selection, columns=4", &theme))
-                            .child(single),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap(px(8.0))
-                    .child(Self::caption("Sizes xs / s / m / l / xl", &theme))
-                    .child(sizes),
-            )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(48.0))
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
-                            .child(Self::caption("columns=3, size l", &theme))
-                            .child(columns),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
-                            .child(Self::caption("Disabled palette", &theme))
-                            .child(disabled),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
-                            .child(Self::caption("Disabled options", &theme))
-                            .child(disabled_options),
-                    ),
-            )
-    }
-}
-
-pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_keyed_state("section-palette", cx, |_, _cx| PaletteDemo {
-        multiple: vec!["😀".into(), "❤️".into(), "😎".into()],
-        single: vec!["C".into()],
-        sized: vec!["😀".into()],
+fn icon_options() -> impl Iterator<Item = PaletteOption> {
+    ICONS.into_iter().map(|icon| {
+        let name = format!("{icon:?}");
+        PaletteOption::new(name.clone()).title(name).icon(icon)
     })
+}
+
+fn alphabet_options() -> impl Iterator<Item = PaletteOption> {
+    ('A'..='Z').map(|letter| PaletteOption::new(letter.to_string()))
+}
+
+fn labelled_palette(title: impl Into<gpui::SharedString>, palette: Palette) -> impl IntoElement {
+    v_flex()
+        .items_start()
+        .gap(px(8.0))
+        .child(Text::new(title).variant(TextVariant::Subheader1))
+        .child(palette)
+}
+
+pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    let sizes = PaletteSize::ALL.into_iter().map(|size| {
+        labelled_palette(
+            format!("Size {}", size.name()),
+            Palette::new(format!("palette-size-{}", size.name()))
+                .size(size)
+                .options(emoji_options(0)),
+        )
+    });
+
+    v_flex()
+        .gap(px(32.0))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_start()
+                .gap(px(32.0))
+                .child(labelled_palette(
+                    "Default",
+                    Palette::new("palette-default").options(emoji_options(0)),
+                ))
+                .child(labelled_palette(
+                    "Single Select",
+                    Palette::new("palette-single")
+                        .multiple(false)
+                        .options(emoji_options(0)),
+                ))
+                .child(labelled_palette(
+                    "Icons",
+                    Palette::new("palette-icons").options(icon_options()),
+                ))
+                .child(labelled_palette(
+                    "Alphabet",
+                    Palette::new("palette-alphabet").options(alphabet_options()),
+                )),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_start()
+                .gap(px(32.0))
+                .child(labelled_palette(
+                    "All disabled",
+                    Palette::new("palette-disabled")
+                        .disabled(true)
+                        .options(emoji_options(0)),
+                ))
+                .child(labelled_palette(
+                    "Some disabled",
+                    Palette::new("palette-some-disabled").options(emoji_options(5)),
+                )),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_start()
+                .gap(px(32.0))
+                .children(sizes),
+        )
+        .child(
+            h_flex()
+                .id("palette-column-stories")
+                .w_full()
+                .overflow_x_scroll()
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_start()
+                        .gap(px(32.0))
+                        .child(labelled_palette(
+                            "1 column",
+                            Palette::new("palette-one-column")
+                                .columns(1)
+                                .options(emoji_options(0)),
+                        ))
+                        .child(
+                            v_flex()
+                                .gap(px(32.0))
+                                .child(labelled_palette(
+                                    "10 columns",
+                                    Palette::new("palette-ten-columns")
+                                        .columns(10)
+                                        .options(emoji_options(0)),
+                                ))
+                                .child(labelled_palette(
+                                    "20 columns",
+                                    Palette::new("palette-twenty-columns")
+                                        .columns(20)
+                                        .options(emoji_options(0)),
+                                )),
+                        ),
+                ),
+        )
 }

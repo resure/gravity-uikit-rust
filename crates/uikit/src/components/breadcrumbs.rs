@@ -14,29 +14,31 @@
 //! * No `href`/`<a>` semantics: an item calls [`BreadcrumbItem::on_click`] instead of navigating,
 //!   and [`Breadcrumbs::on_action`] reports the index of the activated item (the web `onAction`
 //!   reports the React key).
-//! * `maxItems` overflow: the web version collapses the hidden middle items into a dropdown menu
-//!   trigger (a flat `<Button>...</Button>` with a `Popup` menu). The GPUI port has no menu/popup
-//!   for this component yet, so the hidden items are represented by an inert `…` text item: it is
-//!   **not** clickable and does not reveal the hidden items. `showRoot` keeps the root item
-//!   visible; otherwise the trail shows the `…` and the last `maxItems - 1` items.
-//! * The web auto-collapsing (`useCollapseChildren`, driven by a `ResizeObserver`) is not
-//!   implemented: the trail is only collapsed when [`Breadcrumbs::max_items`] is set, because GPUI
-//!   does not expose measured text widths to a `RenderOnce` component. Wrap the trail in a
-//!   width-limited container and set `max_items` for a predictable result.
-//! * `itemComponent`, `popupStyle`, `popupPlacement` and link-only props (`target`, `rel`, …) are
-//!   not applicable on the desktop and are omitted.
+//! * Link destinations and browser attributes are left to the caller. The native trail reports
+//!   activation for both visible ancestors and ancestors moved into the overflow menu.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, ParentElement,
-    RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, Element, ElementId, FocusHandle,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels,
+    RenderOnce, SharedString, Style, Styled, Window, div, point, prelude::*, px, relative, size,
 };
 
+use crate::components::button::{Button, ButtonIcon, ButtonSize, ButtonView};
+use crate::components::menu::{DropdownMenu, MenuItem, MenuSize};
+use crate::components::popup::PopupPlacement;
 use crate::icons::{Icon, IconName};
-use crate::styling::{h_flex, keyed_focus_handle};
-use crate::theme::{ActiveTheme, TextMetrics, Theme, spacing};
-use crate::typography::TextStyled as _;
+use crate::selectable_text::is_link_activation;
+use crate::styling::{h_flex, keyboard_focus_ring, keyed_focus_handle};
+use crate::theme::{ActiveTheme, TextMetrics, Theme, direction, spacing};
+use crate::typography::{
+    TextStyled as _, TextVariant, ellipsized_text, selectable_ellipsized_text,
+};
+
+const TRAIL_HEIGHT: Pixels = px(24.0);
+const CURRENT_MIN_WIDTH: Pixels = px(25.0);
+const CURRENT_MEASURE_LIMIT: Pixels = px(200.0);
 
 /// The separator rendered between breadcrumb items, mirroring Gravity's `separator` prop
 /// (default `"/"`).
@@ -146,6 +148,8 @@ pub struct Breadcrumbs {
     separator: BreadcrumbSeparator,
     show_root: bool,
     max_items: Option<usize>,
+    popup_placement: PopupPlacement,
+    staircase: bool,
     disabled: bool,
     end_content: Option<AnyElement>,
     on_action: Option<ActionHandler>,
@@ -160,6 +164,8 @@ impl Breadcrumbs {
             separator: BreadcrumbSeparator::default(),
             show_root: false,
             max_items: None,
+            popup_placement: PopupPlacement::Bottom,
+            staircase: false,
             disabled: false,
             end_content: None,
             on_action: None,
@@ -190,10 +196,21 @@ impl Breadcrumbs {
         self
     }
 
-    /// Maximum number of visible items, **including** the collapse indicator (Gravity's
-    /// `maxItems`; the hidden middle items become an inert `…` item).
+    /// Maximum number of visible entries, including the ellipsis trigger (Gravity `maxItems`).
     pub fn max_items(mut self, max_items: usize) -> Self {
         self.max_items = Some(max_items);
+        self
+    }
+
+    /// The preferred placement of the hidden-ancestor menu (Gravity `popupPlacement`).
+    pub fn popup_placement(mut self, placement: PopupPlacement) -> Self {
+        self.popup_placement = placement;
+        self
+    }
+
+    /// Indents successive hidden ancestors (Gravity `popupStyle="staircase"`).
+    pub fn staircase(mut self, staircase: bool) -> Self {
+        self.staircase = staircase;
         self
     }
 
@@ -230,12 +247,6 @@ impl std::fmt::Debug for Breadcrumbs {
     }
 }
 
-/// Indices of the items that stay visible; `None` stands for the collapse indicator.
-///
-/// Mirrors the web's `maxItems` handling: the visible slot count includes the collapse control,
-/// `showRoot` keeps the root out of the collapsed range, and the trail always ends with the last
-/// items. When only a single slot is allowed it holds the last item, because a lone collapse
-/// control would leave no page to navigate to.
 fn visible_entries(count: usize, show_root: bool, max_items: Option<usize>) -> Vec<Option<usize>> {
     let Some(max_items) = max_items else {
         return (0..count).map(Some).collect();
@@ -243,21 +254,17 @@ fn visible_entries(count: usize, show_root: bool, max_items: Option<usize>) -> V
     if max_items == 0 || count <= max_items {
         return (0..count).map(Some).collect();
     }
-    // A single slot cannot hold the collapse control plus an item, so it shows the last item
-    // alone (the collapse control would be the only visible entry otherwise).
     if max_items == 1 {
         return vec![Some(count - 1)];
     }
-    let root_visible = show_root && max_items > 2;
-    let keep_last = if root_visible {
-        max_items.saturating_sub(2)
-    } else {
-        max_items.saturating_sub(1)
-    }
-    .max(1)
-    .min(count.saturating_sub(1));
+    collapsed_entries(count, show_root, max_items)
+}
 
-    let mut entries = Vec::with_capacity(max_items);
+fn collapsed_entries(count: usize, show_root: bool, slots: usize) -> Vec<Option<usize>> {
+    let root_visible = show_root && slots > 2 && count > 2;
+    let reserved = if root_visible { 2 } else { 1 };
+    let keep_last = slots.saturating_sub(reserved).min(count - reserved).max(1);
+    let mut entries = Vec::with_capacity(keep_last + reserved);
     if root_visible {
         entries.push(Some(0));
     }
@@ -266,129 +273,498 @@ fn visible_entries(count: usize, show_root: bool, max_items: Option<usize>) -> V
     entries
 }
 
+struct BreadcrumbLayout {
+    items: Vec<Pixels>,
+    separator: Pixels,
+    end: gpui::Size<Pixels>,
+}
+
+impl BreadcrumbLayout {
+    fn width(&self, entries: &[Option<usize>], current_limit: Pixels) -> Pixels {
+        let current = self.items.len().saturating_sub(1);
+        let mut width = self.separator * entries.len().saturating_sub(1) as f32;
+        for (position, entry) in entries.iter().enumerate() {
+            width += match *entry {
+                Some(index) if index == current => self.items[index].min(current_limit),
+                Some(index) => self.items[index],
+                None => {
+                    let margin = spacing::X2 * if position == 0 { 1.0 } else { 2.0 };
+                    ButtonSize::S.height() - margin
+                }
+            };
+        }
+        width
+    }
+
+    fn fit(
+        &self,
+        available: Pixels,
+        show_root: bool,
+        max_items: Option<usize>,
+    ) -> Vec<Option<usize>> {
+        let count = self.items.len();
+        let entries = visible_entries(count, show_root, max_items);
+        if entries.len() <= 1 || self.width(&entries, CURRENT_MEASURE_LIMIT) <= available {
+            return entries;
+        }
+
+        let minimum = if show_root && entries.first() == Some(&Some(0)) && entries.len() > 2 {
+            let root_budget = self.items[0] + self.separator * 2.0 + ButtonSize::S.height()
+                - spacing::X2 * 2.0
+                + CURRENT_MIN_WIDTH;
+            if root_budget <= available { 3 } else { 2 }
+        } else {
+            2
+        };
+        let initially_visible = self
+            .items
+            .iter()
+            .rev()
+            .enumerate()
+            .scan(available, |remaining, (position, width)| {
+                *remaining -= if position == 0 {
+                    (*width).min(CURRENT_MEASURE_LIMIT)
+                } else {
+                    *width + self.separator
+                };
+                (*remaining >= Pixels::ZERO).then_some(())
+            })
+            .count()
+            .max(1);
+        let maximum = entries.len().min(initially_visible + 1);
+        let minimum = minimum.min(maximum);
+        for slots in (minimum..=maximum).rev() {
+            let candidate = collapsed_entries(count, show_root, slots);
+            if self.width(&candidate, CURRENT_MEASURE_LIMIT) <= available {
+                return candidate;
+            }
+        }
+        collapsed_entries(count, show_root, minimum)
+    }
+}
+
 impl RenderOnce for Breadcrumbs {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self {
-            id,
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        BreadcrumbTrail(self)
+    }
+}
+
+struct BreadcrumbTrail(Breadcrumbs);
+
+impl IntoElement for BreadcrumbTrail {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for BreadcrumbTrail {
+    type RequestLayoutState = BreadcrumbLayout;
+    type PrepaintState = (AnyElement, Option<AnyElement>);
+
+    fn id(&self) -> Option<ElementId> {
+        Some(ElementId::Name(self.0.id.clone()))
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let breadcrumbs = &mut self.0;
+        let theme = cx.theme().clone();
+        let rtl = direction(cx).is_rtl();
+        let metrics = theme.typography.body_1;
+        let separator = measure(
+            separator_element(
+                &breadcrumbs.separator,
+                theme.color.text_secondary.into(),
+                metrics,
+                &theme,
+                rtl,
+            ),
+            window,
+            cx,
+        )
+        .width;
+        let items = breadcrumbs
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let current = index + 1 == breadcrumbs.items.len();
+                let content = item_content(item, rtl, ellipsized_text(item.text.clone()))
+                    .text_metrics(metrics, &theme)
+                    .font_family(theme.body_font())
+                    .when(current, |content| {
+                        content
+                            .font_weight(theme.accent_weights.body)
+                            .min_w(CURRENT_MIN_WIDTH)
+                    });
+                measure(content, window, cx).width
+            })
+            .collect();
+        let end = breadcrumbs
+            .end_content
+            .as_mut()
+            .map(|content| {
+                content.layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                )
+            })
+            .unwrap_or_default();
+        let state = BreadcrumbLayout {
             items,
             separator,
-            show_root,
-            max_items,
-            disabled,
-            end_content,
-            on_action,
-        } = self;
+            end,
+        };
+        let entries = visible_entries(
+            breadcrumbs.items.len(),
+            breadcrumbs.show_root,
+            breadcrumbs.max_items,
+        );
+        let width = state.width(&entries, Pixels::MAX) + end.width;
+        let style = Style {
+            size: size(
+                if rtl {
+                    relative(1.0).into()
+                } else {
+                    width.into()
+                },
+                TRAIL_HEIGHT.max(end.height).into(),
+            ),
+            min_size: size(Pixels::ZERO.into(), TRAIL_HEIGHT.into()),
+            max_size: size(relative(1.0).into(), gpui::auto()),
+            flex_shrink: 1.0,
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), state)
+    }
 
-        // Cloned so the focus handles below can borrow `cx` mutably while the theme is still used.
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let breadcrumbs = &mut self.0;
+        let rtl = direction(cx).is_rtl();
+        let available = (bounds.size.width - state.end.width).max(Pixels::ZERO);
+        let entries = state.fit(available, breadcrumbs.show_root, breadcrumbs.max_items);
+        let (overflow_focus, _) =
+            keyed_focus_handle("breadcrumb-overflow-focus".into(), window, cx);
+        breadcrumbs.keep_trail_focus(&entries, &overflow_focus, window, cx);
+        let occupied = state.width(&entries, Pixels::ZERO);
+        let last_width = (available - occupied).max(Pixels::ZERO);
+        let width = state.width(&entries, last_width);
         let theme = cx.theme().clone();
-        let text_primary: Hsla = theme.color.text_primary.into();
-        let text_secondary: Hsla = theme.color.text_secondary.into();
-        let text_hint: Hsla = theme.color.text_hint.into();
-        let text_link_hover: Hsla = theme.color.text_link_hover.into();
-        let focus_ring = theme.shadows.focus_ring.clone();
         let metrics = theme.typography.body_1;
-
-        let entries = visible_entries(items.len(), show_root, max_items);
-        let mut trail = h_flex().items_center().h(px(24.0));
-
+        let mut trail = h_flex()
+            .when(rtl, Styled::flex_row_reverse)
+            .items_center()
+            .w(width)
+            .h(TRAIL_HEIGHT);
         for (position, entry) in entries.iter().enumerate() {
-            match *entry {
-                Some(index) => {
-                    let item = &items[index];
-                    let is_current = index + 1 == items.len();
-                    let item_disabled = disabled || item.disabled;
-                    let color = if is_current || !item_disabled {
-                        text_primary
-                    } else {
-                        text_hint
-                    };
-
-                    let mut content = h_flex().items_center().gap(spacing::X1);
-                    if let Some(icon) = item.icon {
-                        content = content.child(Icon::new(icon).size_16());
-                    }
-                    content = content.child(div().child(item.text.clone()));
-
-                    let element_id = ElementId::Name(format!("{id}-item-{index}").into());
-                    let mut link = div()
-                        .id(element_id.clone())
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .flex_shrink_0()
-                        .h(px(24.0))
-                        .rounded(px(2.0))
-                        .text_metrics(metrics, &theme)
-                        .text_color(color);
-                    if is_current {
-                        // `.g-breadcrumbs__item_current` uses the body accent (600) weight.
-                        link = link.font_weight(gpui::FontWeight::SEMIBOLD).min_w(px(25.0));
-                    }
-                    link = link.child(content);
-
-                    if !item_disabled {
-                        let focus_ring = focus_ring.clone();
-                        let on_click = item.on_click.clone();
-                        let on_action = on_action.clone();
-                        let click_index = index;
-                        let (focus_handle, _): (FocusHandle, bool) =
-                            keyed_focus_handle(element_id, window, cx);
-                        link = link
-                            .cursor_pointer()
-                            .track_focus(&focus_handle)
-                            .on_click(move |event, window, cx| {
-                                if let Some(handler) = on_click.as_ref() {
-                                    handler(event, window, cx);
-                                }
-                                if let Some(handler) = on_action.as_ref() {
-                                    handler(&click_index, window, cx);
-                                }
-                            })
-                            .focus(move |style| style.shadow(focus_ring.clone()));
-                        if !is_current {
-                            link = link.hover(move |style| style.text_color(text_link_hover));
-                        }
-                    } else {
-                        link = link.cursor_default();
-                    }
-
-                    let mut entry_element = h_flex().items_center().child(link);
-                    if position + 1 < entries.len() {
-                        entry_element = entry_element.child(separator_element(
-                            &separator,
-                            text_secondary,
-                            metrics,
-                            &theme,
-                        ));
-                    }
-                    trail = trail.child(entry_element);
-                }
-                None => {
-                    if position + 1 < entries.len() {
-                        trail = trail.child(
-                            h_flex()
-                                .items_center()
-                                .text_metrics(metrics, &theme)
-                                .text_color(text_secondary)
-                                .child("…")
-                                .child(separator_element(
-                                    &separator,
-                                    text_secondary,
-                                    metrics,
-                                    &theme,
-                                )),
-                        );
-                    }
-                }
+            if let Some(index) = *entry {
+                trail = trail.child(breadcrumbs.link(index, last_width, &theme, rtl, window, cx));
+            } else {
+                trail = trail.child(breadcrumbs.overflow(
+                    &entries,
+                    position,
+                    &theme,
+                    rtl,
+                    overflow_focus.clone(),
+                ));
+            }
+            if position + 1 < entries.len() {
+                trail = trail.child(separator_element(
+                    &breadcrumbs.separator,
+                    theme.color.text_secondary.into(),
+                    metrics,
+                    &theme,
+                    rtl,
+                ));
             }
         }
 
-        if let Some(end_content) = end_content {
-            trail = trail.child(h_flex().items_center().child(end_content));
+        let trail_x = if rtl {
+            bounds.size.width - width
+        } else {
+            Pixels::ZERO
+        };
+        let end_x = if rtl {
+            trail_x - state.end.width
+        } else {
+            width
+        };
+        let mut trail = trail.into_any_element();
+        trail.prepaint_as_root(
+            bounds.origin + point(trail_x, (bounds.size.height - TRAIL_HEIGHT) * 0.5),
+            size(width, TRAIL_HEIGHT).into(),
+            window,
+            cx,
+        );
+        let mut end = breadcrumbs.end_content.take();
+        if let Some(end) = end.as_mut() {
+            end.prepaint_at(
+                bounds.origin + point(end_x, (bounds.size.height - state.end.height) * 0.5),
+                window,
+                cx,
+            );
+        }
+        (trail, end)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        (trail, end): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        trail.paint(window, cx);
+        if let Some(end) = end {
+            end.paint(window, cx);
+        }
+    }
+}
+
+impl Breadcrumbs {
+    fn item_id(&self, index: usize) -> ElementId {
+        ElementId::Name(format!("{}-item-{index}", self.id).into())
+    }
+
+    fn keep_trail_focus(
+        &self,
+        entries: &[Option<usize>],
+        menu: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.disabled {
+            return;
+        }
+        let return_to = window.use_keyed_state("breadcrumb-focus-return", cx, |_, _| None::<usize>);
+        let has_menu = entries.contains(&None);
+        let item_focus = |index, window: &mut Window, cx: &mut App| {
+            keyed_focus_handle(self.item_id(index), window, cx)
+        };
+        let restorable = *return_to.read(cx);
+        if menu.is_focused(window) {
+            if !has_menu {
+                let enabled = |index: &usize| !self.items[*index].disabled;
+                let index = restorable
+                    .filter(|index| entries.contains(&Some(*index)) && enabled(index))
+                    .or_else(|| entries.iter().copied().flatten().find(enabled));
+                if let Some(index) = index {
+                    item_focus(index, window, cx).0.focus(window);
+                }
+                return_to.update(cx, |index, _| *index = None);
+            }
+            return;
         }
 
-        trail
+        let hidden_focus = window.focused(cx).and_then(|_| {
+            (0..self.items.len())
+                .filter(|index| !entries.contains(&Some(*index)))
+                .find(|&index| item_focus(index, window, cx).1)
+        });
+        if let Some(index) = hidden_focus {
+            if has_menu {
+                return_to.update(cx, |restore, _| *restore = Some(index));
+                menu.focus(window);
+            } else if let Some(index) = entries
+                .iter()
+                .copied()
+                .flatten()
+                .find(|&index| !self.items[index].disabled)
+            {
+                item_focus(index, window, cx).0.focus(window);
+            }
+        } else if restorable.is_some() {
+            return_to.update(cx, |index, _| *index = None);
+        }
     }
+
+    fn link(
+        &self,
+        index: usize,
+        last_width: Pixels,
+        theme: &Theme,
+        rtl: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let item = &self.items[index];
+        let current = index + 1 == self.items.len();
+        let disabled = self.disabled || item.disabled;
+        let color = if disabled && !current {
+            theme.color.text_hint
+        } else {
+            theme.color.text_primary
+        };
+        let element_id = self.item_id(index);
+        let mut link = div()
+            .id(element_id.clone())
+            .flex()
+            .when(rtl, Styled::flex_row_reverse)
+            .items_center()
+            .flex_shrink_0()
+            .h(TRAIL_HEIGHT)
+            .rounded(px(2.0))
+            .text_variant(TextVariant::Body1, theme)
+            .text_color(color)
+            .when(current, |link| {
+                link.font_weight(theme.accent_weights.body)
+                    .max_w(last_width)
+            })
+            .child(item_content(
+                item,
+                rtl,
+                selectable_ellipsized_text("breadcrumb-text", item.text.clone()),
+            ));
+
+        if !disabled {
+            let (handle, _) = keyed_focus_handle(element_id, window, cx);
+            let handle = handle.tab_stop(true);
+            let activate = self.activation(index);
+            let hover = theme.color.text_link_hover;
+            link = keyboard_focus_ring(
+                link.cursor_pointer()
+                    .track_focus(&handle)
+                    .hover(move |style| style.text_color(hover))
+                    .on_click(move |event, window, cx| {
+                        if is_link_activation(event, window, cx) {
+                            activate(event, window, cx);
+                        }
+                    }),
+                &handle,
+                theme.color.line_focus,
+                px(0.0),
+                window,
+                cx,
+            );
+        }
+        link.into_any_element()
+    }
+
+    fn activation(&self, index: usize) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let item = self.items[index].on_click.clone();
+        let trail = self.on_action.clone();
+        move |event, window, cx| {
+            if let Some(handler) = &item {
+                handler(event, window, cx);
+            }
+            if let Some(handler) = &trail {
+                handler(&index, window, cx);
+            }
+        }
+    }
+
+    fn overflow(
+        &self,
+        entries: &[Option<usize>],
+        position: usize,
+        theme: &Theme,
+        rtl: bool,
+        focus: FocusHandle,
+    ) -> AnyElement {
+        let trigger = Button::new(format!("{}-ellipsis", self.id))
+            .view(ButtonView::Flat)
+            .size(ButtonSize::S)
+            .start_icon(ButtonIcon::Element(div().child("...").into_any_element()))
+            .focusable(false)
+            .disabled(self.disabled);
+        let trigger = if self.disabled {
+            trigger.into_any_element()
+        } else {
+            let start = position.min(1);
+            let end = entries[position + 1].unwrap_or(self.items.len());
+            DropdownMenu::new(format!("{}-overflow", self.id))
+                .trigger(trigger)
+                .trigger_focus(focus)
+                .size(MenuSize::M)
+                .placement(self.popup_placement)
+                .max_width(px(320.0))
+                .wrap_navigation()
+                .trigger_outline(ButtonSize::S.radius(theme))
+                .items((start..end).enumerate().map(|(depth, index)| {
+                    let item = &self.items[index];
+                    let inset = if self.staircase {
+                        spacing::X2 * depth as f32
+                    } else {
+                        Pixels::ZERO
+                    };
+                    MenuItem::new(format!("{}-hidden-{index}", self.id), item.text.clone())
+                        .content(item_content(item, rtl, item.text.clone()).when_else(
+                            rtl,
+                            |content| content.w_full().pr(inset),
+                            |content| content.pl(inset),
+                        ))
+                        .disabled(item.disabled)
+                        .on_click(self.activation(index))
+                }))
+                .into_any_element()
+        };
+        let margin = -spacing::X2;
+        h_flex()
+            .flex_shrink_0()
+            .ml(if rtl || position > 0 {
+                margin
+            } else {
+                Pixels::ZERO
+            })
+            .mr(if !rtl || position > 0 {
+                margin
+            } else {
+                Pixels::ZERO
+            })
+            .child(trigger)
+            .into_any_element()
+    }
+}
+
+fn item_content(item: &BreadcrumbItem, rtl: bool, label: impl IntoElement) -> gpui::Div {
+    h_flex()
+        .when(rtl, Styled::flex_row_reverse)
+        .items_center()
+        .gap(spacing::X1)
+        .min_w_0()
+        .when_some(item.icon, |row, icon| {
+            row.child(div().flex_shrink_0().child(Icon::new(icon).size_16()))
+        })
+        .child(
+            div()
+                .min_w_0()
+                .when(rtl, |label| label.text_align(gpui::TextAlign::Right))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(label),
+        )
+}
+
+fn measure(element: impl IntoElement, window: &mut Window, cx: &mut App) -> gpui::Size<Pixels> {
+    element.into_any_element().layout_as_root(
+        size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+        window,
+        cx,
+    )
 }
 
 fn separator_element(
@@ -396,11 +772,16 @@ fn separator_element(
     color: Hsla,
     metrics: TextMetrics,
     theme: &Theme,
+    rtl: bool,
 ) -> impl IntoElement {
     let content: AnyElement = match separator {
         BreadcrumbSeparator::Text(text) => div()
             .whitespace_nowrap()
-            .child(text.clone())
+            .child(if rtl {
+                format!("\u{202b}{text}\u{202c}").into()
+            } else {
+                text.clone()
+            })
             .into_any_element(),
         BreadcrumbSeparator::Icon(icon) => Icon::new(*icon).size_16().into_any_element(),
     };
@@ -410,6 +791,7 @@ fn separator_element(
         .flex_shrink_0()
         .px(spacing::X2)
         .text_metrics(metrics, &theme)
+        .font_family(theme.body_font())
         .text_color(color)
         .child(content)
 }
@@ -453,5 +835,41 @@ mod tests {
         );
         // A single visible slot still keeps the last item.
         assert_eq!(visible_entries(8, true, Some(1)), vec![Some(7)]);
+    }
+
+    #[test]
+    fn measured_overflow_uses_the_visible_width_and_expands_back() {
+        let layout = BreadcrumbLayout {
+            items: [32.0, 40.0, 102.0, 38.0, 53.0].map(px).to_vec(),
+            separator: px(23.0),
+            end: size(px(40.0), px(24.0)),
+        };
+        assert_eq!(
+            layout.fit(px(235.0) - layout.end.width, true, None),
+            vec![Some(0), None, Some(4)],
+        );
+        assert_eq!(
+            layout.fit(px(250.0) - layout.end.width, true, None),
+            vec![Some(0), None, Some(4)],
+        );
+        assert_eq!(
+            layout.fit(px(280.0) - layout.end.width, true, None),
+            vec![Some(0), None, Some(3), Some(4)],
+        );
+        assert_eq!(
+            layout.fit(px(430.0) - layout.end.width, true, None),
+            vec![Some(0), Some(1), Some(2), Some(3), Some(4)],
+        );
+    }
+
+    #[test]
+    fn a_long_first_item_collapses_even_if_it_is_the_only_ancestor() {
+        let layout = BreadcrumbLayout {
+            items: vec![px(250.0), px(75.0)],
+            separator: px(23.0),
+            end: gpui::Size::default(),
+        };
+        assert_eq!(layout.fit(px(110.0), true, None), vec![None, Some(1)]);
+        assert_eq!(layout.fit(px(110.0), true, Some(1)), vec![Some(1)]);
     }
 }
