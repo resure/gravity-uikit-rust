@@ -138,6 +138,14 @@ pub(super) struct GalleryRoute {
 }
 
 impl GalleryRoute {
+    pub(super) fn section(section: &'static str) -> Self {
+        Self {
+            section,
+            example: None,
+            anchor: None,
+        }
+    }
+
     pub(super) fn open(
         &self,
         gallery: &mut Gallery,

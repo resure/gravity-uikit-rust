@@ -184,7 +184,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("number_input", Some("step")) => example_file!("number_input", "step_fields"),
         ("number_input", _) => example_file!("number_input", "fields"),
         ("overlay", _) => example_file!("overlay", function),
-        ("overview", _) => example_file!("overview", function),
+        ("overview", _) => example_file!("overview", "landing"),
         ("pagination", _) => {
             example_file!(
                 "pagination",
@@ -268,6 +268,7 @@ fn source_entry<'a>(
             line.strip_prefix("fn ")
                 .or_else(|| line.strip_prefix("pub fn "))
                 .or_else(|| line.strip_prefix("pub(super) fn "))
+                .or_else(|| line.strip_prefix("pub(crate) fn "))
                 .or_else(|| line.strip_prefix("pub(in crate::sections) fn "))
                 .and_then(|declaration| declaration.strip_prefix(function))
                 .is_some_and(|signature| signature.starts_with('('))
@@ -322,6 +323,7 @@ mod tests {
     #[test]
     fn example_source_follows_the_actual_rust_dispatch() {
         for (section, example, file, signature) in [
+            ("overview", None, "overview.rs", "fn landing("),
             (
                 "list",
                 Some("drag-and-drop"),

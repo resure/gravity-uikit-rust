@@ -565,6 +565,7 @@ impl Gallery {
     ) -> impl IntoElement {
         v_flex()
             .gap(spacing::X2)
+            .when(self.options.direction.is_rtl(), Styled::text_right)
             .when(self.options.section.is_none(), |header| {
                 header.child(
                     Text::new({
@@ -655,6 +656,7 @@ impl Gallery {
             .direction(self.options.direction)
             .mobile(self.options.mobile)
             .child(StoryPreview {
+                gallery: self.options.section.is_none().then(|| cx.weak_entity()),
                 section: section.id,
                 build: section.build,
                 example: example.map(|example| example.id),
@@ -685,6 +687,7 @@ impl Gallery {
 
 #[derive(IntoElement)]
 struct StoryPreview {
+    gallery: Option<gpui::WeakEntity<Gallery>>,
     section: &'static str,
     build: fn(&mut Window, &mut App) -> gpui::AnyElement,
     example: Option<&'static str>,
@@ -698,6 +701,11 @@ impl RenderOnce for StoryPreview {
         } else if let Some(example) = self.example {
             sections::example(self.section, example, window, cx)
         } else {
+            if self.section == "overview"
+                && let Some(gallery) = self.gallery
+            {
+                return sections::overview::landing(window, cx, Some(gallery)).into_any_element();
+            }
             (self.build)(window, cx)
         }
     }
