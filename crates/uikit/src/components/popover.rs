@@ -12,7 +12,7 @@
 //! # use gravity_uikit::{Button, Popover, Text};
 //! # fn build() -> impl gpui::IntoElement {
 //! Popover::new("user-card")
-//!     .trigger(Button::new("open").label("Open"))
+//!     .trigger_button(Button::new("open").label("Open"))
 //!     .content(|_window, _cx| {
 //!         gpui::div().p(gpui::px(10.0)).child(Text::new("Popover content")).into_any_element()
 //!     })
@@ -33,7 +33,6 @@
 //! * Click and keyboard activation take panel focus by default and restore it on close. Use
 //!   [`Popover::modal`] to keep Tab inside the panel and its owned overlays.
 //! * The window is the portal container for deferred content.
-//! * ARIA props (`role`, `aria-label`, …) are omitted.
 
 use std::{fmt, rc::Rc, time::Duration};
 
@@ -277,12 +276,17 @@ pub enum PopoverTrigger {
 
 type ContentBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
 
+enum Anchor {
+    Custom(AnyElement),
+    Button(Box<crate::Button>),
+}
+
 /// A click-toggled popup: trigger + content, ported from Gravity's `Popover`.
 #[derive(IntoElement)]
 pub struct Popover {
     id: SharedString,
     accessibility_label: Option<SharedString>,
-    trigger: Option<AnyElement>,
+    trigger: Option<Anchor>,
     content: Option<ContentBuilder>,
     placement: PlacementStrategy,
     offset: gpui::Point<gpui::Pixels>,
@@ -355,7 +359,12 @@ impl Popover {
 
     /// The element that toggles the popover and anchors the floating panel.
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
-        self.trigger = Some(trigger.into_any_element());
+        self.trigger = Some(Anchor::Custom(trigger.into_any_element()));
+        self
+    }
+
+    pub fn trigger_button(mut self, button: crate::Button) -> Self {
+        self.trigger = Some(Anchor::Button(Box::new(button)));
         self
     }
 
@@ -651,6 +660,12 @@ impl RenderOnce for Popover {
             }
         }
         if let Some(trigger) = trigger {
+            let trigger = match trigger {
+                Anchor::Custom(element) => element,
+                Anchor::Button(button) => button
+                    .popup_trigger(gpui::accesskit::HasPopup::Dialog, open)
+                    .into_any_element(),
+            };
             trigger_container = trigger_container.child(trigger);
         }
         let trigger_container = if !disabled && !hover_enabled && click_after_release {
@@ -727,7 +742,7 @@ mod tests {
                 super::Popover::new("test-popover")
                     .accessibility_label("Actions")
                     .modal(self.modal)
-                    .trigger(
+                    .trigger_button(
                         crate::Button::new("trigger")
                             .label("Open")
                             .with_focus_handle(self.anchor.clone()),
@@ -766,6 +781,7 @@ mod tests {
                 let tree = window.debug_a11y_tree_json().unwrap();
                 assert!(tree.contains(r#""role": "Dialog""#));
                 assert!(tree.contains(r#""label": "Actions""#));
+                assert!(tree.contains(r#""expanded": true"#));
                 assert!(page.read(cx).target.is_focused(window));
             });
             let bounds = cx.debug_bounds("popover-content").unwrap();
@@ -783,6 +799,12 @@ mod tests {
                         .debug_a11y_tree_json()
                         .unwrap()
                         .contains(r#""role": "Dialog""#)
+                );
+                assert!(
+                    window
+                        .debug_a11y_tree_json()
+                        .unwrap()
+                        .contains(r#""expanded": false"#)
                 );
                 assert!(page.read(cx).anchor.is_focused(window));
             });

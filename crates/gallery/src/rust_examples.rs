@@ -628,6 +628,9 @@ mod tests {
             ("focus-management", [".modal(modal)", ".initial_focus("]),
         ] {
             let entry = source("popover", Some(id)).unwrap().entry;
+            if id == "default" {
+                assert!(entry.contains(".trigger_button(Button::new("));
+            }
             assert!(entries.insert(entry));
             for setting in settings {
                 assert!(entry.contains(setting), "{id} missing {setting}");

@@ -206,6 +206,7 @@ mod tests {
             cx.run_until_parked();
             let frames = cx.update(|window, cx| window.simulate_next_frame(cx));
             assert_eq!(frames > 0, visible, "{frames} callbacks at {offset}");
+            cx.executor().advance_clock(Duration::from_millis(50));
         }
     }
 

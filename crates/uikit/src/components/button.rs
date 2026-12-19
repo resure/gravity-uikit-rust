@@ -537,6 +537,7 @@ pub struct Button {
     selected: Option<bool>,
     accessibility_label: Option<SharedString>,
     expanded: Option<bool>,
+    popup: Option<gpui::accesskit::HasPopup>,
     disabled: bool,
     loading: bool,
     focusable: bool,
@@ -567,6 +568,7 @@ impl Button {
             selected: None,
             accessibility_label: None,
             expanded: None,
+            popup: None,
             disabled: false,
             loading: false,
             focusable: true,
@@ -668,6 +670,11 @@ impl Button {
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
         self
+    }
+
+    pub(crate) fn popup_trigger(mut self, kind: gpui::accesskit::HasPopup, open: bool) -> Self {
+        self.popup = Some(kind);
+        self.expanded(open)
     }
 
     pub fn expanded(mut self, expanded: bool) -> Self {
@@ -1123,6 +1130,7 @@ impl RenderOnce for Button {
             label,
             accessibility_label,
             expanded,
+            popup,
             selected,
             label_variant,
             start_icon,
@@ -1193,14 +1201,15 @@ impl RenderOnce for Button {
         let background_hover = style.background_hover;
         let motion = window.use_keyed_state(element_id.clone(), cx, |_, _| ButtonMotion::default());
         let (background_color, text_color, scale, pressed, animating) =
-            motion.update(cx, |motion, _| {
+            motion.update(cx, |motion, cx| {
                 motion.hovered &= enabled;
-                let (background, text) = if motion.hovered {
-                    (background_hover, style.text_hover)
-                } else {
-                    (background, style.text)
-                };
-                let now = Instant::now();
+                let (background, text) =
+                    if motion.hovered || (enabled && popup.is_some() && expanded == Some(true)) {
+                        (background_hover, style.text_hover)
+                    } else {
+                        (background, style.text)
+                    };
+                let now = cx.background_executor().now();
                 let animate = !loading && !disabled;
                 if !enabled {
                     motion.held = None;
@@ -1297,6 +1306,9 @@ impl RenderOnce for Button {
                 |button, name| button.aria_label(name),
             )
             .when_some(expanded, |button, open| button.aria_expanded(open))
+            .when_some(popup, |button, kind| {
+                button.a11y_synthetic_children(move |tree| tree.parent_node().set_has_popup(kind))
+            })
             .when_some(selected.filter(|_| href.is_none()), |button, pressed| {
                 button.aria_toggled(if pressed {
                     gpui::accesskit::Toggled::True
@@ -1388,7 +1400,8 @@ impl RenderOnce for Button {
                             return;
                         }
                         state.update(cx, |motion, cx| {
-                            if motion.release(PressSource::Keyboard, Instant::now()) {
+                            if motion.release(PressSource::Keyboard, cx.background_executor().now())
+                            {
                                 cx.notify();
                             }
                         });
@@ -1430,7 +1443,10 @@ impl RenderOnce for Button {
                                 && released.read(cx).held == Some(PressSource::Pointer)
                             {
                                 released.update(cx, |motion, cx| {
-                                    if motion.release(PressSource::Pointer, Instant::now()) {
+                                    if motion.release(
+                                        PressSource::Pointer,
+                                        cx.background_executor().now(),
+                                    ) {
                                         cx.notify();
                                     }
                                 });
@@ -1441,7 +1457,10 @@ impl RenderOnce for Button {
                                 && motion.read(cx).held == Some(PressSource::Pointer)
                             {
                                 motion.update(cx, |motion, cx| {
-                                    if motion.release(PressSource::Pointer, Instant::now()) {
+                                    if motion.release(
+                                        PressSource::Pointer,
+                                        cx.background_executor().now(),
+                                    ) {
                                         cx.notify();
                                     }
                                 });
@@ -1532,6 +1551,7 @@ impl RenderOnce for Button {
             move |bounds, window, cx| {
                 let bounds = scale_from_center(bounds, scale);
                 let mut face = div()
+                    .debug_selector(|| format!("pressed-face-{id}"))
                     .flex()
                     .when(rtl, |face| face.flex_row_reverse())
                     .items_center()
@@ -1643,6 +1663,44 @@ mod tests {
             assert!(tree.contains(property), "{tree}");
         }
         assert_eq!(tree.matches(r#""toggled":"#).count(), 1);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn release_outside_restores_face_without_clicking(cx: &mut gpui::TestAppContext) {
+        struct Form;
+        impl gpui::Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(200.)).child(
+                    Button::new("save")
+                        .label("Save")
+                        .width(ButtonWidth::Max)
+                        .on_click(|_, _, _| panic!("released outside")),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Form);
+        cx.run_until_parked();
+        let point = gpui::point(px(50.), px(10.));
+        let outside = gpui::point(px(250.), px(50.));
+        cx.simulate_mouse_down(point, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        let face = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds("pressed-face-save")
+                .map(|bounds| bounds.size.width)
+        };
+        let pressed = face(cx, 0).unwrap();
+        assert!((pressed - px(192.)).abs() <= px(1.));
+        cx.simulate_mouse_move(outside, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        let mid = face(cx, 50).unwrap();
+        assert!(mid > pressed && mid < px(200.));
+        assert!(face(cx, 50).is_none());
     }
 
     #[gpui::test]

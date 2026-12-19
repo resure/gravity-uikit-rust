@@ -44,7 +44,7 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
 fn story_popover(id: &'static str, label: &'static str) -> Popover {
     Popover::new(id)
         .accessibility_label(label)
-        .trigger(Button::new(format!("{id}-trigger")).label(label))
+        .trigger_button(Button::new(format!("{id}-trigger")).label(label))
         .trigger_mode(PopoverTrigger::All)
         .placement(PopupPlacement::Bottom)
         .focus_on_activation(false)
@@ -197,7 +197,7 @@ fn modal_example(window: &mut Window, cx: &mut App) -> Popover {
     let initial = last.read(cx).focus_handle(cx);
     Popover::new("popover-modal")
         .accessibility_label("Modal popover")
-        .trigger(Button::new("popover-modal-trigger").label("Open modal popover"))
+        .trigger_button(Button::new("popover-modal-trigger").label("Open modal popover"))
         .modal(true)
         .initial_focus(initial)
         .width(px(240.0))
@@ -227,7 +227,7 @@ impl Render for ControlledExample {
             .child(
                 Popover::new("popover-controlled")
                     .accessibility_label("Controlled popover")
-                    .trigger(Button::new("popover-controlled-trigger").label("Anchor"))
+                    .trigger_button(Button::new("popover-controlled-trigger").label("Anchor"))
                     .open(self.open)
                     .on_open_change(move |open, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
@@ -270,7 +270,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     "Default",
                     Popover::new("popover-default")
                         .accessibility_label("Default popover")
-                        .trigger(Button::new("popover-default-trigger").label("Anchor"))
+                        .trigger_button(Button::new("popover-default-trigger").label("Anchor"))
                         .trigger_mode(PopoverTrigger::All)
                         .content(content),
                 ))
@@ -278,14 +278,14 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     "Click",
                     Popover::new("popover-click")
                         .accessibility_label("Click popover")
-                        .trigger(Button::new("popover-click-trigger").label("Anchor"))
+                        .trigger_button(Button::new("popover-click-trigger").label("Anchor"))
                         .content(content),
                 ))
                 .child(sample(
                     "Disabled",
                     Popover::new("popover-disabled")
                         .accessibility_label("Disabled popover")
-                        .trigger(Button::new("popover-disabled-trigger").label("Anchor"))
+                        .trigger_button(Button::new("popover-disabled-trigger").label("Anchor"))
                         .trigger_mode(PopoverTrigger::All)
                         .disabled(true)
                         .content(content),
@@ -300,7 +300,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(
                     Popover::new("popover-delay-open")
                         .accessibility_label("Open delay")
-                        .trigger(
+                        .trigger_button(
                             Button::new("popover-delay-open-trigger").label("Open delay: 1000 ms"),
                         )
                         .trigger_mode(PopoverTrigger::All)
@@ -310,7 +310,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(
                     Popover::new("popover-delay-close")
                         .accessibility_label("Close delay")
-                        .trigger(
+                        .trigger_button(
                             Button::new("popover-delay-close-trigger")
                                 .label("Close delay: 2000 ms"),
                         )
@@ -329,7 +329,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     "Open only",
                     Popover::new("popover-open-only")
                         .accessibility_label("Open only")
-                        .trigger(Button::new("popover-open-only-trigger").label("Anchor"))
+                        .trigger_button(Button::new("popover-open-only-trigger").label("Anchor"))
                         .toggle(false)
                         .content(content),
                 ))
@@ -337,7 +337,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     "Pointer rest",
                     Popover::new("popover-pointer-rest")
                         .accessibility_label("Pointer rest")
-                        .trigger(
+                        .trigger_button(
                             Button::new("popover-pointer-rest-trigger").label("Rest for 350 ms"),
                         )
                         .trigger_mode(PopoverTrigger::All)
@@ -350,7 +350,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
             "Safe polygon",
             Popover::new("popover-safe-polygon")
                 .accessibility_label("Safe polygon")
-                .trigger(Button::new("popover-safe-trigger").label("Anchor"))
+                .trigger_button(Button::new("popover-safe-trigger").label("Anchor"))
                 .trigger_mode(PopoverTrigger::All)
                 .open_delay(Duration::ZERO)
                 .close_delay(Duration::ZERO)
@@ -367,7 +367,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
             "Keep mounted",
             Popover::new("popover-draft")
                 .accessibility_label("Edit a draft")
-                .trigger(Button::new("popover-draft-trigger").label("Edit a draft"))
+                .trigger_button(Button::new("popover-draft-trigger").label("Edit a draft"))
                 .keep_mounted(true)
                 .width(px(240.0))
                 .content(|window, cx| {
@@ -388,7 +388,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(
                     Popover::new("popover-focus")
                         .accessibility_label("Popover controls")
-                        .trigger(Button::new("popover-focus-trigger").label("With controls"))
+                        .trigger_button(Button::new("popover-focus-trigger").label("With controls"))
                         .arrow(true)
                         .content(|_, _| {
                             v_flex()
