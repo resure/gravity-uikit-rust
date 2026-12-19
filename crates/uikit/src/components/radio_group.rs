@@ -313,11 +313,30 @@ impl RadioNavigation {
         }
     }
 
-    pub(super) fn on_key_down(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
-        self.on_directional_key_down(event, Direction::Ltr, window, cx);
+    pub(super) fn bind_group(
+        self: &Rc<Self>,
+        container: gpui::Div,
+        id: SharedString,
+        label: Option<SharedString>,
+        horizontal: bool,
+        direction: Direction,
+    ) -> gpui::Stateful<gpui::Div> {
+        let navigation = self.clone();
+        container
+            .id(id)
+            .role(gpui::Role::RadioGroup)
+            .aria_orientation(if horizontal {
+                gpui::accesskit::Orientation::Horizontal
+            } else {
+                gpui::accesskit::Orientation::Vertical
+            })
+            .when_some(label, |group, label| group.aria_label(label))
+            .on_key_down(move |event, window, cx| {
+                navigation.on_directional_key_down(event, direction, window, cx)
+            })
     }
 
-    pub(super) fn on_directional_key_down(
+    fn on_directional_key_down(
         &self,
         event: &KeyDownEvent,
         direction: Direction,
@@ -418,11 +437,10 @@ impl RenderOnce for RadioGroup {
             window,
             cx,
         ));
-        let handle_arrows = navigation.clone();
         let inline_direction = inline_direction(cx);
         let horizontal = direction == RadioGroupDirection::Horizontal;
         let option_count = options.len();
-        let mut container = match direction {
+        let container = match direction {
             RadioGroupDirection::Horizontal => {
                 let row_gap = match size {
                     RadioSize::M => px(2.0),
@@ -438,18 +456,14 @@ impl RenderOnce for RadioGroup {
                     .gap_y(row_gap)
             }
             RadioGroupDirection::Vertical => div().flex().flex_col().gap(gap),
-        }
-        .id(id.clone())
-        .role(gpui::Role::RadioGroup)
-        .aria_orientation(if horizontal {
-            gpui::accesskit::Orientation::Horizontal
-        } else {
-            gpui::accesskit::Orientation::Vertical
-        })
-        .when_some(accessibility_label, |group, label| group.aria_label(label))
-        .on_key_down(move |event, window, cx| {
-            handle_arrows.on_directional_key_down(event, inline_direction, window, cx)
-        });
+        };
+        let mut container = navigation.bind_group(
+            container,
+            id.clone(),
+            accessibility_label,
+            horizontal,
+            inline_direction,
+        );
 
         for (index, option) in options.into_iter().enumerate() {
             let selected = value.as_ref().is_some_and(|value| *value == option.value);

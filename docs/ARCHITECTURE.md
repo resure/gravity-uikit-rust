@@ -24,9 +24,11 @@ Gravity controls the graphics, motion and label layout. All three use the same
 Space key handler so a focused control toggles on release without scrolling its
 container. Enter leaves the value unchanged.
 
-`RadioGroup` manages one Tab stop and follows the nearest `ThemeProvider` when
+`RadioGroup` and `SegmentedRadioGroup` each manage one Tab stop and follow the nearest `ThemeProvider` when
 mapping arrow keys to options. This allows left-to-right and right-to-left groups
-in the same window. Each radio exposes its position and the total option count.
+in the same window. Each radio exposes its position and the total option count. An
+icon-only segment uses its explicit accessible label, text tooltip or option value,
+in that order.
 
 ### Migrating an app from GPUI 0.2
 

@@ -34,11 +34,11 @@ use std::{
 };
 
 use gpui::{
-    AlignSelf, AnyView, App, BorderStyle, ClickEvent, Corners, Edges, Hsla, IntoElement,
-    KeyboardButton, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, prelude::*, px,
-    quad,
+    AlignSelf, AnyView, App, BorderStyle, ClickEvent, Corners, Edges, Hsla, IntoElement, Pixels,
+    RenderOnce, SharedString, Styled, Window, canvas, div, prelude::*, px, quad,
 };
 
+use crate::components::checkbox::on_space_release;
 use crate::components::radio_group::{
     ChangeHandler, RadioNavigation, option_id, resolve_group_selection,
 };
@@ -49,6 +49,7 @@ use crate::styling::{
 };
 use crate::theme::{ActiveTheme, Theme, direction};
 use crate::typography::{TextStyled as _, TextVariant, ellipsized_text};
+use gpui_base::A11yDisabledExt;
 
 /// The size of a segmented radio group, mirroring Gravity's `SegmentedRadioGroupSize`
 /// (`s | m | l | xl`).
@@ -139,6 +140,7 @@ pub struct SegmentedRadioGroupOption {
     icon: Option<IconName>,
     content: Option<AnyView>,
     tooltip: Option<SegmentTooltip>,
+    accessibility_label: Option<SharedString>,
     disabled: bool,
 }
 
@@ -157,6 +159,7 @@ impl SegmentedRadioGroupOption {
             icon: None,
             content: None,
             tooltip: None,
+            accessibility_label: None,
             disabled: false,
         }
     }
@@ -169,6 +172,7 @@ impl SegmentedRadioGroupOption {
             icon: Some(icon),
             content: None,
             tooltip: None,
+            accessibility_label: None,
             disabled: false,
         }
     }
@@ -208,6 +212,11 @@ impl SegmentedRadioGroupOption {
         self
     }
 
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
     /// Disables just this option (`option.disabled`).
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -224,6 +233,7 @@ pub struct SegmentedRadioGroup {
     default_value: Option<SharedString>,
     size: SegmentedRadioGroupSize,
     width: SegmentedRadioGroupWidth,
+    accessibility_label: Option<SharedString>,
     disabled: bool,
     on_change: Option<ChangeHandler>,
 }
@@ -238,6 +248,7 @@ impl SegmentedRadioGroup {
             default_value: None,
             size: SegmentedRadioGroupSize::M,
             width: SegmentedRadioGroupWidth::Auto,
+            accessibility_label: None,
             disabled: false,
             on_change: None,
         }
@@ -273,6 +284,11 @@ impl SegmentedRadioGroup {
         self
     }
 
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
     /// Disables every option. Options can also be disabled individually.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -301,6 +317,7 @@ impl SegmentedRadioGroup {
 #[derive(Default)]
 struct SegmentMotion {
     keyboard_focused: bool,
+    space_pressed: bool,
     hovered: bool,
     background: ColorMotion,
     border: ColorMotion,
@@ -317,6 +334,7 @@ impl RenderOnce for SegmentedRadioGroup {
             size,
             width,
             disabled,
+            accessibility_label,
             on_change,
         } = self;
         let (value, on_change) =
@@ -340,20 +358,12 @@ impl RenderOnce for SegmentedRadioGroup {
         let padding = size.text_padding();
         let font_size = size.text_variant().metrics(theme).font_size;
         let count = options.len();
-        let handle_arrows = navigation.clone();
         let mut root = div()
             .flex()
             .flex_row()
             .when(rtl, Styled::flex_row_reverse)
             .items_center()
-            .text_variant(size.text_variant(), theme)
-            .on_key_down(move |event, window, cx| {
-                if rtl {
-                    handle_arrows.on_directional_key_down(event, direction, window, cx);
-                } else {
-                    handle_arrows.on_key_down(event, window, cx);
-                }
-            });
+            .text_variant(size.text_variant(), theme);
         let intrinsic = width == SegmentedRadioGroupWidth::Intrinsic;
         root = match width {
             SegmentedRadioGroupWidth::Intrinsic => {
@@ -367,6 +377,8 @@ impl RenderOnce for SegmentedRadioGroup {
             SegmentedRadioGroupWidth::Max => root.w_full(),
         };
 
+        let mut root =
+            navigation.bind_group(root, id.clone(), accessibility_label, true, direction);
         let mut previous_checked = false;
         for (index, option) in options.into_iter().enumerate() {
             let checked = value.as_ref() == Some(&option.value);
@@ -411,6 +423,8 @@ impl RenderOnce for SegmentedRadioGroup {
             let (background, border, text, moving, reveal) = motion.update(cx, |motion, _| {
                 let reveal = focused && !motion.keyboard_focused;
                 motion.keyboard_focused = focused;
+                motion.space_pressed &= window.is_window_active()
+                    && handle.as_ref().is_some_and(|h| h.is_focused(window));
                 let hovered = motion.hovered && !is_disabled && !checked;
                 let now = Instant::now();
                 let duration = Duration::from_millis(150);
@@ -466,8 +480,22 @@ impl RenderOnce for SegmentedRadioGroup {
                 left: if left || checked { px(1.0) } else { px(0.0) },
                 right: if right || checked { px(1.0) } else { px(0.0) },
             };
-            let mut option_element = div()
-                .id(element_id)
+            let name = option
+                .accessibility_label
+                .or_else(|| option.label.clone())
+                .or_else(|| match &option.tooltip {
+                    Some(SegmentTooltip::Text(text)) => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| option.value.clone());
+            let mut option_element = gpui_base::Radio::new(element_id)
+                .accessibility_label(name)
+                .checked(checked)
+                .disabled(is_disabled)
+                .set_position(index + 1, count)
+                .when_some(handle.as_ref(), |el, h| {
+                    el.track_focus(h).tab_stop(h.tab_stop)
+                })
                 .relative()
                 .flex()
                 .flex_row()
@@ -551,26 +579,28 @@ impl RenderOnce for SegmentedRadioGroup {
             if let Some(handle) = handle {
                 let select = navigation.clone();
                 let value = option.value;
-                option_element = keyboard_focus_ring(
-                    option_element.track_focus(&handle), &handle, focus, px(-1.0), window, cx,
-                )
-                .on_hover(move |hovered, window, cx| {
-                    motion.update(cx, |motion, _| motion.hovered = *hovered);
-                    window.refresh();
-                })
-                .on_key_down(|event, window, cx| {
-                    if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
-                        cx.stop_propagation();
-                        window.prevent_default();
-                    }
-                })
-                .on_click(move |event, window, cx| {
-                    if matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) {
-                        return;
-                    }
-                    window.focus(&handle, cx);
-                    select.select(&value, window, cx);
-                });
+                let key_select = select.clone();
+                let key_value = value.clone();
+                option_element = on_space_release(
+                    option_element,
+                    &motion,
+                    |m| &mut m.space_pressed,
+                    &handle,
+                    move |window, cx| key_select.select(&key_value, window, cx),
+                );
+                option_element =
+                    keyboard_focus_ring(option_element, &handle, focus, px(-1.0), window, cx)
+                        .on_hover(move |hovered, window, cx| {
+                            motion.update(cx, |motion, _| motion.hovered = *hovered);
+                            window.refresh();
+                        })
+                        .on_change(move |_, event, window, cx| {
+                            if matches!(event, ClickEvent::Keyboard(_)) {
+                                return;
+                            }
+                            window.focus(&handle, cx);
+                            select.select(&value, window, cx);
+                        });
                 if !checked {
                     option_element = option_element.cursor_pointer();
                 }
@@ -588,7 +618,7 @@ impl RenderOnce for SegmentedRadioGroup {
                 root.child(option_element)
             };
         }
-        root
+        root.a11y_disabled(disabled)
     }
 }
 
@@ -596,6 +626,57 @@ impl RenderOnce for SegmentedRadioGroup {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[gpui::test]
+    fn space_selects_on_release_and_arrows_skip_disabled_segments(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        struct Form(Rc<RefCell<Vec<SharedString>>>);
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let changes = self.0.clone();
+                SegmentedRadioGroup::new("filter")
+                    .accessibility_label("Filter")
+                    .options(vec![
+                        SegmentedRadioGroupOption::icon_only("info", IconName::CircleInfoFill)
+                            .accessibility_label("Information"),
+                        SegmentedRadioGroupOption::new("disabled", "Unavailable").disabled(true),
+                        SegmentedRadioGroupOption::new("all", "All"),
+                    ])
+                    .on_change(move |value, _, _| changes.borrow_mut().push(value))
+            }
+        }
+        cx.update(crate::init);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Form(changes.clone()));
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes(key);
+            assert!(changes.borrow().is_empty());
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(*changes.borrow(), ["info"]);
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        for property in [
+            r#""role": "RadioGroup""#,
+            r#""label": "Filter""#,
+            r#""label": "Information""#,
+            r#""selected": true"#,
+            r#""size_of_set": 3"#,
+        ] {
+            assert!(tree.contains(property), "{tree}");
+        }
+        cx.simulate_keystrokes("right right");
+        assert_eq!(*changes.borrow(), ["info", "all", "info"]);
+    }
 
     struct Picker {
         scroll: gpui::ScrollHandle,
