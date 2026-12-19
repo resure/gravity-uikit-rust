@@ -496,8 +496,10 @@ impl RenderOnce for Progress {
         let id = ElementId::NamedInteger(self.id.clone(), u64::from(stacked));
         let motion = window.use_keyed_state(id.clone(), cx, |_, _| ProgressMotion::default());
         let now = cx.background_executor().now();
+        let motion_enabled = !crate::prefers_reduced_motion(cx);
         let (extent, moving) = motion.update(cx, |motion, _| {
-            let animate = stacked || (!segments.is_empty() && !motion.segments.is_empty());
+            let animate = motion_enabled
+                && (stacked || (!segments.is_empty() && !motion.segments.is_empty()));
             let (extent, mut moving) = motion
                 .extent
                 .sample_progress(extent, now, animate, mix_value);
@@ -518,7 +520,6 @@ impl RenderOnce for Progress {
             }
             (extent, moving)
         });
-        let animate_stripes = !crate::prefers_reduced_motion(cx);
         let label = self.text.filter(|_| self.size == ProgressSize::M);
         let text_color = self
             .text_color
@@ -576,6 +577,7 @@ impl RenderOnce for Progress {
                     .flex_shrink_0()
                     .h_full()
                     .w(relative(segment.width))
+                    .debug_selector(|| format!("progress-stack-{}-{index}", self.id))
                     .overflow_hidden()
                     .child(segment_fill(&track_bounds, radius, segment.color))
                     .when(segment.loading, |element| {
@@ -583,7 +585,7 @@ impl RenderOnce for Progress {
                         element.child(loading_stripes(
                             &theme,
                             id,
-                            animate_stripes,
+                            motion_enabled,
                             &track_bounds,
                             radius,
                             None,
@@ -635,7 +637,7 @@ impl RenderOnce for Progress {
                         element.child(loading_stripes(
                             &theme,
                             "progress-stripes".into(),
-                            animate_stripes,
+                            motion_enabled,
                             &track_bounds,
                             radius,
                             Some(rtl),
@@ -720,9 +722,14 @@ mod tests {
                 div()
                     .w(px(200.))
                     .child(Progress::new("download").value(self.0))
+                    .child(Progress::new("parts").stack([
+                        ProgressStackItem::new(self.0),
+                        ProgressStackItem::new(100. - self.0),
+                    ]))
             }
         }
         cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
         let (download, cx) = cx.add_window_view(|_, _| Download(20.));
         cx.run_until_parked();
         download.update(cx, |download, cx| {
@@ -734,8 +741,27 @@ mod tests {
             cx.executor().advance_clock(Duration::from_millis(ms));
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
-            let fill = cx.debug_bounds("progress-fill-download").unwrap();
-            assert!((fill.size.width - px(width)).abs() <= px(1.), "{fill:?}");
+            for selector in ["progress-fill-download", "progress-stack-parts-0"] {
+                let fill = cx.debug_bounds(selector).unwrap();
+                assert!((fill.size.width - px(width)).abs() <= px(1.), "{fill:?}");
+            }
+        }
+        download.update(cx, |download, cx| {
+            download.0 = 30.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        cx.run_until_parked();
+        for (value, expected) in [(30., 60.), (75., 150.)] {
+            download.update(cx, |download, cx| {
+                download.0 = value;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for selector in ["progress-fill-download", "progress-stack-parts-0"] {
+                assert_eq!(cx.debug_bounds(selector).unwrap().size.width, px(expected));
+            }
         }
     }
 
