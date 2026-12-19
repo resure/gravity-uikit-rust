@@ -50,96 +50,168 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
     },
 ];
 
-fn field(id: &'static str, placeholder: &'static str) -> NumberInput {
-    NumberInput::new(id).placeholder(placeholder)
+fn default_fields() -> Vec<NumberInput> {
+    vec![NumberInput::new("default").accessibility_label("Number")]
 }
 
-fn content_button(id: &'static str) -> Button {
-    Button::icon(id, IconName::ArrowShapeUpToLine)
-        .flat()
-        .tooltip(|window, cx| Tooltip::new("example button").build(window, cx))
+fn behaviour_fields(window: &mut Window, cx: &mut App) -> Vec<NumberInput> {
+    let controlled = window.use_keyed_state("number-controlled", cx, |_, _| None);
+    vec![
+        NumberInput::new("controlled")
+            .placeholder("controlled")
+            .value(*controlled.read(cx))
+            .on_change(move |value, _, cx| {
+                controlled.update(cx, |current, cx| {
+                    *current = *value;
+                    cx.notify();
+                });
+            }),
+        NumberInput::new("uncontrolled").placeholder("uncontrolled"),
+    ]
+}
+
+fn sizes_fields() -> Vec<NumberInput> {
+    vec![
+        NumberInput::new("size-s")
+            .placeholder("size=s")
+            .size(TextInputSize::S),
+        NumberInput::new("size-m")
+            .placeholder("size=m")
+            .size(TextInputSize::M),
+        NumberInput::new("size-l")
+            .placeholder("size=l")
+            .size(TextInputSize::L),
+        NumberInput::new("size-xl")
+            .placeholder("size=xl")
+            .size(TextInputSize::Xl),
+    ]
+}
+
+fn errors_fields() -> Vec<NumberInput> {
+    vec![
+        NumberInput::new("invalid")
+            .placeholder("without message")
+            .invalid(true),
+        NumberInput::new("error-inside")
+            .placeholder("inside error placement")
+            .error("A validation error has occurred")
+            .error_inside(true),
+        NumberInput::new("error-outside")
+            .placeholder("outside error placement")
+            .error("A validation error has occurred"),
+    ]
+}
+
+fn view_fields() -> Vec<NumberInput> {
+    vec![
+        NumberInput::new("normal").placeholder("view=normal"),
+        NumberInput::new("normal-disabled")
+            .placeholder("view=normal disabled")
+            .disabled(true),
+        NumberInput::new("clear")
+            .placeholder("view=clear")
+            .view(TextInputView::Clear),
+        NumberInput::new("clear-disabled")
+            .placeholder("view=clear disabled")
+            .view(TextInputView::Clear)
+            .disabled(true),
+    ]
+}
+
+fn controls_fields() -> Vec<NumberInput> {
+    vec![
+        NumberInput::new("with-controls").placeholder("with controls"),
+        NumberInput::new("without-controls")
+            .placeholder("without controls")
+            .hidden_controls(true),
+        NumberInput::new("clearable")
+            .placeholder("has clear")
+            .default_value(Some(123.0))
+            .clearable(true),
+    ]
+}
+
+fn additional_content_fields() -> Vec<NumberInput> {
+    fn content_button(id: &'static str) -> Button {
+        Button::icon(id, IconName::ArrowShapeUpToLine)
+            .accessibility_label("example button")
+            .flat()
+            .tooltip(|window, cx| Tooltip::new("example button").build(window, cx))
+    }
+
+    vec![
+        NumberInput::new("text-start")
+            .placeholder("without start content")
+            .start_content(Text::new("$")),
+        NumberInput::new("text-end")
+            .placeholder("without end content")
+            .end_content(Text::new("$")),
+        NumberInput::new("button-start")
+            .placeholder("without button start content")
+            .start_content(content_button("example-start")),
+        NumberInput::new("button-end")
+            .placeholder("without button end content")
+            .end_content(content_button("example-end")),
+    ]
 }
 
 fn step_fields() -> Vec<NumberInput> {
     vec![
-        field("step-default", "default [step=1]"),
-        field("step-five", "step=5").step(5.0),
-        field("shift-multiplier", "shiftMultiplier=50").shift_multiplier(50.0),
-        field("step-minimum", "step=5 min=2").step(5.0).min(2.0),
-        field("step-decimal", "step=1.25 with allowDecimal")
+        NumberInput::new("step-default").placeholder("default [step=1]"),
+        NumberInput::new("step-five")
+            .placeholder("step=5")
+            .step(5.0),
+        NumberInput::new("shift-multiplier")
+            .placeholder("shiftMultiplier=50")
+            .shift_multiplier(50.0),
+        NumberInput::new("step-minimum")
+            .placeholder("step=5 min=2")
+            .step(5.0)
+            .min(2.0),
+        NumberInput::new("step-decimal")
+            .placeholder("step=1.25 with allowDecimal")
             .allow_decimal(true)
             .step(1.25),
     ]
 }
 
+fn min_max_fields() -> Vec<NumberInput> {
+    vec![
+        NumberInput::new("min-max")
+            .placeholder("min=-1000 max=1000")
+            .min(-1000.0)
+            .max(1000.0),
+        NumberInput::new("min-max-decimal")
+            .placeholder("min=-10.25 max=1000 with allowDecimal")
+            .min(-10.25)
+            .max(1000.0)
+            .allow_decimal(true),
+    ]
+}
+
+fn text_hints_fields() -> Vec<NumberInput> {
+    vec![
+        NumberInput::new("label")
+            .placeholder("with label")
+            .label("Label:"),
+        NumberInput::new("note")
+            .placeholder("with note")
+            .hint("Additional"),
+    ]
+}
+
 fn fields(id: &str, window: &mut Window, cx: &mut App) -> Vec<NumberInput> {
     match id {
-        "default" => vec![NumberInput::new("default")],
-        "behaviour" => {
-            let controlled = window.use_keyed_state("number-controlled", cx, |_, _| None);
-            vec![
-                field("controlled", "controlled")
-                    .value(*controlled.read(cx))
-                    .on_change(move |value, _, cx| {
-                        controlled.update(cx, |current, cx| {
-                            *current = *value;
-                            cx.notify();
-                        });
-                    }),
-                field("uncontrolled", "uncontrolled"),
-            ]
-        }
-        "sizes" => vec![
-            field("size-s", "size=s").size(TextInputSize::S),
-            field("size-m", "size=m").size(TextInputSize::M),
-            field("size-l", "size=l").size(TextInputSize::L),
-            field("size-xl", "size=xl").size(TextInputSize::Xl),
-        ],
-        "errors" => vec![
-            field("invalid", "without message").invalid(true),
-            field("error-inside", "inside error placement")
-                .error("A validation error has occurred")
-                .error_inside(true),
-            field("error-outside", "outside error placement")
-                .error("A validation error has occurred"),
-        ],
-        "view" => vec![
-            field("normal", "view=normal"),
-            field("normal-disabled", "view=normal disabled").disabled(true),
-            field("clear", "view=clear").view(TextInputView::Clear),
-            field("clear-disabled", "view=clear disabled")
-                .view(TextInputView::Clear)
-                .disabled(true),
-        ],
-        "controls" => vec![
-            field("with-controls", "with controls"),
-            field("without-controls", "without controls").hidden_controls(true),
-            field("clearable", "has clear")
-                .default_value(Some(123.0))
-                .clearable(true),
-        ],
-        "additional-content" => vec![
-            field("text-start", "without start content").start_content(Text::new("$")),
-            field("text-end", "without end content").end_content(Text::new("$")),
-            field("button-start", "without button start content")
-                .start_content(content_button("example-start")),
-            field("button-end", "without button end content")
-                .end_content(content_button("example-end")),
-        ],
+        "default" => default_fields(),
+        "behaviour" => behaviour_fields(window, cx),
+        "sizes" => sizes_fields(),
+        "errors" => errors_fields(),
+        "view" => view_fields(),
+        "controls" => controls_fields(),
+        "additional-content" => additional_content_fields(),
         "step" => step_fields(),
-        "min-max" => vec![
-            field("min-max", "min=-1000 max=1000")
-                .min(-1000.0)
-                .max(1000.0),
-            field("min-max-decimal", "min=-10.25 max=1000 with allowDecimal")
-                .min(-10.25)
-                .max(1000.0)
-                .allow_decimal(true),
-        ],
-        "text-hints" => vec![
-            field("label", "with label").label("Label:"),
-            field("note", "with note").hint("Additional"),
-        ],
+        "min-max" => min_max_fields(),
+        "text-hints" => text_hints_fields(),
         _ => unreachable!(),
     }
 }

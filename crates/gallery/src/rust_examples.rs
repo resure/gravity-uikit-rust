@@ -221,8 +221,19 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("menu", None) => render_example!("menu", MenuDemo),
         ("modal", Some(_)) => example_file!("modal", Some("impl ModalStories"), "modal"),
         ("modal", None) => example_file!("modal", Some("impl Render for ModalDemo"), "render"),
+        ("number_input", Some("default")) => example_file!("number_input", "default_fields"),
+        ("number_input", Some("behaviour")) => example_file!("number_input", "behaviour_fields"),
+        ("number_input", Some("sizes")) => example_file!("number_input", "sizes_fields"),
+        ("number_input", Some("errors")) => example_file!("number_input", "errors_fields"),
+        ("number_input", Some("view")) => example_file!("number_input", "view_fields"),
+        ("number_input", Some("controls")) => example_file!("number_input", "controls_fields"),
+        ("number_input", Some("additional-content")) => {
+            example_file!("number_input", "additional_content_fields")
+        }
         ("number_input", Some("step")) => example_file!("number_input", "step_fields"),
-        ("number_input", _) => example_file!("number_input", "fields"),
+        ("number_input", Some("min-max")) => example_file!("number_input", "min_max_fields"),
+        ("number_input", Some("text-hints")) => example_file!("number_input", "text_hints_fields"),
+        ("number_input", None) => example_file!("number_input", "section"),
         ("overlay", _) => example_file!("overlay", function),
         ("overview", _) => example_file!("overview", "landing"),
         ("pagination", _) => {
@@ -511,6 +522,33 @@ mod tests {
                 };
                 assert!(source.entry.contains(expected), "{}", source.entry);
             }
+        }
+    }
+
+    #[test]
+    fn number_input_stories_show_their_own_settings() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("number_input") {
+            let source = source("number_input", Some(story.id)).unwrap();
+            assert!(lines.insert(source.line), "{}", story.id);
+            let setting = match story.id {
+                "default" => ".accessibility_label(",
+                "behaviour" => ".on_change(",
+                "sizes" => ".size(TextInputSize::Xl)",
+                "errors" => ".error_inside(true)",
+                "view" => ".view(TextInputView::Clear)",
+                "controls" => ".hidden_controls(true)",
+                "additional-content" => ".start_content(",
+                "step" => ".shift_multiplier(50.0)",
+                "min-max" => ".min(-10.25)",
+                "text-hints" => ".hint(",
+                id => panic!("{id}"),
+            };
+            assert!(
+                source.entry.contains("NumberInput::new") && source.entry.contains(setting),
+                "{}",
+                story.id
+            );
         }
     }
 
