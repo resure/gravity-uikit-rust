@@ -14,7 +14,7 @@ use gravity_uikit::{
 };
 
 use super::ExampleInfo;
-use crate::viewport::{focus_reveal, horizontal_preview};
+use crate::viewport::horizontal_preview;
 
 pub const EXAMPLES: &[ExampleInfo] = &[
     ExampleInfo {
@@ -41,37 +41,41 @@ const VIEWS: [(&str, LinkView); 3] = [
     ("Secondary", LinkView::Secondary),
 ];
 
+#[derive(Default)]
 struct LinkShowcase {
+    layout: Option<GridLayout>,
     visited: bool,
 }
 
 struct ShowcaseColumn {
-    heading: String,
+    heading: gpui::SharedString,
     view: LinkView,
     visitable: bool,
     width: Pixels,
     min_width: Pixels,
 }
 
-impl Render for LinkShowcase {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rtl = direction(cx).is_rtl();
-        let theme = cx.theme();
-        let metrics = TextVariant::Subheader1.metrics(theme);
-        let mut typeface = font(theme.font_family(metrics.font_family));
-        typeface.weight = metrics.font_weight;
+struct GridLayout {
+    typeface: gpui::Font,
+    size: Pixels,
+    columns: Vec<ShowcaseColumn>,
+    row_header_width: Pixels,
+}
+
+impl GridLayout {
+    fn measure(window: &Window, typeface: gpui::Font, size: Pixels) -> Self {
         let text_width = |label: &str| {
             let run = TextRun {
                 len: label.len(),
                 font: typeface.clone(),
-                color: theme.color.text_primary.into(),
+                color: gpui::black(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
             window
                 .text_system()
-                .shape_line(label.to_owned().into(), metrics.font_size, &[run], None)
+                .shape_line(label.to_owned().into(), size, &[run], None)
                 .width
                 .ceil()
         };
@@ -92,7 +96,7 @@ impl Render for LinkShowcase {
                     .fold(Pixels::ZERO, Pixels::max)
                     + px(2.0);
                 ShowcaseColumn {
-                    heading,
+                    heading: heading.into(),
                     view,
                     visitable,
                     width,
@@ -100,6 +104,33 @@ impl Render for LinkShowcase {
                 }
             })
             .collect::<Vec<_>>();
+        let row_header_width = text_width("blank").max(text_width("top")) + px(2.0);
+        Self {
+            typeface,
+            size,
+            columns,
+            row_header_width,
+        }
+    }
+}
+
+impl Render for LinkShowcase {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rtl = direction(cx).is_rtl();
+        let theme = cx.theme();
+        let metrics = TextVariant::Subheader1.metrics(theme);
+        let mut typeface = font(theme.font_family(metrics.font_family));
+        typeface.weight = metrics.font_weight;
+        if self
+            .layout
+            .as_ref()
+            .is_none_or(|layout| layout.typeface != typeface || layout.size != metrics.font_size)
+        {
+            self.layout = Some(GridLayout::measure(window, typeface, metrics.font_size));
+        }
+        let layout = self.layout.as_ref().unwrap();
+        let columns = &layout.columns;
+        let row_header_width = layout.row_header_width;
         let table_row = || {
             h_flex()
                 .when(rtl, Styled::flex_row_reverse)
@@ -107,7 +138,6 @@ impl Render for LinkShowcase {
                 .items_center()
                 .gap(px(10.0))
         };
-        let row_header_width = text_width("blank").max(text_width("top")) + px(2.0);
         let header_and_spacing = row_header_width + px(10.0) * (columns.len() + 2) as f32;
         let table_width = columns
             .iter()
@@ -157,26 +187,52 @@ impl Render for LinkShowcase {
                             )
                             .children(columns.iter().enumerate().map(|(index, column)| {
                                 let id = format!("link-showcase-{target}-{index}");
-                                let (focus, reveal) =
-                                    focus_reveal(format!("{id}-focus"), window, cx);
                                 let item = Link::new(id)
                                     .content("Link")
                                     .view(column.view)
                                     .visitable(column.visitable)
                                     .visited(self.visited)
-                                    .with_focus_handle(focus)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.visited = true;
-                                        cx.notify();
+                                        if !this.visited {
+                                            this.visited = true;
+                                            cx.notify();
+                                        }
                                     }));
                                 cell(column)
                                     .flex()
                                     .justify_center()
-                                    .child(div().relative().child(item).child(reveal))
+                                    .debug_selector(|| format!("link-cell-{target}-{index}"))
+                                    .child(item)
                             }))
                     })),
             ))
     }
+}
+
+fn playground() -> impl IntoElement {
+    Tooltip::new("title").trigger(
+        "link-playground-title",
+        Link::new("link-playground")
+            .content("Link")
+            .on_click(|_, _, _| {}),
+    )
+}
+
+fn default_link() -> Link {
+    Link::new("link-default").content("Link").focusable(false)
+}
+
+fn link_views(rtl: bool) -> impl IntoElement {
+    h_flex()
+        .when(rtl, Styled::flex_row_reverse)
+        .flex_wrap()
+        .gap(px(24.0))
+        .children(VIEWS.map(|(label, view)| {
+            Link::new(format!("link-{label}"))
+                .content(label)
+                .view(view)
+                .focusable(false)
+        }))
 }
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -185,24 +241,12 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
         .w_full()
         .when_else(rtl, Styled::items_end, Styled::items_start);
     match id {
-        "playground" => frame.child(Tooltip::new("title").trigger(
-            "link-playground-title",
-            link("playground", "Link", LinkView::Normal).on_click(|_, _, _| {}),
-        )),
-        "default" => frame.child(link("default", "Link", LinkView::Normal).focusable(false)),
-        "showcase" => {
-            frame.child(
-                window.use_keyed_state("story-link-showcase", cx, |_, _| LinkShowcase {
-                    visited: false,
-                }),
-            )
-        }
-        "view" => frame.child(
-            h_flex()
-                .when(rtl, Styled::flex_row_reverse)
-                .gap(px(24.0))
-                .children(VIEWS.map(|(label, view)| link(label, label, view).focusable(false))),
+        "playground" => frame.child(playground()),
+        "default" => frame.child(default_link()),
+        "showcase" => frame.child(
+            window.use_keyed_state("story-link-showcase", cx, |_, _| LinkShowcase::default()),
         ),
+        "view" => frame.child(link_views(rtl)),
         _ => unreachable!(),
     }
 }
@@ -350,4 +394,32 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(block("Visited", visited))
         .child(block("Inline in text", inline))
         .child(block("Click handler (no navigation)", click_demo))
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn link_grid_reveals_keyboard_target_and_reuses_measurements(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (grid, cx) = cx.add_window_view(|_, _| LinkShowcase::default());
+    cx.simulate_resize(gpui::size(px(260.), px(400.)));
+    cx.run_until_parked();
+    let columns = cx.read(|cx| grid.read(cx).layout.as_ref().unwrap().columns.as_ptr());
+    let last = "link-cell-blank-5";
+    assert!(cx.debug_bounds(last).unwrap().left() > px(260.));
+    for _ in 0..7 {
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        if cx.debug_bounds(last).unwrap().left() < px(240.) {
+            break;
+        }
+    }
+    let bounds = cx.debug_bounds(last).unwrap();
+    assert!(bounds.center().x < px(260.), "{bounds:?}");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let grid = grid.read(cx);
+        assert!(grid.visited);
+        assert_eq!(grid.layout.as_ref().unwrap().columns.as_ptr(), columns);
+    });
 }

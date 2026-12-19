@@ -342,7 +342,10 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("link", Some("showcase")) => {
             example_file!("link", Some("impl Render for LinkShowcase"), "render")
         }
-        ("link", _) => example_file!("link", function),
+        ("link", Some("playground")) => example_file!("link", "playground"),
+        ("link", Some("default")) => example_file!("link", "default_link"),
+        ("link", Some("view")) => example_file!("link", "link_views"),
+        ("link", None) => example_file!("link", "section"),
         ("list", None) => render_example!("list", ListDemo),
         ("list_item_view", Some("nesting")) => render_example!("list_item_view", Nesting),
         ("list_item_view", id) => example_file!(
@@ -1400,6 +1403,9 @@ mod tests {
                 "drag-and-drop-in-sheet-virtualized",
                 ".return_focus(",
             ),
+            ("link", "playground", "Tooltip::new"),
+            ("link", "default", "Link::new"),
+            ("link", "view", ".view(view)"),
             ("link", "showcase", "Link::new"),
             ("select", "simple", ".placeholder("),
             ("select", "with-groups", "SelectGroup::new"),
