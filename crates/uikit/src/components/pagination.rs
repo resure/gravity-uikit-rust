@@ -433,6 +433,7 @@ impl Pagination {
 
         auxiliary(
             TextInput::new(id, state)
+                .accessibility_label("Go to page")
                 .placeholder("Page #")
                 .size(size.select_size().filter_size())
                 .view(if mobile && self.view == PaginationView::Clear {
@@ -457,6 +458,7 @@ impl Pagination {
         let size = self.control_size(mobile).select_size();
         auxiliary(
             Select::new(format!("{}-page-size", self.id))
+                .accessibility_label("Select page size")
                 .match_popup_width()
                 .mobile(mobile)
                 .size(size)
@@ -626,6 +628,71 @@ mod tests {
             for label in ["First", "Previous", "Next"] {
                 assert!(tree.contains(&format!(r#""label": "{label}""#)), "{tree}");
             }
+        }
+    }
+
+    #[gpui::test]
+    fn pagination_controls_commit_page_then_resize(cx: &mut gpui::TestAppContext) {
+        struct Pages {
+            total: Option<usize>,
+            updates: Vec<(usize, usize)>,
+        }
+        impl gpui::Render for Pages {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let (page, size) = self.updates.last().copied().unwrap_or((1, 20));
+                let view = cx.weak_entity();
+                Pagination::new("pages", page)
+                    .total_unknown()
+                    .when_some(self.total, Pagination::total)
+                    .page_size(size)
+                    .page_size_options([20, 100])
+                    .show_input(true)
+                    .on_update(move |page, size, _, cx| {
+                        view.update(cx, |pages, cx| {
+                            pages.updates.push((page, size));
+                            cx.notify();
+                        })
+                        .unwrap();
+                    })
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        for (total, jump, resized) in [(Some(950), 48, 10), (None, 49, 1)] {
+            let (pages, cx) = cx.add_window_view(|_, _| Pages {
+                total,
+                updates: Vec::new(),
+            });
+            cx.simulate_accessibility_activation();
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            assert!(tree.contains("Select page size") && tree.contains("Go to page"));
+            for _ in 0..2 {
+                cx.update(|window, cx| window.focus_prev(cx));
+                cx.run_until_parked();
+            }
+            cx.simulate_keystrokes("0 4 x 9 enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+            let updates =
+                |cx: &gpui::VisualTestContext| cx.read(|cx| pages.read(cx).updates.clone());
+            assert_eq!(updates(cx), [(jump, 20)]);
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("down down enter");
+            cx.run_until_parked();
+            assert_eq!(updates(cx), [(jump, 20), (resized, 100)]);
+            cx.update(|window, cx| window.focus_prev(cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("3");
+            cx.update(|window, cx| window.blur(cx));
+            cx.run_until_parked();
+            assert_eq!(updates(cx), [(jump, 20), (resized, 100), (3, 100)]);
         }
     }
 
