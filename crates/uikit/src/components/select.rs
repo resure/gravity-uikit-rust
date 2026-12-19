@@ -1928,6 +1928,7 @@ impl RenderOnce for Select {
             })
             .when_some(
                 active_label
+                    .clone()
                     .or_else(|| error_message.clone())
                     .or_else(|| hint.clone()),
                 |control, text| control.aria_description(text),
@@ -2510,6 +2511,8 @@ impl RenderOnce for Select {
                     .pt(spacing::X1)
                     .child(
                         TextInput::new(format!("{id}-filter"), input.clone())
+                            .select_filter(active_label)
+                            .when_some(name.clone(), |input, name| input.accessibility_label(name))
                             .size(size.filter_size())
                             .placeholder(
                                 filter_placeholder
@@ -2950,6 +2953,58 @@ mod tests {
             tree.contains(r#""value": "Ruby""#) && tree.contains(r#""expanded": false"#),
             "{tree}"
         );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn filter_accessibility_keeps_caret_and_option_navigation_separate(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Filter;
+        impl gpui::Render for Filter {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Select::new("filter-test")
+                        .accessibility_label("Topic")
+                        .filterable(true)
+                        .options([
+                            SelectOption::new("art", "Art"),
+                            SelectOption::new("arc", "Architecture"),
+                        ]),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (_, cx) = cx.add_window_view(|_, _| Filter);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("r down home a");
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let (_, filter) = tree
+            .split_once(r#""role": "EditableComboBox""#)
+            .expect("filter has a role");
+        let filter = filter.split_once('}').unwrap().0;
+        for property in [
+            r#""value": "ar""#,
+            r#""description": "Architecture""#,
+            r#""label": "Topic""#,
+        ] {
+            assert!(filter.contains(property), "{property}: {tree}");
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(tree.contains(r#""value": "Architecture""#), "{tree}");
     }
 
     #[cfg(debug_assertions)]

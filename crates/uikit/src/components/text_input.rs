@@ -1919,9 +1919,18 @@ type ChangeHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type SubmitHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type CommitHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
+#[derive(Clone, Debug, Default)]
+struct InputAccessibility {
+    label: Option<SharedString>,
+    description: Option<SharedString>,
+    invalid: bool,
+    select_filter: bool,
+}
+
 /// The configuration the builders push into [`TextInputState`] every time they render.
 #[derive(Clone, Debug)]
 struct InputConfig {
+    accessibility: InputAccessibility,
     /// Builder id, used for the ids of the inner interactive elements.
     id: SharedString,
     placeholder: SharedString,
@@ -1960,6 +1969,7 @@ struct InputConfig {
 impl Default for InputConfig {
     fn default() -> Self {
         Self {
+            accessibility: InputAccessibility::default(),
             id: SharedString::default(),
             placeholder: SharedString::default(),
             font_family: "Inter".into(),
@@ -3934,6 +3944,59 @@ impl Render for TextInputState {
         };
 
         let mut root = div()
+            .id(ElementId::Name(config.id.clone()))
+            .when(window.is_a11y_active(), |root| {
+                let role = if config.password {
+                    gpui::Role::PasswordInput
+                } else if config.multiline {
+                    gpui::Role::MultilineTextInput
+                } else if config.number.is_some() {
+                    gpui::Role::NumberInput
+                } else if config.accessibility.select_filter {
+                    gpui::Role::EditableComboBox
+                } else {
+                    gpui::Role::TextInput
+                };
+                let value = if config.password {
+                    MASK_CHAR.repeat(self.edit.text.chars().count()).into()
+                } else {
+                    self.display_text()
+                };
+                let name = config
+                    .accessibility
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| config.placeholder.clone());
+                let disabled = config.disabled;
+                let read_only = config.read_only;
+                let invalid = config.accessibility.invalid;
+                let filter = config.accessibility.select_filter;
+                root.role(role)
+                    .aria_value(value)
+                    .when(!name.is_empty(), |root| root.aria_label(name))
+                    .when(!config.placeholder.is_empty(), |root| {
+                        root.aria_placeholder(config.placeholder.clone())
+                    })
+                    .when_some(config.accessibility.description.clone(), |root, text| {
+                        root.aria_description(text)
+                    })
+                    .when(filter, |root| root.aria_expanded(true))
+                    .a11y_synthetic_children(move |tree| {
+                        let node = tree.parent_node();
+                        if disabled {
+                            node.set_disabled();
+                        }
+                        if read_only {
+                            node.set_read_only();
+                        }
+                        if invalid {
+                            node.set_invalid(gpui::accesskit::Invalid::True);
+                        }
+                        if filter {
+                            node.set_has_popup(gpui::accesskit::HasPopup::Listbox);
+                        }
+                    })
+            })
             .key_context(if config.multiline {
                 "TextInput TextArea"
             } else if config.number.is_some() {
@@ -3986,6 +4049,8 @@ impl Render for TextInputState {
                     .tab_stop(true);
             let button = div()
                 .id(ElementId::Name(id.into()))
+                .role(gpui::Role::Button)
+                .aria_label("Clear")
                 .track_focus(&handle)
                 .flex()
                 .size(config.size.action_side())
@@ -4371,6 +4436,7 @@ impl TextInputStyleOverrides {
 /// Shared visual + behavioural properties of the input family.
 #[derive(Default)]
 pub(crate) struct InputProps {
+    accessibility: InputAccessibility,
     on_field_bounds: Option<FieldBoundsHandler>,
     id: SharedString,
     state: Option<Entity<TextInputState>>,
@@ -4564,6 +4630,21 @@ impl InputProps {
             padding_end = px(2.0);
         }
         InputConfig {
+            accessibility: InputAccessibility {
+                label: self
+                    .accessibility
+                    .label
+                    .clone()
+                    .or_else(|| self.label.clone()),
+                description: self
+                    .accessibility
+                    .description
+                    .clone()
+                    .or_else(|| self.error_message.clone())
+                    .or_else(|| self.hint.clone()),
+                invalid: self.invalid,
+                select_filter: self.accessibility.select_filter,
+            },
             id: self.id.clone(),
             placeholder: self.placeholder.clone(),
             font_family: if self.monospace {
@@ -4925,6 +5006,7 @@ impl InputProps {
                     (IconName::EyeSlash, "Hide password")
                 };
                 let button = Button::icon(format!("{}-reveal", self.id), Icon::new(icon))
+                    .accessibility_label(title)
                     .view(ButtonView::FlatSecondary)
                     .size(size.action_size())
                     .disabled(self.disabled)
@@ -5096,6 +5178,11 @@ fn focus_accessory(
 
 macro_rules! input_builder_methods {
     () => {
+        pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+            self.props.accessibility.label = Some(label.into());
+            self
+        }
+
         /// The placeholder shown while the field is empty.
         pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
             self.props.placeholder = placeholder.into();
@@ -5237,6 +5324,12 @@ input_builder!(
 );
 
 impl TextInput {
+    pub(crate) fn select_filter(mut self, active: Option<SharedString>) -> Self {
+        self.props.accessibility.select_filter = true;
+        self.props.accessibility.description = active;
+        self
+    }
+
     /// A text field with the given id (used for focus and element ids) and editing state.
     pub fn new(id: impl Into<SharedString>, state: Entity<TextInputState>) -> Self {
         Self {
@@ -5426,6 +5519,74 @@ mod tests {
             assert_eq!(fields[0].read(cx).value(), "edited");
             assert_eq!(fields[1].read(cx).value(), "initial");
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn editor_accessibility_tracks_edits_and_masks_revealed_passwords(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Form {
+            password: Entity<TextInputState>,
+        }
+        impl Render for Form {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let name = TextInputState::keyed("name", "", window, cx);
+                let notes = TextInputState::keyed("notes", "first\nsecond", window, cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        TextInput::new("name", name)
+                            .accessibility_label("Your name")
+                            .placeholder("Name")
+                            .clearable(true)
+                            .error("Required"),
+                    )
+                    .child(TextArea::new("notes", notes).label("Notes").read_only(true))
+                    .child(PasswordInput::new("password", self.password.clone()).label("Password"))
+            }
+        }
+        cx.update(crate::init);
+        cx.update(init);
+        let (form, cx) = cx.add_window_view(|_, cx| Form {
+            password: cx.new(|cx| TextInputState::new(cx, "sample")),
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("a b");
+        for revealed in [false, true] {
+            cx.update(|_, cx| {
+                form.read(cx)
+                    .password
+                    .clone()
+                    .update(cx, |state, cx| state.set_password_revealed(revealed, cx))
+            });
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            assert!(!tree.contains("sample"));
+            for field in [
+                "TextInput",
+                "MultilineTextInput",
+                "PasswordInput",
+                "Your name",
+                "Required",
+                "Notes",
+                "Clear",
+                "••••••",
+                r#""value": "ab""#,
+                if revealed {
+                    "Hide password"
+                } else {
+                    "Show password"
+                },
+            ] {
+                assert!(tree.contains(field), "{field}: {tree}");
+            }
+        }
     }
 
     struct InputForm {
