@@ -184,6 +184,7 @@ struct Gesture {
     reveal_end: bool,
     press: Point<Pixels>,
     held: bool,
+    drag_position: Option<Point<Pixels>>,
     selected: bool,
     pressed_link: Option<usize>,
 }
@@ -666,6 +667,24 @@ impl SelectionPaint {
                 .as_mut()
                 .filter(|active| active.owner == owner && active.selected)
             {
+                if let Some(position) = active.drag_position {
+                    active.extend(active.unit.range(&geometry, position));
+                    let clip = window.content_mask().bounds;
+                    if !clip.contains(&position) {
+                        let step = geometry.rows[0].bounds.size.height;
+                        let target = point(
+                            position
+                                .x
+                                .clamp(clip.left() - step, clip.right() + step)
+                                .clamp(bounds.left(), bounds.right()),
+                            position
+                                .y
+                                .clamp(clip.top() - step, clip.bottom() + step)
+                                .clamp(bounds.top(), bounds.bottom()),
+                        );
+                        window.request_autoscroll(Bounds::new(target, size(px(1.), px(1.))));
+                    }
+                }
                 if std::mem::take(&mut active.reveal_end)
                     && let Some((index, x)) = geometry.endpoint(active)
                 {
@@ -783,6 +802,7 @@ impl SelectionPaint {
                     reveal_end: false,
                     press: event.position,
                     held: true,
+                    drag_position: None,
                     selected,
                     pressed_link: link.filter(|_| !selected).map(|link| link.index),
                 });
@@ -805,6 +825,7 @@ impl SelectionPaint {
             self.state.clone(),
             self.geometry.clone(),
         );
+        let clip = window.content_mask().bounds;
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || event.pressed_button != Some(MouseButton::Left) {
                 return;
@@ -824,8 +845,16 @@ impl SelectionPaint {
                 return;
             }
             active.pressed_link = None;
+            let was_selected = active.selected;
+            let moved = active.drag_position.replace(event.position) != Some(event.position);
             if active.extend(active.unit.range(&geometry, event.position)) {
+                if !was_selected && !clip.contains(&event.position) {
+                    // The scroll parent sees the new selection focus in the next dispatch tree.
+                    window.on_next_frame(|window, _| window.refresh());
+                }
                 window.focus(&focus, cx);
+                window.refresh();
+            } else if moved && active.selected && !clip.contains(&event.position) {
                 window.refresh();
             }
             if active.selected {
@@ -853,6 +882,7 @@ impl SelectionPaint {
                 return;
             };
             active.held = false;
+            active.drag_position = None;
             let pressed_link = active.pressed_link.take();
             let selected = active.selected;
             let click = (event.position - active.press).magnitude() < SELECTION_DRAG_THRESHOLD;
@@ -1379,26 +1409,56 @@ mod tests {
         assert_eq!(scroll.offset().x, px(0.));
     }
 
-    #[gpui::test]
-    fn keyboard_selection_reveals_endpoint_once(cx: &mut gpui::TestAppContext) {
-        use gpui::prelude::*;
-        struct Page(gpui::ScrollHandle);
-        impl Render for Page {
-            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-                crate::ScrollContainer::new("page")
-                    .with_scroll_handle(self.0.clone())
-                    .height(px(48.))
-                    .child(
-                        div().flex_none().child(
-                            crate::Text::new("one\ntwo\nthree\nfour\nfive\nsix")
-                                .white_space(crate::TextWhiteSpace::BreakSpaces),
-                        ),
-                    )
-            }
+    struct SelectionPage(gpui::ScrollHandle);
+    impl gpui::Render for SelectionPage {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            use gpui::ParentElement;
+            crate::ScrollContainer::new("page")
+                .with_scroll_handle(self.0.clone())
+                .height(px(48.))
+                .child(
+                    div().flex_none().child(
+                        crate::Text::new("one\ntwo\nthree\nfour\nfive\nsix")
+                            .white_space(crate::TextWhiteSpace::BreakSpaces),
+                    ),
+                )
         }
+    }
+
+    #[gpui::test]
+    fn drag_selection_scrolls_until_release(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
         let scroll = gpui::ScrollHandle::new();
-        let (_, cx) = cx.add_window_view(|_, _| Page(scroll.clone()));
+        let (_, cx) = cx.add_window_view(|_, _| SelectionPage(scroll.clone()));
+        let start = point(px(1.), px(8.));
+        let end = point(px(70.), px(62.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        for _ in 0..10 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        assert!(scroll.max_offset().y > px(0.));
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        scroll.set_offset(point(px(0.), px(0.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(0.));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("one\ntwo\nthree\nfour\nfive\nsix"));
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_reveals_endpoint_once(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| SelectionPage(scroll.clone()));
         let position = point(px(8.), px(8.));
         cx.simulate_event(MouseDownEvent {
             position,
@@ -1486,6 +1546,7 @@ mod tests {
             reveal_end: false,
             press: point(px(0.0), px(0.0)),
             held: true,
+            drag_position: None,
             selected: true,
             pressed_link: None,
         };
