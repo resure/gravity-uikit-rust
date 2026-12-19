@@ -131,7 +131,6 @@ struct DrawerResizeState {
 struct DrawerResizer {
     state: Entity<DrawerResizeState>,
     range: (Pixels, Pixels),
-    viewport_extent: Pixels,
     controlled_size: Option<Pixels>,
     on_resize: Option<ResizeHandler>,
     on_end: Option<ResizeHandler>,
@@ -151,11 +150,9 @@ impl DrawerResizer {
         let (min, max) = self.range;
         let size = position.map_or(drag.size, |position| {
             let delta = drag
-                .placement
-                .resize_delta(drag.pointer, drag.placement.coordinate(position));
-            (drag.initial_size + delta)
-                .min(self.viewport_extent)
-                .clamp(min, max)
+                .edge
+                .resize_delta(drag.pointer, drag.edge.coordinate(position));
+            (drag.initial_size + delta).clamp(min, max)
         });
         if finish || size != drag.size {
             self.state.update(cx, |state, _| {
@@ -534,7 +531,8 @@ impl RenderOnce for Drawer {
             } else {
                 viewport.height
             };
-            let max = max_size.max(px(0.0));
+            let space = (space - gutter).max(Pixels::ZERO);
+            let max = max_size.clamp(Pixels::ZERO, space);
             let min = min_size.clamp(px(0.0), max);
             let current = state.read(cx);
             let controlled_size_changed = current.drag.is_none() && current.controlled_size != size;
@@ -547,11 +545,7 @@ impl RenderOnce for Drawer {
             let viewport_changed = visible && current.viewport != Some(viewport);
             let constrained =
                 viewport_changed && current.viewport.is_some() && space < internal_size;
-            let internal_size = if constrained {
-                space.max(min)
-            } else {
-                internal_size
-            };
+            let internal_size = if constrained { space } else { internal_size };
             if viewport_changed || controlled_size_changed {
                 state.update(cx, |state, _| {
                     state.viewport = visible.then_some(viewport);
@@ -573,13 +567,11 @@ impl RenderOnce for Drawer {
                     }
                 });
             }
-            let started_size = internal_size.min(space).clamp(min, max);
             content_size = state
                 .read(cx)
                 .drag
                 .map_or_else(|| size.unwrap_or(internal_size), |drag| drag.size)
-                .clamp(min, max)
-                .min((space - gutter).max(px(0.0)));
+                .clamp(min, max);
 
             let mut rail = div()
                 .id(ElementId::Name(format!("{id}-resize-handle").into()))
@@ -624,15 +616,15 @@ impl RenderOnce for Drawer {
                             state.drag = Some(ResizeDrag {
                                 placement,
                                 edge,
-                                pointer: placement.coordinate(event.position),
-                                initial_size: internal_size,
-                                size: started_size,
+                                pointer: edge.coordinate(event.position),
+                                initial_size: content_size,
+                                size: content_size,
                             });
                         });
                         window.prevent_default();
                         cx.stop_propagation();
                         if let Some(handler) = &on_resize_start {
-                            handler(started_size, window, cx);
+                            handler(content_size, window, cx);
                         }
                         window.refresh();
                     })
@@ -640,7 +632,6 @@ impl RenderOnce for Drawer {
                         DrawerResizer {
                             state,
                             range: (min, max),
-                            viewport_extent: space,
                             controlled_size: size,
                             on_resize,
                             on_end: on_resize_end,
@@ -927,6 +918,78 @@ impl Element for ContainedDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn drawer_resize_tracks_the_physical_edge(cx: &mut gpui::TestAppContext) {
+        use DrawerPlacement::*;
+        use gpui::point;
+        struct Page(Direction, DrawerPlacement);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                crate::ThemeProvider::mode(crate::ThemeMode::Light)
+                    .direction(self.0)
+                    .child(
+                        Drawer::new("resize")
+                            .open(true)
+                            .placement(self.1)
+                            .resizable(true)
+                            .disable_transition(true)
+                            .child(div().size_full().debug_selector(|| "drawer-content".into())),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for placement in [Left, Right, Top, Bottom] {
+                let (_, cx) = cx.add_window_view(|_, _| Page(direction, placement));
+                cx.simulate_resize(gpui::size(px(700.), px(600.)));
+                cx.run_until_parked();
+                let edge = placement.physical_edge(direction);
+                let (x, y, dx, dy) = match edge {
+                    Left => (404., 100., 40., 0.),
+                    Right => (296., 100., -40., 0.),
+                    Top => (100., 404., 0., 40.),
+                    Bottom => (100., 196., 0., -40.),
+                };
+                let start = point(px(x), px(y));
+                let end = start + point(px(dx), px(dy));
+                cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+                cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+                cx.run_until_parked();
+                let bounds = cx.debug_bounds("drawer-content").unwrap();
+                assert_eq!(
+                    edge.coordinate(bounds.bottom_right() - bounds.origin),
+                    px(440.),
+                    "{direction:?} {placement:?}"
+                );
+                cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+                cx.simulate_mouse_move(start, None, Default::default());
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds("drawer-content"), Some(bounds));
+
+                cx.simulate_resize(gpui::size(px(320.), px(320.)));
+                cx.run_until_parked();
+                let rail = match edge {
+                    Left => point(px(316.), px(100.)),
+                    Right => point(px(4.), px(100.)),
+                    Top => point(px(100.), px(316.)),
+                    Bottom => point(px(100.), px(4.)),
+                };
+                let inward = rail - point(px(dx), px(dy));
+                cx.simulate_mouse_down(rail, MouseButton::Left, Default::default());
+                cx.simulate_mouse_move(inward, MouseButton::Left, Default::default());
+                cx.simulate_mouse_up(inward, MouseButton::Left, Default::default());
+                cx.run_until_parked();
+                let narrowed = cx.debug_bounds("drawer-content").unwrap();
+                assert_eq!(
+                    edge.coordinate(narrowed.bottom_right() - narrowed.origin),
+                    px(272.),
+                    "{direction:?} {placement:?}"
+                );
+            }
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
