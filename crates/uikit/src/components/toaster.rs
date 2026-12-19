@@ -677,6 +677,7 @@ impl ToasterHost {
         entry: &ActiveToast,
         host: Entity<Self>,
         width: Pixels,
+        max_height: Pixels,
         opacity: f32,
         rtl: bool,
         now: Instant,
@@ -704,10 +705,8 @@ impl ToasterHost {
             .id(ElementId::NamedInteger("toast".into(), instance))
             .relative()
             .flex()
-            .flex_row()
-            .when(rtl, |root| root.flex_row_reverse())
+            .debug_selector(move || format!("toast-surface-{instance}"))
             .w(width)
-            .p(theme.toaster.item_padding)
             .rounded(toast.style.corner_radius.unwrap_or(px(8.0)))
             .when_some(toast.style.border, |toast, (width, color)| {
                 toast.border(width).border_color(color)
@@ -721,8 +720,16 @@ impl ToasterHost {
             .text_color(theme.color.text_primary)
             .text_align(align);
 
+        let mut body = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .w_full()
+            .when(rtl, |body| body.flex_row_reverse())
+            .p(theme.toaster.item_padding);
         if let Some(icon) = icon {
-            root = root.child(
+            body = body.child(
                 h_flex()
                     .flex_shrink_0()
                     .items_start()
@@ -758,9 +765,10 @@ impl ToasterHost {
 
         if toast.closable {
             let host = host.clone();
-            root = root.child(
+            body = body.child(
                 div()
                     .absolute()
+                    .debug_selector(move || format!("toast-close-area-{instance}"))
                     .top(px(16.0))
                     .when(rtl, |button| button.left(px(16.0)))
                     .when(!rtl, |button| button.right(px(16.0)))
@@ -845,6 +853,7 @@ impl ToasterHost {
             container = container.child(
                 div()
                     .flex()
+                    .debug_selector(move || format!("toast-actions-{instance}"))
                     .mt(px(12.0))
                     .flex_wrap()
                     .gap(px(8.0))
@@ -853,7 +862,12 @@ impl ToasterHost {
             );
         }
 
-        root = root.child(container);
+        let border = toast.style.border.map_or(Pixels::ZERO, |(width, _)| width);
+        root = root.child(
+            crate::ScrollContainer::new(format!("toast-body-{instance}"))
+                .max_height((max_height - border * 2.).max(Pixels::ZERO))
+                .child(body.child(container)),
+        );
 
         if toast.progress && toast.auto_hide.is_some() {
             root = root.child(
@@ -1152,6 +1166,7 @@ impl Render for ToasterHost {
                 entry,
                 host.clone(),
                 width,
+                (viewport.height - gap - TOASTER_EDGE_OFFSET).max(Pixels::ZERO),
                 frame.opacity,
                 rtl,
                 now,
@@ -1260,6 +1275,57 @@ pub fn show_toast(cx: &mut App, toast: Toast) -> ToastId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn toast_scroll_reaches_actions_and_close_in_short_windows(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, cx| ToasterHost::new(cx));
+        cx.simulate_resize(size(px(200.), px(260.)));
+        let id = host.update(cx, |host, cx| {
+            host.push(
+                Toast::danger("A long notification title")
+                    .description("A message with many words. ".repeat(6))
+                    .actions([
+                        ToastAction::new("Retry", |_, _| {}),
+                        ToastAction::new("Cancel", |_, _| {}),
+                    ])
+                    .no_auto_hide(),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(TOAST_TRANSITION);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("toast-surface-0").unwrap();
+        let close = cx.debug_bounds("toast-close-area-0").unwrap();
+        assert!(
+            bounds.top() >= px(10.) && bounds.bottom() <= px(250.),
+            "{bounds:?}"
+        );
+        assert!(bounds.contains(&close.center()));
+        let scroll = |cx: &mut gpui::VisualTestContext, delta| {
+            cx.simulate_mouse_move(bounds.center(), None, Default::default());
+            cx.simulate_event(gpui::ScrollEvent {
+                position: bounds.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        scroll(cx, -1000.);
+        let actions = cx.debug_bounds("toast-actions-0").unwrap();
+        assert!(
+            actions.top() >= bounds.top() && actions.bottom() <= bounds.bottom(),
+            "{actions:?} {bounds:?}"
+        );
+        scroll(cx, 1000.);
+        assert_eq!(cx.debug_bounds("toast-close-area-0"), Some(close));
+        cx.simulate_click(close.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!host.read(cx).has(&id)));
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
