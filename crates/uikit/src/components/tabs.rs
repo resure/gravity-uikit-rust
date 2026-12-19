@@ -43,6 +43,7 @@ use crate::styling::{
 };
 use crate::theme::{ActiveTheme, TextMetrics, Theme, direction, spacing};
 use crate::typography::{TextStyled as _, TextVariant, ellipsized_text};
+use gpui_base::A11yDisabledExt;
 
 /// Size of a [`Tabs`] bar, mirroring Gravity's `size` prop.
 ///
@@ -474,6 +475,8 @@ impl Tabs {
         let list_id = ElementId::Name(format!("{id}-list").into());
         let mut list = h_flex()
             .id(list_id)
+            .role(gpui::Role::TabList)
+            .aria_orientation(gpui::accesskit::Orientation::Horizontal)
             .when(rtl && !rtl_scroll, Styled::flex_row_reverse)
             .items_end()
             .gap_x(item_gap);
@@ -521,6 +524,12 @@ impl Tabs {
 
             let mut tab = div()
                 .id(tab_focus_id(&id, &tab_id))
+                .debug_selector(|| format!("tab-{tab_id}"))
+                .role(gpui::Role::Tab)
+                .aria_label(item.title.clone())
+                .aria_selected(is_active)
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(item_count)
                 .group(group)
                 .flex()
                 .flex_row()
@@ -603,11 +612,17 @@ impl Tabs {
                 tab = tab.cursor_default();
             }
             list = if let Some(tooltip) = item.tooltip {
-                list.child(Tooltip::new(tooltip).trigger(format!("{id}-tooltip-{}", item.id), tab))
+                list.child(Tooltip::new(tooltip).trigger(
+                    format!("{id}-tooltip-{}", item.id),
+                    tab.a11y_disabled(disabled),
+                ))
             } else {
-                list.child(tab.when_some(item.hover_title, |tab, title| {
-                    tab.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-                }))
+                list.child(
+                    tab.when_some(item.hover_title, |tab, title| {
+                        tab.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                    })
+                    .a11y_disabled(disabled),
+                )
             };
         }
 
@@ -1080,6 +1095,62 @@ impl TabsMore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn tab_focus_reveals_enabled_items_before_selection(cx: &mut gpui::TestAppContext) {
+        struct Example(SharedString);
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(160.)).child(
+                    Tabs::new("demo")
+                        .active(self.0.clone())
+                        .overflow(TabsOverflow::Scroll)
+                        .items(["First", "Disabled", "Last"].map(|name| {
+                            TabItem::new(name, name)
+                                .width(px(100.))
+                                .disabled(name == "Disabled")
+                        }))
+                        .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                            this.0 = value.clone();
+                            cx.notify();
+                        })),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, _| Example("First".into()));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        let visible = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).unwrap();
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= px(160.),
+                "{bounds:?}"
+            );
+        };
+        visible(cx, "tab-First");
+        cx.simulate_keystrokes("right");
+        visible(cx, "tab-Last");
+        cx.update(|_, cx| assert_eq!(view.read(cx).0.as_ref(), "First"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).0.as_ref(), "Last"));
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(tree.contains(r#""role": "TabList""#));
+        assert_eq!(tree.matches(r#""role": "Tab""#).count(), 3);
+        assert_eq!(tree.matches(r#""selected": true"#).count(), 1);
+        cx.simulate_keystrokes("right");
+        visible(cx, "tab-First");
+        cx.simulate_keystrokes("end");
+        visible(cx, "tab-Last");
+        cx.simulate_keystrokes("home");
+        visible(cx, "tab-First");
+    }
 
     #[test]
     fn focused_tab_follows_layout_changes_but_allows_manual_scrolling() {
