@@ -639,10 +639,22 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
         "with-loading" => column.gap(px(8.0))
             .child(Text::new("Simulates async loading — results appear after 800 ms.").color(TextColor::Secondary))
             .child(field(id, Fixture::Fetch, window, cx)),
-        "loading-states" => column.child(row().items_start().gap(px(24.0)).min_h(px(260.0)).children([
-            ("Initial loading: no options yet", false),
-            ("Loading more: existing options stay visible", true),
-        ].map(|(title, more)| v_flex().gap(px(8.0)).w(px(280.0)).child(Text::new(title)).child(field(("suggest-loading", usize::from(more)), Fixture::Loading { more }, window, cx))))),
+        "loading-states" => column.child(
+            row().flex_wrap().items_start().gap(px(24.0)).min_h(px(260.0)).children([
+                ("Initial loading: no options yet", false),
+                ("Loading more: existing options stay visible", true),
+            ].map(|(title, more)| {
+                v_flex()
+                    .debug_selector(move || format!("suggest-loading-{more}"))
+                    .gap(px(8.0))
+                    .w(px(280.0))
+                    .max_w_full()
+                    .flex_none()
+                    .pb(px(if more { 128.0 } else { 40.0 }))
+                    .child(Text::new(title))
+                    .child(field(("suggest-loading", usize::from(more)), Fixture::Loading { more }, window, cx))
+            })),
+        ),
         "custom-popup-content" => column.child(field(id, Fixture::CustomPopup, window, cx)),
         "virtualized" => column.child(field(id, Fixture::Virtual, window, cx)),
         "long-options" => column.child(row().flex_wrap().items_start().gap(px(16.0)).children(
@@ -665,4 +677,33 @@ fn virtual_suggestions_match_case_insensitively_and_preserve_spaces() {
     assert_eq!(matches("oPTioN 999"), 11);
     assert_eq!(matches(" 0"), 1);
     assert_eq!(matches("Option 0 "), 0);
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn loading_popups_have_space_after_resize(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let options = crate::Options {
+        section: Some("suggest".into()),
+        example: Some("loading-states".into()),
+        bare: true,
+        ..Default::default()
+    };
+    let (_, cx) = cx.add_window_view(|window, cx| crate::Gallery::new(options, window, cx));
+    for width in [900., 380., 300., 900.] {
+        cx.simulate_resize(gpui::size(px(width), px(640.)));
+        cx.run_until_parked();
+        let initial = cx.debug_bounds("suggest-loading-false").unwrap();
+        let more = cx.debug_bounds("suggest-loading-true").unwrap();
+        assert!(more.right() <= px(width));
+        if width < 400. {
+            assert!(more.top() >= initial.bottom() + px(24.));
+            assert!(initial.size.height >= px(90.));
+        } else {
+            assert_eq!(initial.top(), more.top());
+            assert_eq!(more.left() - initial.right(), px(24.));
+            assert_eq!(initial.size.width, px(280.));
+        }
+    }
 }
