@@ -1913,6 +1913,9 @@ impl RenderOnce for Select {
             });
         let mut control = h_flex()
             .id(ElementId::Name(format!("{id}-control").into()))
+            .debug_selector(|| format!("select-control-{id}"))
+            .min_w_0()
+            .max_w_full()
             .role(gpui::Role::ComboBox)
             .aria_expanded(open)
             .a11y_synthetic_children(|tree| {
@@ -2367,6 +2370,7 @@ impl RenderOnce for Select {
         control = control.when(!custom_control, |control| {
             control.child(
                 h_flex()
+                    .debug_selector(|| format!("select-chevron-{id}"))
                     .flex_shrink_0()
                     .when(rtl, |chevron| chevron.mr(gpui::auto()))
                     .when(!rtl, |chevron| chevron.ml(gpui::auto()))
@@ -2382,6 +2386,8 @@ impl RenderOnce for Select {
         let scaling = scale != 1.0 && measured_width > Pixels::ZERO;
         let frame = h_flex()
             .id(ElementId::Name(format!("{id}-control-frame").into()))
+            .min_w_0()
+            .max_w_full()
             .relative()
             .items_center()
             .justify_center()
@@ -2390,8 +2396,7 @@ impl RenderOnce for Select {
         let frame = match width {
             SelectWidth::Auto if scaling => frame.w(measured_width),
             SelectWidth::Auto => frame,
-            SelectWidth::Max => frame.w_full(),
-            SelectWidth::Fixed(width) => frame.w(width),
+            SelectWidth::Max | SelectWidth::Fixed(_) => frame.w_full(),
         };
         let control = if scaling {
             control.w(relative(scale))
@@ -2425,7 +2430,7 @@ impl RenderOnce for Select {
         }
 
         let control_width = match width {
-            SelectWidth::Fixed(width) => width,
+            SelectWidth::Fixed(width) if trigger.size.width == Pixels::ZERO => width,
             _ => trigger.size.width,
         };
         let open_width = state.update(cx, |state, _| {
@@ -2790,7 +2795,7 @@ impl RenderOnce for Select {
         }
 
         // -- the field root: control + error/hint text --------------------------------------
-        let mut root = v_flex().gap(px(2.0));
+        let mut root = v_flex().min_w_0().max_w_full().gap(px(2.0));
         root = match width {
             SelectWidth::Auto => root,
             // A percentage width alone can collapse to the trigger's intrinsic width in flex layout.
@@ -2820,6 +2825,7 @@ impl RenderOnce for Select {
                 .min(viewport_width - POPUP_VIEWPORT_PADDING * 2.0)
                 .max(Pixels::ZERO);
             let mut popup = Popup::new(format!("{id}-popup"))
+                .stretch_trigger()
                 .open(open)
                 .inline(inline)
                 .max_width(max_width)
@@ -2832,9 +2838,6 @@ impl RenderOnce for Select {
                 .on_dismiss(move |window, cx| close(window, cx))
                 .on_transition(finish_close)
                 .children(panel_content);
-            if matches!(width, SelectWidth::Max) {
-                popup = popup.stretch_trigger();
-            }
             popup = if let Some(placement) = placement {
                 popup.placement(placement)
             } else {
@@ -2885,6 +2888,64 @@ impl RenderOnce for Select {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn select_fits_its_parent_before_and_after_resize(cx: &mut gpui::TestAppContext) {
+        struct Example;
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                v_flex().w_full().children(
+                    [
+                        ("natural", SelectWidth::Auto),
+                        ("fixed", SelectWidth::Fixed(px(280.))),
+                        ("full", SelectWidth::Max),
+                    ]
+                    .map(|(id, width)| {
+                        h_flex().w_full().child(
+                            Select::new(id)
+                                .width(width)
+                                .multiple(true)
+                                .has_counter(true)
+                                .default_value(["one", "two"])
+                                .options([
+                                    SelectOption::new("one", "A long first selection"),
+                                    SelectOption::new("two", "A long second selection"),
+                                ]),
+                        )
+                    }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        let (_, cx) = cx.add_window_view(|_, _| Example);
+        for width in [520., 160., 520.] {
+            cx.simulate_resize(gpui::size(px(width), px(300.)));
+            cx.run_until_parked();
+            for (control, chevron) in [
+                ("select-control-natural", "select-chevron-natural"),
+                ("select-control-fixed", "select-chevron-fixed"),
+                ("select-control-full", "select-chevron-full"),
+            ] {
+                let bounds = cx.debug_bounds(control).unwrap();
+                let icon = cx.debug_bounds(chevron).unwrap();
+                assert!(
+                    bounds.left() >= px(0.) && bounds.right() <= px(width),
+                    "{control} {bounds:?}"
+                );
+                assert!(
+                    icon.right() <= bounds.right() && icon.size.width == px(16.),
+                    "{control} {icon:?}"
+                );
+                match control {
+                    "select-control-fixed" => assert_eq!(bounds.size.width, px(width.min(280.))),
+                    "select-control-full" => assert_eq!(bounds.size.width, px(width)),
+                    _ => assert!(bounds.size.width >= px(160.) && bounds.size.width < px(520.)),
+                }
+            }
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
