@@ -50,7 +50,9 @@ impl TableDemo {
             TableColumn::new("Memory")
                 .align(TableCellAlign::End)
                 .width(px(90.0)),
-            TableColumn::new("Uptime").align(TableCellAlign::Center),
+            TableColumn::new("Uptime")
+                .min_width(px(90.0))
+                .align(TableCellAlign::Center),
         ]
     }
 }
@@ -100,6 +102,8 @@ impl Render for TableDemo {
         for size in TableSize::ALL {
             size_tables = size_tables.child(
                 v_flex()
+                    .w(px(200.0))
+                    .flex_shrink_0()
                     .gap(px(8.0))
                     .child(Self::caption(size.name(), &theme))
                     .child(
@@ -107,8 +111,10 @@ impl Render for TableDemo {
                             .size(size)
                             .hoverable(false)
                             .columns([
-                                TableColumn::new("Key"),
-                                TableColumn::new("Value").align(TableCellAlign::End),
+                                TableColumn::new("Key").width(px(96.0)),
+                                TableColumn::new("Value")
+                                    .width(px(104.0))
+                                    .align(TableCellAlign::End),
                             ])
                             .rows([
                                 TableRow::new("k1").cells(["region", "eu-west-1"]),
@@ -134,7 +140,10 @@ impl Render for TableDemo {
             ]);
 
         let empty = Table::new("table-empty")
-            .columns([TableColumn::new("Name"), TableColumn::new("Status")])
+            .columns([
+                TableColumn::new("Name").width(px(100.0)),
+                TableColumn::new("Status").width(px(100.0)),
+            ])
             .empty_label("No services yet");
         let select_sticky = cx.entity().downgrade();
         let sticky = Table::new("table-sticky-columns")
@@ -173,26 +182,32 @@ impl Render for TableDemo {
                     "Updating",
                 ]),
             ]);
-        let text_overflow = h_flex().items_start().gap(px(24.0)).children(
-            [("Truncated text", false), ("Wrapped text", true)].map(|(label, wrap)| {
-                v_flex()
-                    .gap(px(8.0))
-                    .child(Self::caption(label, &theme))
-                    .child(
-                        Table::new(format!("table-text-overflow-{wrap}"))
-                            .fit_columns(true)
-                            .word_wrap(wrap)
-                            .columns([
-                                TableColumn::new("Deployment identifier").width(px(128.0)),
-                                TableColumn::new("Description").width(px(160.0)),
-                            ])
-                            .row(TableRow::new("forwarder").cells([
-                                "eventforwarderproductionuseast1",
-                                "Replicates events to the analytics pipeline.",
-                            ])),
-                    )
-            }),
-        );
+        let text_overflow = h_flex()
+            .flex_shrink_0()
+            .items_start()
+            .gap(px(24.0))
+            .children(
+                [("Truncated text", false), ("Wrapped text", true)].map(|(label, wrap)| {
+                    v_flex()
+                        .w(px(288.0))
+                        .flex_shrink_0()
+                        .gap(px(8.0))
+                        .child(Self::caption(label, &theme))
+                        .child(
+                            Table::new(format!("table-text-overflow-{wrap}"))
+                                .fit_columns(true)
+                                .word_wrap(wrap)
+                                .columns([
+                                    TableColumn::new("Deployment identifier").width(px(128.0)),
+                                    TableColumn::new("Description").width(px(160.0)),
+                                ])
+                                .row(TableRow::new("forwarder").cells([
+                                    "eventforwarderproductionuseast1",
+                                    "Replicates events to the analytics pipeline.",
+                                ])),
+                        )
+                }),
+            );
         let variants = h_flex()
             .items_start()
             .flex_shrink_0()
@@ -205,12 +220,16 @@ impl Render for TableDemo {
             )
             .child(
                 v_flex()
+                    .w(px(360.0))
+                    .flex_shrink_0()
                     .gap(px(8.0))
                     .child(Self::caption("Cell alignment", &theme))
                     .child(aligned),
             )
             .child(
                 v_flex()
+                    .w(px(200.0))
+                    .flex_shrink_0()
                     .gap(px(8.0))
                     .child(Self::caption("Empty state", &theme))
                     .child(empty),
