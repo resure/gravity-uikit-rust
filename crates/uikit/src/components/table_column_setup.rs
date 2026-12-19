@@ -12,7 +12,7 @@ use crate::components::{
     button::{Button, ButtonView, ButtonWidth},
     list::{List, ListItemView, ListReorderEvent, ListSelectionMode},
     overlay::OverlayTransition,
-    popup::{Popup, PopupPlacement},
+    popup::{POPUP_OVERFLOW_PADDING, Popup, PopupPlacement},
     sheet::Sheet,
     text_input::{TextInput, TextInputState, TextInputView},
 };
@@ -751,18 +751,21 @@ impl RenderOnce for TableColumnSetup {
             )
             .read(cx)
             .clone();
-        let width = match self.width {
-            TableColumnSetupWidth::Default => {
-                self.items
-                    .iter()
-                    .map(|item| text_width(&item.title, window, cx.theme()))
-                    .fold(px(0.0), Pixels::max)
-                    + px(if self.sortable { 80.0 } else { 48.0 })
+        let width = open.then(|| {
+            match self.width {
+                TableColumnSetupWidth::Default => {
+                    self.items
+                        .iter()
+                        .map(|item| text_width(&item.title, window, cx.theme()))
+                        .fold(px(0.0), Pixels::max)
+                        + px(if self.sortable { 80.0 } else { 48.0 })
+                }
+                TableColumnSetupWidth::Fixed(width) => width,
+                TableColumnSetupWidth::Fit => anchor_width.get(),
             }
-            TableColumnSetupWidth::Fixed(width) => width,
-            TableColumnSetupWidth::Fit => anchor_width.get(),
-        }
-        .max(px(64.0));
+            .max(px(64.0))
+            .min((window.viewport_size().width - POPUP_OVERFLOW_PADDING * 2.).max(Pixels::ZERO))
+        });
         let trigger = div().relative().child(trigger).when(
             self.width == TableColumnSetupWidth::Fit,
             |trigger| {
@@ -784,7 +787,7 @@ impl RenderOnce for TableColumnSetup {
             .open(open)
             .when_some(list_focus, Popup::initial_focus)
             .placement(self.placement)
-            .width(width)
+            .when_some(width, Popup::width)
             .trigger(trigger)
             .return_focus(focus)
             .dismiss_on_focus_out(true)
@@ -807,6 +810,37 @@ mod tests {
         });
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn column_popup_resizes_without_losing_the_requested_width(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    TableColumnSetup::new("settings")
+                        .width(TableColumnSetupWidth::Fixed(px(300.)))
+                        .filterable(true)
+                        .items([TableColumnSetupItem::new("name", "Name")]),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        key(cx, "enter");
+        for (width, expected) in [(480., 300.), (240., 232.), (400., 300.)] {
+            cx.simulate_resize(gpui::size(px(width), px(400.)));
+            cx.run_until_parked();
+            let field = cx.debug_bounds("settings-filter-field").unwrap();
+            assert_eq!(field.size.width, px(expected));
+            assert!(field.left() >= POPUP_OVERFLOW_PADDING);
+            assert!(field.right() <= px(width) - POPUP_OVERFLOW_PADDING);
+        }
     }
 
     #[cfg(debug_assertions)]
