@@ -10,8 +10,8 @@ use gpui::{
     DispatchPhase, Element, ElementId, Entity, FocusHandle, Global, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
     KeyboardButton, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Styled, StyledText, TextAlign,
-    WhiteSpace, Window, WindowId, div, fill, point, px, quad, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
+    StyledText, TextAlign, WhiteSpace, Window, WindowId, div, fill, point, px, quad, size,
 };
 
 const SELECTION_DRAG_THRESHOLD: f64 = 3.0;
@@ -509,18 +509,27 @@ impl LinkNodes {
             let Some(area) = area else {
                 continue;
             };
+            let activate = links.activate.clone();
+            let index = *index;
             let mut node = div()
-                .size_0()
+                .id(("inline-link", slot))
+                .role(gpui::Role::Link)
+                .aria_label(geometry.text[range.clone()].to_owned())
+                .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+                    activate(index, window, cx);
+                })
+                .w(area.size.width)
+                .h(area.size.height)
                 .key_context(crate::components::link::LINK_CONTEXT)
                 .track_focus(&handle)
                 .into_any_element();
-            node.prepaint_as_root(area.origin, size(px(0.0), px(0.0)).into(), window, cx);
+            node.prepaint_as_root(area.origin, area.size.into(), window, cx);
             if newly_focused == Some(slot) && keyboard_focus_visible(&handle, window, cx) {
                 window.request_autoscroll(area);
             }
             nodes.push(node);
             stops.push(LinkStop {
-                index: *index,
+                index,
                 range: range.clone(),
                 handle,
             });

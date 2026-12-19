@@ -11,7 +11,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 use crate::selectable_text::{is_link_activation, selectable_plain_text};
@@ -76,6 +77,7 @@ pub(crate) const LINK_CONTEXT: &str = "GravityLink";
 pub struct Link {
     id: SharedString,
     children: Vec<AnyElement>,
+    accessibility_label: Option<SharedString>,
     view: LinkView,
     href: Option<SharedString>,
     underline: bool,
@@ -92,6 +94,7 @@ impl Link {
         Self {
             id: id.into(),
             children: Vec::new(),
+            accessibility_label: None,
             view: LinkView::Normal,
             href: None,
             underline: false,
@@ -140,6 +143,11 @@ impl Link {
         self
     }
 
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.focusable = focusable;
         self
@@ -172,6 +180,7 @@ impl RenderOnce for Link {
         let Self {
             id,
             children,
+            accessibility_label,
             view,
             href,
             underline,
@@ -197,6 +206,7 @@ impl RenderOnce for Link {
         });
         let theme = cx.theme();
         let (rest, hover) = view.colors(theme, visitable && visited);
+        let mut name: Option<SharedString> = None;
         let children = children.into_iter().enumerate().map(|(index, mut child)| {
             let text = if let Some(text) = child.downcast_mut::<SharedString>() {
                 Some(text.clone())
@@ -206,6 +216,12 @@ impl RenderOnce for Link {
                     .map(|text| (*text).into())
             };
             if let Some(text) = text {
+                if accessibility_label.is_none() {
+                    name = Some(match name.take() {
+                        Some(prefix) => format!("{prefix}{text}").into(),
+                        None => text.clone(),
+                    });
+                }
                 selectable_plain_text(("link-text", index), text).into_any_element()
             } else {
                 child
@@ -214,6 +230,7 @@ impl RenderOnce for Link {
 
         let mut root = div()
             .id(element_id)
+            .role(gpui::Role::Link)
             .flex()
             .flex_row()
             .when(direction(cx).is_rtl(), |link| {
@@ -229,6 +246,9 @@ impl RenderOnce for Link {
             .hover(move |style| style.text_color(hover))
             .children(children);
 
+        if let Some(label) = accessibility_label.or(name) {
+            root = root.aria_label(label);
+        }
         if underline {
             root = root.underline();
         }
@@ -269,6 +289,76 @@ impl Default for Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn named_links_distinguish_selection_from_activation(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, StyledText, point};
+        struct Page(Rc<std::cell::RefCell<Vec<usize>>>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let clicks = self.0.clone();
+                let inline = self.0.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(
+                        Link::new("docs")
+                            .child("Read ")
+                            .child("docs".to_owned())
+                            .on_click(move |_, _, _| clicks.borrow_mut().push(0)),
+                    )
+                    .child(crate::typography::selectable_styled_links(
+                        "more",
+                        StyledText::new("See guide or FAQ"),
+                        vec![4..9, 13..16],
+                        move |index, _, _| inline.borrow_mut().push(index + 1),
+                    ))
+                    .child(Link::new("icon").accessibility_label("Home").child("⌂"))
+            }
+        }
+        cx.update(crate::init);
+        let clicks = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Page(clicks.clone()));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert_eq!(tree.matches(r#""role": "Link""#).count(), 4, "{tree}");
+        for name in ["Read docs", "guide", "FAQ", "Home"] {
+            assert!(tree.contains(&format!(r#""label": "{name}""#)), "{tree}");
+        }
+        cx.simulate_keystrokes("space enter");
+        assert_eq!(*clicks.borrow(), [0]);
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+        }
+        assert_eq!(*clicks.borrow(), [0, 1, 2]);
+        let start = point(px(2.), px(8.));
+        let end = point(px(27.), px(8.));
+        cx.simulate_click(start, Default::default());
+        assert_eq!(*clicks.borrow(), [0, 1, 2, 0]);
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        assert_eq!(*clicks.borrow(), [0, 1, 2, 0]);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let copied = cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .unwrap();
+        assert!(
+            !copied.is_empty() && "Read ".starts_with(&copied),
+            "{copied}"
+        );
+    }
 
     #[test]
     fn enum_names_match_gravity_classes() {
