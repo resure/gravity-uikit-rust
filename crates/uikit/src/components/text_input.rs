@@ -2000,6 +2000,8 @@ pub struct TextInputState {
     history: EditHistory,
     marked_range: Option<Range<usize>>,
     selecting: bool,
+    drag_position: Option<Point<Pixels>>,
+    drag_task: Option<Task<()>>,
     scroll: Point<Pixels>,
     page_scroll: Option<PageScroll>,
     /// Caret x position kept while moving vertically through a multiline value.
@@ -2041,6 +2043,8 @@ impl TextInputState {
             history: EditHistory::default(),
             marked_range: None,
             selecting: false,
+            drag_position: None,
+            drag_task: None,
             scroll: Point::default(),
             page_scroll: None,
             goal_x: None,
@@ -2807,6 +2811,7 @@ impl TextInputState {
         &mut self,
         position: Point<Pixels>,
         click_count: usize,
+        extend: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2816,7 +2821,9 @@ impl TextInputState {
         self.focus_handle.focus(window);
         self.history.break_group();
         let (offset, affinity) = self.caret_for_window_point(position);
-        if click_count >= 3 {
+        if extend {
+            self.edit.select_to(offset);
+        } else if click_count >= 3 {
             self.edit.select_all();
         } else if click_count == 2 {
             let range = word_range_at(&self.edit.text, offset);
@@ -2829,6 +2836,51 @@ impl TextInputState {
         self.caret_affinity = affinity;
         self.cursor_visible = true;
         cx.notify();
+    }
+
+    fn stop_selection_drag(&mut self) {
+        self.selecting = false;
+        self.drag_position = None;
+        self.drag_task = None;
+    }
+
+    fn drag_selection(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.page_scroll = None;
+        self.extend_selection_to(position, cx);
+        let outside = self.last_bounds.is_some_and(|bounds| {
+            if self.config.multiline {
+                position.y < bounds.top() || position.y >= bounds.bottom()
+            } else {
+                position.x < bounds.left() || position.x >= bounds.right()
+            }
+        });
+        self.drag_position = outside.then_some(position);
+        if !outside {
+            self.drag_task = None;
+        } else if self.drag_task.is_none() {
+            self.drag_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                    let moved = this.update(cx, |state, cx| {
+                        let Some(position) = state.drag_position else {
+                            return false;
+                        };
+                        let before = state.edit.cursor();
+                        state.extend_selection_to(position, cx);
+                        if before == state.edit.cursor() {
+                            state.drag_task = None;
+                            return false;
+                        }
+                        true
+                    });
+                    if !moved.unwrap_or(false) {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
     fn extend_selection_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -3729,17 +3781,15 @@ impl Element for InputElement {
             if !state.read(cx).selecting {
                 return;
             }
-            state.update(cx, |state, cx| {
-                state.extend_selection_to(event.position, cx)
-            });
+            state.update(cx, |state, cx| state.drag_selection(event.position, cx));
         });
         let state = self.state.clone();
-        window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
-            if phase != DispatchPhase::Bubble {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+            if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                 return;
             }
             if state.read(cx).selecting {
-                state.update(cx, |state, _cx| state.selecting = false);
+                state.update(cx, |state, _cx| state.stop_selection_drag());
             }
         });
 
@@ -3789,7 +3839,8 @@ impl Render for TextInputState {
         self.sync_cursor_blink(window, cx);
         if self.blur_subscription.is_none() {
             let handle = self.focus_handle.clone();
-            self.blur_subscription = Some(cx.on_blur(&handle, window, |_, window, cx| {
+            self.blur_subscription = Some(cx.on_blur(&handle, window, |state, window, cx| {
+                state.stop_selection_drag();
                 let editor = cx.weak_entity();
                 window.defer(cx, move |window, cx| {
                     let _ = editor.update(cx, |state, cx| state.commit_on_blur(window, cx));
@@ -3957,9 +4008,6 @@ impl Render for TextInputState {
         }
 
         root.on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_action(cx.listener(Self::on_backspace))
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_left))
@@ -4202,23 +4250,15 @@ impl TextInputState {
         if self.config.disabled || event.button != MouseButton::Left || window.default_prevented() {
             return;
         }
+        self.stop_selection_drag();
         self.selecting = true;
-        self.focus_and_place_cursor(event.position, event.click_count, window, cx);
-    }
-
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selecting && event.dragging() {
-            self.extend_selection_to(event.position, cx);
-        }
-    }
-
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.selecting = false;
+        self.focus_and_place_cursor(
+            event.position,
+            event.click_count,
+            event.modifiers.shift,
+            window,
+            cx,
+        );
     }
 }
 
@@ -5283,6 +5323,64 @@ impl PasswordInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn pointer_edit_drag_scrolls_until_release(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut state = TextInputState::new(cx, "line\n".repeat(100));
+            state.config.multiline = true;
+            state.config.rows = Some(4);
+            state.focus(window);
+            state
+        });
+        cx.simulate_keystrokes("cmd-up");
+        let bounds = cx.update(|_, cx| input.read(cx).last_bounds.unwrap());
+        let start = point(bounds.left() + px(2.0), bounds.top() + px(8.0));
+        let below = point(start.x, bounds.bottom() + px(18.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(below, MouseButton::Left, Default::default());
+        let snapshot = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let state = input.read(cx);
+                (state.scroll.y, state.edit.selection.clone())
+            })
+        };
+        let initial = snapshot(cx);
+        assert!(initial.0 > Pixels::ZERO);
+        for _ in 0..4 {
+            cx.executor().advance_clock(Duration::from_millis(60));
+            cx.run_until_parked();
+        }
+        let held = snapshot(cx);
+        assert!(held.0 > initial.0);
+        assert_eq!(held.1.start, initial.1.start);
+        assert!(held.1.end > initial.1.end);
+        cx.simulate_mouse_up(below, MouseButton::Left, Default::default());
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(snapshot(cx), held);
+
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::shift());
+        let extended = snapshot(cx);
+        assert_eq!(extended.1.start, held.1.start);
+        assert!(extended.1.end < held.1.end);
+        let above = point(start.x, bounds.top() - px(18.0));
+        cx.simulate_mouse_move(above, MouseButton::Left, Default::default());
+        let reverse = snapshot(cx);
+        cx.executor().advance_clock(Duration::from_millis(60));
+        cx.run_until_parked();
+        assert!(snapshot(cx).0 < reverse.0);
+        cx.simulate_mouse_move(start, MouseButton::Left, Default::default());
+        let inside = snapshot(cx);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(snapshot(cx), inside);
+        cx.simulate_mouse_up(start, MouseButton::Left, Default::default());
+    }
 
     #[gpui::test]
     fn keyboard_edit_document_navigation(cx: &mut gpui::TestAppContext) {
