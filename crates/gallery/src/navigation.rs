@@ -1,9 +1,9 @@
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::LazyLock};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, FocusHandle, Focusable, HighlightStyle, Hsla,
-    ImageSource, KeyDownEvent, KeyboardButton, Keystroke, Modifiers, Pixels, Resource,
-    ScrollHandle, SharedString, StyledText, Window, canvas, div, img, point, prelude::*, px,
+    AnyElement, Context, ElementId, FocusHandle, Focusable, HighlightStyle, Hsla, ImageSource,
+    KeyDownEvent, Keystroke, Modifiers, Pixels, Resource, ScrollHandle, SharedString, StyledText,
+    Window, canvas, div, img, point, prelude::*, px,
 };
 
 use gravity_uikit::prelude::*;
@@ -932,31 +932,18 @@ impl Gallery {
             .border_t_1()
             .border_color(cx.theme().color.line_generic)
             .child(
-                div()
-                    .min_w_0()
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            if !event.is_held {
-                                this.toggle_compact_navigation(cx);
-                            }
-                        }
-                    }))
-                    .child(
-                        Button::new("gallery-components")
-                            .label(path)
-                            .start_icon(IconName::LayoutSideContentLeft)
-                            .view(ButtonView::Flat)
-                            .size(ButtonSize::S)
-                            .width(ButtonWidth::Max)
-                            .selected(self.navigation_open)
-                            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                                if !matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) {
-                                    this.toggle_compact_navigation(cx);
-                                }
-                            })),
-                    ),
+                div().min_w_0().child(
+                    Button::new("gallery-components")
+                        .label(path)
+                        .start_icon(IconName::LayoutSideContentLeft)
+                        .view(ButtonView::Flat)
+                        .size(ButtonSize::S)
+                        .width(ButtonWidth::Max)
+                        .selected(self.navigation_open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_compact_navigation(cx);
+                        })),
+                ),
             )
             .child(div().flex_shrink_0().child(self.rust_example_button(cx)))
     }

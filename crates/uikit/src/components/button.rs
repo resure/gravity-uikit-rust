@@ -1329,7 +1329,9 @@ impl RenderOnce for Button {
                     cx,
                 )
             };
-            if href.is_none() {
+            if href.is_some() {
+                root = root.key_context(super::link::LINK_CONTEXT);
+            } else {
                 let state = motion.clone();
                 let handle = focus_handle.clone();
                 root = root.on_key_down(move |event, window, cx| {
@@ -1345,8 +1347,12 @@ impl RenderOnce for Button {
                     }
                 });
                 let state = motion.clone();
-                root = root.on_key_up(move |event, _, cx| {
+                root = root.capture_key_up(move |event, window, cx| {
                     if event.keystroke.key == "space" {
+                        if state.read(cx).held != Some(PressSource::Keyboard) {
+                            window.prevent_default();
+                            return;
+                        }
                         state.update(cx, |motion, cx| {
                             if motion.release(PressSource::Keyboard, Instant::now()) {
                                 cx.notify();
@@ -1412,8 +1418,8 @@ impl RenderOnce for Button {
                 .absolute()
                 .size_0(),
             );
-            if let Some(href) = href {
-                root = root.on_click(move |event, window, cx| {
+            let activate: Option<ClickHandler> = if let Some(href) = href {
+                Some(Rc::new(move |event, window, cx| {
                     if !is_link_activation(event, window, cx) {
                         return;
                     }
@@ -1423,9 +1429,46 @@ impl RenderOnce for Button {
                     if !window.default_prevented() && !href.is_empty() {
                         cx.open_url(href.as_ref());
                     }
+                }))
+            } else {
+                on_click
+            };
+            if let Some(handler) = activate {
+                if focus_handle
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_focused(window))
+                {
+                    let bounds = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+                    let measured = bounds.clone();
+                    let enter = handler.clone();
+                    root = root
+                        .child(
+                            canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                                .absolute()
+                                .top(-layout_border.top)
+                                .bottom(-layout_border.bottom)
+                                .left(-layout_border.left)
+                                .right(-layout_border.right),
+                        )
+                        .on_key_down(move |event, window, cx| {
+                            if event.keystroke.key == "enter"
+                                && !event.keystroke.modifiers.modified()
+                                && !event.is_held
+                                && !window.default_prevented()
+                            {
+                                let click = ClickEvent::Keyboard(gpui::KeyboardClickEvent {
+                                    button: gpui::KeyboardButton::Enter,
+                                    bounds: bounds.get(),
+                                });
+                                enter(&click, window, cx);
+                            }
+                        });
+                }
+                root = root.on_click(move |event, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(key) if key.button == gpui::KeyboardButton::Enter) {
+                        handler(event, window, cx);
+                    }
                 });
-            } else if let Some(handler) = on_click {
-                root = root.on_click(move |event, window, cx| handler(event, window, cx));
             }
         } else {
             root = root.cursor_default();
@@ -1554,6 +1597,63 @@ impl RenderOnce for Button {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn button_keyboard_activation_follows_focus_and_link_semantics(cx: &mut gpui::TestAppContext) {
+        struct Actions(gpui::ScrollHandle, Rc<std::cell::Cell<usize>>);
+
+        impl gpui::Render for Actions {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let button = |id| {
+                    let clicks = self.1.clone();
+                    Button::new(id)
+                        .label(id)
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                };
+                crate::ScrollContainer::new("panel")
+                    .height(px(100.0))
+                    .with_scroll_handle(self.0.clone())
+                    .child(button("First"))
+                    .child(button("Second"))
+                    .child(button("Link").href(""))
+                    .child(div().h(px(300.0)).flex_none())
+            }
+        }
+
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let clicks = Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Actions(scroll.clone(), clicks.clone()));
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.focus_next());
+            cx.run_until_parked();
+        };
+        let release = |cx: &mut gpui::VisualTestContext, key| {
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+        };
+        tab(cx);
+        tab(cx);
+        cx.simulate_keystrokes("space");
+        tab(cx);
+        release(cx, "space");
+        assert_eq!(clicks.get(), 0);
+        cx.simulate_keystrokes("space");
+        assert_eq!(clicks.get(), 0);
+        release(cx, "space");
+        assert_eq!(clicks.get(), 1);
+        assert_eq!(scroll.offset().y, px(0.0));
+        tab(cx);
+        cx.simulate_keystrokes("space");
+        release(cx, "space");
+        assert_eq!(clicks.get(), 1);
+        assert_eq!(scroll.offset().y, px(-87.5));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(clicks.get(), 2);
+        release(cx, "enter");
+        assert_eq!(clicks.get(), 2);
+    }
 
     #[gpui::test]
     fn tab_and_click_skip_inactive_buttons(cx: &mut gpui::TestAppContext) {
