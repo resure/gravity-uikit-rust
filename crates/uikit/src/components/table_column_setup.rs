@@ -88,6 +88,7 @@ pub enum TableColumnSetupWidth {
 type Update = Rc<dyn Fn(Vec<TableColumnSetupItem>, &mut Window, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 type ControlsRenderer = Rc<dyn Fn(TableColumnSetupControls, &mut App) -> AnyElement>;
+type ResetVisibility = Box<dyn Fn(&[TableColumnSetupItem]) -> bool>;
 type Filter = Rc<dyn Fn(&str, &TableColumnSetupItem) -> bool>;
 
 /// Buttons for the settings popup's custom controls.
@@ -247,7 +248,7 @@ pub struct TableColumnSetup {
     immediate: bool,
     sortable: bool,
     show_status: bool,
-    show_reset_button: bool,
+    show_reset_button: ResetVisibility,
     width: TableColumnSetupWidth,
     placement: PopupPlacement,
     filterable: bool,
@@ -269,7 +270,7 @@ impl TableColumnSetup {
             immediate: false,
             sortable: true,
             show_status: false,
-            show_reset_button: false,
+            show_reset_button: Box::new(|_| false),
             width: TableColumnSetupWidth::Default,
             placement: PopupPlacement::BottomStart,
             filterable: false,
@@ -314,8 +315,15 @@ impl TableColumnSetup {
         self
     }
 
-    pub fn show_reset_button(mut self, show: bool) -> Self {
-        self.show_reset_button = show;
+    pub fn show_reset_button(self, show: bool) -> Self {
+        self.show_reset_button_when(move |_| show)
+    }
+
+    pub fn show_reset_button_when(
+        mut self,
+        show: impl Fn(&[TableColumnSetupItem]) -> bool + 'static,
+    ) -> Self {
+        self.show_reset_button = Box::new(show);
         self
     }
 
@@ -559,6 +567,7 @@ impl RenderOnce for TableColumnSetup {
                 .as_deref()
                 .unwrap_or(&matches_column_filter);
             let items = &actions.state.read(cx).draft;
+            let show_reset = (self.show_reset_button)(items);
             let (start, end) = sticky_bounds(items);
             let rtl = direction(cx).is_rtl();
             let visible = items
@@ -611,18 +620,41 @@ impl RenderOnce for TableColumnSetup {
                 select_all: actions.deferred_action(Some(ColumnEdit::SelectAll)),
                 reset: actions.deferred_action(Some(ColumnEdit::Reset)),
             };
+            let reset_focus = keyed_focus_handle(
+                ElementId::Name(format!("{id}-reset-focus").into()),
+                window,
+                cx,
+            )
+            .0;
+            let apply_focus = keyed_focus_handle(
+                ElementId::Name(format!("{id}-apply-focus").into()),
+                window,
+                cx,
+            )
+            .0;
+            if !show_reset && reset_focus.is_focused(window) {
+                window.focus(
+                    if self.immediate || empty {
+                        list_focus
+                    } else {
+                        &apply_focus
+                    },
+                    cx,
+                );
+            }
             let footer = if empty {
                 None
             } else if let Some(render) = self.render_controls {
                 Some(render(controls, cx))
-            } else if !self.immediate || self.show_reset_button {
+            } else if !self.immediate || show_reset {
                 let reset = actions.clone();
                 Some(
                     v_flex()
                         .gap(spacing::X1)
-                        .when(self.show_reset_button, |footer| {
+                        .when(show_reset, |footer| {
                             footer.child(
                                 Button::new(format!("{id}-reset"))
+                                    .with_focus_handle(reset_focus)
                                     .label("Reset")
                                     .width(ButtonWidth::Max)
                                     .on_click(move |_, window, cx| {
@@ -638,7 +670,7 @@ impl RenderOnce for TableColumnSetup {
                             )
                         })
                         .when(!self.immediate, |footer| {
-                            footer.child(controls.apply_button())
+                            footer.child(controls.apply_button().with_focus_handle(apply_focus))
                         })
                         .into_any_element(),
                 )
@@ -768,6 +800,101 @@ mod tests {
     use crate::components::list::ListDropPosition;
 
     #[cfg(debug_assertions)]
+    fn key(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn column_popup_reset_obeys_update_mode(cx: &mut gpui::TestAppContext) {
+        struct Page {
+            immediate: bool,
+            items: Vec<TableColumnSetupItem>,
+            updates: Vec<Vec<SharedString>>,
+        }
+        fn defaults() -> Vec<TableColumnSetupItem> {
+            vec![
+                TableColumnSetupItem::new("name", "Name").selected(true),
+                TableColumnSetupItem::new("city", "City"),
+            ]
+        }
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let view = cx.entity();
+                div().size_full().child(
+                    TableColumnSetup::new("columns")
+                        .items(self.items.clone())
+                        .default_items(defaults())
+                        .sortable(false)
+                        .hide_apply_button(self.immediate)
+                        .show_reset_button_when(|draft| draft[1].selected)
+                        .on_update(move |items, _, cx| {
+                            view.update(cx, |page, cx| {
+                                page.updates.push(
+                                    items
+                                        .iter()
+                                        .filter(|item| item.selected)
+                                        .map(|item| item.id.clone())
+                                        .collect(),
+                                );
+                                page.items = items;
+                                cx.notify();
+                            });
+                        }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        for immediate in [false, true] {
+            let (page, cx) = cx.add_window_view(|_, _| Page {
+                immediate,
+                items: defaults(),
+                updates: vec![],
+            });
+            cx.simulate_accessibility_activation();
+            let tab = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+            };
+            let has_reset = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, _| window.debug_a11y_tree_json())
+                    .unwrap()
+                    .contains(r#""label": "Reset""#)
+            };
+            tab(cx);
+            key(cx, "enter");
+            assert!(!has_reset(cx));
+            key(cx, "end");
+            key(cx, "space");
+            assert!(has_reset(cx));
+            tab(cx);
+            key(cx, "enter");
+            assert!(!has_reset(cx));
+            if immediate {
+                key(cx, "end");
+                key(cx, "space");
+                assert!(has_reset(cx));
+                cx.update(|_, cx| {
+                    assert_eq!(
+                        page.read(cx).updates,
+                        vec![vec!["name", "city"], vec!["name"], vec!["name", "city"]]
+                    )
+                });
+            } else {
+                cx.update(|_, cx| assert!(page.read(cx).updates.is_empty()));
+                key(cx, "enter");
+                cx.update(|_, cx| assert_eq!(page.read(cx).updates, vec![vec!["name"]]));
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn column_popup_tracks_draft_and_discards_on_escape(cx: &mut gpui::TestAppContext) {
         struct Page(Vec<Vec<SharedString>>);
@@ -806,14 +933,6 @@ mod tests {
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.focus_next(cx));
         cx.run_until_parked();
-        let key = |cx: &mut gpui::VisualTestContext, key: &'static str| {
-            cx.simulate_keystrokes(key);
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        };
         let selected = |cx: &mut gpui::VisualTestContext| {
             let tree = cx
                 .update(|window, _| window.debug_a11y_tree_json())
