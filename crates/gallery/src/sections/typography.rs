@@ -6,10 +6,7 @@ use gpui::{App, Context, IntoElement, SharedString, Window, div, prelude::*, px}
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::theme::spacing;
-use gravity_uikit::{
-    ButtonSize, ButtonView, ClipboardButton, SegmentedRadioGroup, SegmentedRadioGroupOption,
-    SegmentedRadioGroupSize,
-};
+use gravity_uikit::{SegmentedRadioGroup, SegmentedRadioGroupOption, SegmentedRadioGroupSize};
 
 #[path = "typography_stories.rs"]
 mod stories;
@@ -81,7 +78,8 @@ struct TypographyDemo {
 
 impl Render for TypographyDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let demo = cx.entity();
+        let demo = cx.weak_entity();
+        let rtl = gravity_uikit::theme::direction(cx).is_rtl();
         let theme = cx.theme();
         let (title, variants) = GROUPS
             .iter()
@@ -104,115 +102,50 @@ impl Render for TypographyDemo {
                     .child(Text::new(title).variant(TextVariant::Header1)),
             )
             .children(variants.iter().map(|&(variant, label)| {
-                let show_metrics = self.show_metrics.contains(&variant);
-                let sample = "The quick brown fox jumps over the lazy dog";
-                let code = if show_metrics {
-                    let metrics = variant.metrics(theme);
-                    let family = theme.text_font_family(variant);
-                    format!(
-                        "{}\n{} · Weight {}\nFont size {}\nLine height {}",
-                        variant.name(),
-                        family,
-                        metrics.font_weight.0,
-                        metrics.font_size,
-                        metrics.line_height
-                    )
-                } else {
-                    format!("Text::new(\n    \"{sample}\",\n)\n.variant(TextVariant::{variant:?})")
-                };
                 let demo = demo.clone();
-                v_flex()
-                    .gap(spacing::X3)
-                    .child(Text::new(label).variant(TextVariant::Subheader2))
-                    .child(
-                        h_flex()
-                            .min_h(px(28.0))
-                            .items_center()
-                            .pl(spacing::X3)
-                            .border_l(px(3.0))
-                            .border_color(theme.color.line_generic)
-                            .child(
-                                Text::new("The quick brown fox jumps over the lazy dog")
-                                    .variant(variant),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(spacing::X2)
-                            .child(
-                                h_flex().child(
-                                    SegmentedRadioGroup::new(format!(
-                                        "typography-format-{}",
-                                        variant.name()
-                                    ))
-                                    .size(SegmentedRadioGroupSize::S)
-                                    .value(if show_metrics { "metrics" } else { "rust" })
-                                    .options(vec![
-                                        SegmentedRadioGroupOption::new("rust", "Rust"),
-                                        SegmentedRadioGroupOption::new("metrics", "Metrics"),
-                                    ])
-                                    .on_change(
-                                        move |value, _, cx| {
-                                            demo.update(cx, |this, cx| {
-                                                if value.as_ref() == "metrics" {
-                                                    this.show_metrics.insert(variant);
-                                                } else {
-                                                    this.show_metrics.remove(&variant);
-                                                }
-                                                cx.notify();
-                                            });
-                                        },
-                                    ),
-                                ),
-                            )
-                            .child(
-                                h_flex()
-                                    .items_start()
-                                    .justify_between()
-                                    .gap(spacing::X2)
-                                    .p(spacing::X3)
-                                    .rounded(theme.radius.l)
-                                    .bg(theme.color.base_generic)
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Text::new(code.clone())
-                                                .variant(TextVariant::Code1)
-                                                .white_space(TextWhiteSpace::BreakSpaces),
-                                        ),
-                                    )
-                                    .child(
-                                        ClipboardButton::new(
-                                            format!("typography-copy-{}", variant.name()),
-                                            code,
-                                        )
-                                        .size(ButtonSize::Xs)
-                                        .view(ButtonView::Flat),
-                                    ),
-                            ),
-                    )
+                stories::variant_row(
+                    variant,
+                    label,
+                    theme,
+                    rtl,
+                    self.show_metrics.contains(&variant),
+                    move |show, cx| {
+                        let _ = demo.update(cx, |this, cx| {
+                            stories::set_metrics(&mut this.show_metrics, variant, show);
+                            cx.notify();
+                        });
+                    },
+                )
             }));
 
         v_flex()
+            .when(rtl, |column| column.items_end().text_right())
             .gap(spacing::X6)
             .child(
-                h_flex().id("typography-groups").overflow_x_scroll().child(
-                    SegmentedRadioGroup::new("typography-group")
-                        .size(SegmentedRadioGroupSize::M)
-                        .value(self.group.clone())
-                        .options(
-                            GROUPS
-                                .iter()
-                                .map(|(title, _)| SegmentedRadioGroupOption::new(*title, *title))
-                                .chain([SegmentedRadioGroupOption::new("Overflow", "Overflow")])
-                                .collect(),
-                        )
-                        .on_change(move |value, _, cx| {
-                            demo.update(cx, |this, cx| {
-                                this.group = value;
-                                cx.notify();
-                            });
-                        }),
-                ),
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .child(crate::viewport::horizontal_preview(
+                        "typography-groups",
+                        SegmentedRadioGroup::new("typography-group")
+                            .size(SegmentedRadioGroupSize::M)
+                            .value(self.group.clone())
+                            .options(
+                                GROUPS
+                                    .iter()
+                                    .map(|(title, _)| {
+                                        SegmentedRadioGroupOption::new(*title, *title)
+                                    })
+                                    .chain([SegmentedRadioGroupOption::new("Overflow", "Overflow")])
+                                    .collect(),
+                            )
+                            .on_change(move |value, _, cx| {
+                                let _ = demo.update(cx, |this, cx| {
+                                    this.group = value;
+                                    cx.notify();
+                                });
+                            }),
+                    )),
             )
             .child(if self.group.as_ref() == "Overflow" {
                 overflow_panel(cx.theme()).into_any_element()
