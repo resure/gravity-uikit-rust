@@ -42,54 +42,28 @@ pub const EXAMPLES: &[ExampleInfo] = &[
     },
 ];
 
-#[derive(Default)]
-struct Story {
-    total: Option<usize>,
-    page_size: usize,
-    page_sizes: Option<&'static [usize]>,
-    size: Option<PaginationSize>,
-    view: PaginationView,
-    expanded: bool,
-    mobile: Option<bool>,
-    hide_pages: bool,
-    show_input: bool,
-    reload_on_change: bool,
-}
-
 struct PaginationDemo {
     id: &'static str,
-    story: Story,
     page: usize,
     page_size: usize,
+    reload_on_change: bool,
+    build: Box<dyn Fn(&PaginationDemo) -> Pagination>,
 }
 
 impl Render for PaginationDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let demo = cx.weak_entity();
-        let reload = self.story.reload_on_change;
-        let pagination = Pagination::new(self.id, self.page)
-            .page_size(self.page_size)
-            .when_some(self.story.size, Pagination::size)
-            .view(self.story.view)
-            .compact(!self.story.expanded)
-            .when_some(self.story.mobile, Pagination::mobile)
-            .show_pages(!self.story.hide_pages)
-            .show_input(self.story.show_input)
-            .when_some(self.story.total, Pagination::total)
-            .when(self.story.total.is_none(), Pagination::total_unknown)
-            .when_some(self.story.page_sizes, |pagination, options| {
-                pagination.page_size_options(options.iter().copied())
-            })
-            .on_update(move |page, page_size, window, cx| {
-                if reload {
-                    window.blur(cx);
-                }
-                let _ = demo.update(cx, |this, cx| {
-                    this.page = page;
-                    this.page_size = page_size;
-                    cx.notify();
-                });
+        let reload = self.reload_on_change;
+        let pagination = (self.build)(self).on_update(move |page, page_size, window, cx| {
+            if reload {
+                window.blur(cx);
+            }
+            let _ = demo.update(cx, |this, cx| {
+                this.page = page;
+                this.page_size = page_size;
+                cx.notify();
             });
+        });
 
         let id = self.id;
         crate::viewport::horizontal_preview(
@@ -107,117 +81,149 @@ impl Render for PaginationDemo {
     }
 }
 
-fn story(
-    id: &'static str,
-    story: Story,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<PaginationDemo> {
-    window.use_keyed_state(id, cx, |_, _| PaginationDemo {
-        id,
-        page: 1,
-        page_size: story.page_size.max(1),
-        story,
-    })
+struct Stories<'a> {
+    window: &'a mut Window,
+    cx: &'a mut App,
+}
+
+impl Stories<'_> {
+    fn demo(
+        &mut self,
+        id: &'static str,
+        page_size: usize,
+        build: impl Fn(&PaginationDemo) -> Pagination + 'static,
+    ) -> Entity<PaginationDemo> {
+        self.window
+            .use_keyed_state(id, self.cx, |_, _| PaginationDemo {
+                id,
+                page: 1,
+                page_size,
+                reload_on_change: false,
+                build: Box::new(build),
+            })
+    }
+
+    fn default_pages(&mut self, id: &'static str) -> Entity<PaginationDemo> {
+        self.demo(id, 100, |state| {
+            Pagination::new(state.id, state.page)
+                .page_size(state.page_size)
+                .total(950)
+                .page_size_options([20, 50, 100])
+                .show_input(true)
+                .compact(false)
+        })
+    }
+
+    fn total_unknown(&mut self, id: &'static str) -> Entity<PaginationDemo> {
+        self.demo(id, 100, |state| {
+            Pagination::new(state.id, state.page)
+                .page_size(state.page_size)
+                .total_unknown()
+                .page_size_options([20, 50, 100])
+                .show_input(true)
+                .compact(false)
+        })
+    }
+
+    fn compact(&mut self, id: &'static str) -> Entity<PaginationDemo> {
+        self.demo(id, 1, |state| {
+            Pagination::new(state.id, state.page).total(5).compact(true)
+        })
+    }
+
+    fn hide_pages(&mut self) -> [Entity<PaginationDemo>; 2] {
+        [
+            self.demo("story-pagination-hidden", 100, |state| {
+                Pagination::new(state.id, state.page)
+                    .page_size(state.page_size)
+                    .total_unknown()
+                    .show_pages(false)
+                    .show_input(true)
+                    .compact(false)
+            }),
+            self.demo("story-pagination-hidden-with-sizes", 100, |state| {
+                Pagination::new(state.id, state.page)
+                    .page_size(state.page_size)
+                    .total(1000)
+                    .show_pages(false)
+                    .page_size_options([100, 200, 500])
+            }),
+        ]
+    }
+
+    fn pages_set(&mut self) -> [Entity<PaginationDemo>; 6] {
+        [
+            ("story-pagination-set-1", 1),
+            ("story-pagination-set-2", 2),
+            ("story-pagination-set-3", 3),
+            ("story-pagination-set-5", 5),
+            ("story-pagination-set-6", 6),
+            ("story-pagination-set-10", 10),
+        ]
+        .map(|(id, total)| {
+            self.demo(id, 1, move |state| {
+                Pagination::new(state.id, state.page).total(total)
+            })
+        })
+    }
+
+    fn view(&mut self) -> [Entity<PaginationDemo>; 2] {
+        [
+            ("story-pagination-outlined", PaginationView::Outlined),
+            ("story-pagination-clear", PaginationView::Clear),
+        ]
+        .map(|(id, view)| {
+            self.demo(id, 100, move |state| {
+                Pagination::new(state.id, state.page)
+                    .page_size(state.page_size)
+                    .total(950)
+                    .show_input(true)
+                    .page_size_options([10])
+                    .view(view)
+            })
+        })
+    }
+
+    fn custom_component(&mut self) -> Entity<PaginationDemo> {
+        self.demo("with-custom-component", 100, |state| {
+            Pagination::new(state.id, state.page)
+                .page_size(state.page_size)
+                .total(1000)
+                .show_input(true)
+                .compact(false)
+        })
+    }
+
+    fn anchor_component(&mut self) -> Entity<PaginationDemo> {
+        self.window
+            .use_keyed_state("with-anchor-component", self.cx, |_, _| PaginationDemo {
+                id: "with-anchor-component",
+                page: 1,
+                page_size: 100,
+                reload_on_change: true,
+                build: Box::new(|state| {
+                    Pagination::new(state.id, state.page)
+                        .page_size(state.page_size)
+                        .total(1000)
+                        .show_input(true)
+                        .compact(false)
+                }),
+            })
+    }
 }
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let mut demo = |id, options| story(id, options, window, cx);
-    let controls = || Story {
-        page_size: 100,
-        show_input: true,
-        ..Story::default()
-    };
-    let expanded = || Story {
-        expanded: true,
-        ..controls()
-    };
+    let mut stories = Stories { window, cx };
     let frame = v_flex().gap(px(18.0));
     match id {
-        "default" => frame.child(demo(
-            "story-pagination-default",
-            Story {
-                total: Some(950),
-                page_sizes: Some(&[20, 50, 100]),
-                ..expanded()
-            },
-        )),
-        "total-unknown" => frame.child(demo(
-            "story-pagination-unknown",
-            Story {
-                page_sizes: Some(&[20, 50, 100]),
-                ..expanded()
-            },
-        )),
-        "compact" => frame.child(demo(
-            "story-pagination-compact",
-            Story {
-                total: Some(5),
-                ..Story::default()
-            },
-        )),
-        "hide-pages" => frame
-            .child(demo(
-                "story-pagination-hidden",
-                Story {
-                    hide_pages: true,
-                    ..expanded()
-                },
-            ))
-            .child(demo(
-                "story-pagination-hidden-with-sizes",
-                Story {
-                    total: Some(1000),
-                    page_size: 100,
-                    page_sizes: Some(&[100, 200, 500]),
-                    hide_pages: true,
-                    ..Story::default()
-                },
-            )),
-        "pages-set" => frame.children(
-            [
-                ("story-pagination-set-1", 1),
-                ("story-pagination-set-2", 2),
-                ("story-pagination-set-3", 3),
-                ("story-pagination-set-5", 5),
-                ("story-pagination-set-6", 6),
-                ("story-pagination-set-10", 10),
-            ]
-            .map(|(key, total)| {
-                demo(
-                    key,
-                    Story {
-                        total: Some(total),
-                        ..Story::default()
-                    },
-                )
-            }),
-        ),
-        "view" => frame.children(
-            [
-                ("story-pagination-outlined", PaginationView::Outlined),
-                ("story-pagination-clear", PaginationView::Clear),
-            ]
-            .map(|(key, view)| {
-                demo(
-                    key,
-                    Story {
-                        total: Some(950),
-                        page_sizes: Some(&[10]),
-                        view,
-                        ..controls()
-                    },
-                )
-            }),
-        ),
-        "with-custom-component" | "with-anchor-component" => frame.child(demo(
-            id,
-            Story {
-                total: Some(1000),
-                reload_on_change: id == "with-anchor-component",
-                ..expanded()
-            },
-        )),
+        "default" => frame.child(stories.default_pages("story-pagination-default")),
+        "total-unknown" => frame.child(stories.total_unknown("story-pagination-unknown")),
+        "compact" => frame.child(stories.compact("story-pagination-compact")),
+        "hide-pages" => frame.children(stories.hide_pages()),
+        "pages-set" => frame.children(stories.pages_set()),
+        "view" => frame.children(stories.view()),
+        "with-custom-component" => frame.child(stories.custom_component()),
+        "with-anchor-component" => frame.child(stories.anchor_component()),
         _ => unreachable!(),
     }
 }
@@ -234,26 +240,19 @@ fn group(
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let mut demo = |id, story_options| story(id, story_options, window, cx);
-    let controls = || Story {
-        total: Some(950),
-        page_size: 100,
-        page_sizes: Some(&[20, 50, 100]),
-        show_input: true,
-        ..Story::default()
+    let mut stories = Stories { window, cx };
+    let controls = |state: &PaginationDemo| {
+        Pagination::new(state.id, state.page)
+            .page_size(state.page_size)
+            .total(950)
+            .show_input(true)
+            .page_size_options([20, 50, 100])
     };
-
     v_flex()
         .gap(px(24.0))
         .child(group(
             "Default",
-            [demo(
-                "pagination-default",
-                Story {
-                    expanded: true,
-                    ..controls()
-                },
-            )],
+            [stories.default_pages("pagination-default")],
         ))
         .child(
             v_flex()
@@ -266,45 +265,20 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .child(
                             v_flex()
                                 .gap(px(8.0))
-                                .child(demo(
-                                    "pagination-rtl-desktop",
-                                    Story {
-                                        expanded: true,
-                                        mobile: Some(false),
-                                        ..controls()
-                                    },
-                                ))
-                                .child(demo(
-                                    "pagination-rtl-mobile",
-                                    Story {
-                                        mobile: Some(true),
-                                        ..controls()
-                                    },
-                                )),
+                                .child(stories.demo("pagination-rtl-desktop", 100, move |state| {
+                                    controls(state).compact(false).mobile(false)
+                                }))
+                                .child(stories.demo("pagination-rtl-mobile", 100, move |state| {
+                                    controls(state).mobile(true)
+                                })),
                         ),
                 ),
         )
         .child(group(
             "Total unknown",
-            [demo(
-                "pagination-unknown",
-                Story {
-                    total: None,
-                    expanded: true,
-                    ..controls()
-                },
-            )],
+            [stories.total_unknown("pagination-unknown")],
         ))
-        .child(group(
-            "Compact",
-            [demo(
-                "pagination-compact",
-                Story {
-                    total: Some(5),
-                    ..Story::default()
-                },
-            )],
-        ))
+        .child(group("Compact", [stories.compact("pagination-compact")]))
         .child(
             ThemeProvider::new(theme)
                 .id("gallery-pagination-mobile")
@@ -312,76 +286,24 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(group(
                     "Mobile context and desktop override",
                     [
-                        demo("pagination-mobile", controls()),
-                        demo(
-                            "pagination-mobile-desktop",
-                            Story {
-                                expanded: true,
-                                mobile: Some(false),
-                                ..controls()
-                            },
-                        ),
+                        stories.demo("pagination-mobile", 100, controls),
+                        stories.demo("pagination-mobile-desktop", 100, move |state| {
+                            controls(state).compact(false).mobile(false)
+                        }),
                     ],
                 )),
         )
-        .child(group(
-            "Hide pages",
-            [
-                demo(
-                    "pagination-hide-pages",
-                    Story {
-                        page_size: 100,
-                        hide_pages: true,
-                        show_input: true,
-                        expanded: true,
-                        ..Story::default()
-                    },
-                ),
-                demo(
-                    "pagination-hide-page-size",
-                    Story {
-                        total: Some(1000),
-                        page_size: 100,
-                        page_sizes: Some(&[100, 200, 500]),
-                        hide_pages: true,
-                        ..Story::default()
-                    },
-                ),
-            ],
-        ))
+        .child(group("Hide pages", stories.hide_pages()))
         .child(group(
             "Views",
             [
-                demo("pagination-outlined", controls()),
-                demo(
-                    "pagination-clear",
-                    Story {
-                        view: PaginationView::Clear,
-                        ..controls()
-                    },
-                ),
+                stories.demo("pagination-outlined", 100, controls),
+                stories.demo("pagination-clear", 100, move |state| {
+                    controls(state).view(PaginationView::Clear)
+                }),
             ],
         ))
-        .child(group(
-            "Page sets",
-            [
-                ("pagination-set-one", 1),
-                ("pagination-set-two", 2),
-                ("pagination-set-three", 3),
-                ("pagination-set-five", 5),
-                ("pagination-set-six", 6),
-                ("pagination-set-ten", 10),
-            ]
-            .map(|(id, total)| {
-                demo(
-                    id,
-                    Story {
-                        total: Some(total),
-                        ..Story::default()
-                    },
-                )
-            }),
-        ))
+        .child(group("Page sets", stories.pages_set()))
         .child(group(
             "Sizes",
             [
@@ -390,15 +312,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 ("pagination-size-l", PaginationSize::L),
                 ("pagination-size-xl", PaginationSize::Xl),
             ]
-            .map(|(id, size)| {
-                demo(
-                    id,
-                    Story {
-                        size: Some(size),
-                        ..controls()
-                    },
-                )
-            }),
+            .map(|(id, size)| stories.demo(id, 100, move |state| controls(state).size(size))),
         ))
 }
 

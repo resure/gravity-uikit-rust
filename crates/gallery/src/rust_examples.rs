@@ -338,13 +338,20 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("number_input", None) => example_file!("number_input", "section"),
         ("overlay", _) => example_file!("overlay", function),
         ("overview", _) => example_file!("overview", "landing"),
-        ("pagination", _) => {
-            example_file!(
-                "pagination",
-                Some("impl Render for PaginationDemo"),
-                "render"
-            )
+        ("pagination", Some(story)) => {
+            let function = match story {
+                "default" => "default_pages",
+                "total-unknown" => "total_unknown",
+                "hide-pages" => "hide_pages",
+                "pages-set" => "pages_set",
+                "with-custom-component" => "custom_component",
+                "with-anchor-component" => "anchor_component",
+                "compact" | "view" => story,
+                _ => return None,
+            };
+            example_file!("pagination", Some("impl Stories<'_>"), function)
         }
+        ("pagination", None) => render_example!("pagination", PaginationDemo),
         ("palette", _) => example_file!("palette", function),
         ("password_input", _) => example_file!("text_entry_stories", "default_password"),
         ("pin_input", Some("default")) => example_file!("pin_input", "default_pin"),
@@ -537,6 +544,28 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn pagination_stories_show_each_live_configuration() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("pagination") {
+            let snippet = source("pagination", Some(story.id)).unwrap();
+            assert!(lines.insert(snippet.line), "{}", story.id);
+            assert!(snippet.entry.contains("Pagination::new("));
+            let setting = match story.id {
+                "default" => ".page_size_options([20, 50, 100])",
+                "total-unknown" => ".total_unknown()",
+                "compact" => ".compact(true)",
+                "hide-pages" => ".show_pages(false)",
+                "pages-set" => ".total(total)",
+                "view" => "PaginationView::Clear",
+                "with-custom-component" => ".total(1000)",
+                "with-anchor-component" => "reload_on_change: true",
+                _ => panic!("missing pagination example {}", story.id),
+            };
+            assert!(snippet.entry.contains(setting), "{}", story.id);
+        }
     }
 
     #[test]
