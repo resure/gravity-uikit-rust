@@ -31,10 +31,9 @@ use gpui::{
 };
 
 use crate::selectable_text::without_text_selection;
-use crate::styling::{
-    StyledExt as _, keyboard_focus_ring, keyboard_focus_visible, keyed_focus_handle,
-};
+use crate::styling::{FocusReveal, StyledExt as _, keyboard_focus_ring, keyboard_focus_visible};
 use crate::theme::{ActiveTheme, Theme};
+use gpui_base::A11yDisabledExt;
 
 /// The available interactions of a card, mirroring Gravity's `type` prop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -195,6 +194,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct Card {
     id: SharedString,
     children: Vec<AnyElement>,
+    accessibility_label: Option<SharedString>,
     card_type: CardType,
     theme: Option<CardTheme>,
     view: Option<CardView>,
@@ -211,6 +211,7 @@ impl Card {
         Self {
             id: id.into(),
             children: Vec::new(),
+            accessibility_label: None,
             card_type: CardType::Container,
             theme: None,
             view: None,
@@ -220,6 +221,11 @@ impl Card {
             on_click: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// The card interaction model (Gravity `type`).
@@ -286,6 +292,7 @@ impl RenderOnce for Card {
         let Self {
             id,
             children,
+            accessibility_label,
             card_type,
             theme: card_theme,
             view,
@@ -296,16 +303,21 @@ impl RenderOnce for Card {
             style,
         } = self;
 
-        // Clone the theme so the `&mut App` focus-handle lookup below does not conflict with the
-        // immutable theme borrow.
-        let theme = cx.theme().clone();
-        let theme = &theme;
-        let colors = &theme.color;
         let enabled = !disabled;
         let is_action = card_type == CardType::Action;
         let is_selection = card_type == CardType::Selection;
         let clickable = enabled && (is_action || is_selection) && on_click.is_some();
 
+        let element_id = ElementId::Name(id.clone());
+        let focus = clickable.then(|| {
+            window.use_keyed_state(element_id.clone(), cx, |_, cx| {
+                (cx.focus_handle().tab_stop(true), FocusReveal::default())
+            })
+        });
+        let focus_handle = focus.as_ref().map(|state| state.read(cx).0.clone());
+        let theme = cx.theme();
+        let colors = &theme.color;
+        let checked = selected;
         let resolved_view = view.or_else(|| (!is_action).then_some(CardView::Outlined));
         let transparent = Hsla::transparent_black();
         let (theme_border, theme_background) = card_theme
@@ -336,13 +348,6 @@ impl RenderOnce for Card {
             (theme_background, Vec::new())
         };
 
-        let element_id = ElementId::Name(id.clone());
-        let focus_handle = clickable.then(|| {
-            keyed_focus_handle(element_id.clone(), window, cx)
-                .0
-                .tab_stop(true)
-        });
-
         let mut root = div()
             .id(element_id)
             .relative()
@@ -358,6 +363,18 @@ impl RenderOnce for Card {
                 }
             }));
 
+        if is_action {
+            root = root.role(gpui::Role::Button);
+        } else if is_selection {
+            root = root.role(gpui::Role::RadioButton).aria_toggled(if checked {
+                gpui::accesskit::Toggled::True
+            } else {
+                gpui::accesskit::Toggled::False
+            });
+        }
+        if let Some(label) = accessibility_label {
+            root = root.aria_label(label);
+        }
         if has_border {
             root = root.border_1().border_color(border);
         }
@@ -399,7 +416,8 @@ impl RenderOnce for Card {
             }
         }
 
-        if let (Some(handle), Some(handler)) = (focus_handle, on_click) {
+        if let (Some(state), Some(handle), Some(handler)) = (focus, focus_handle, on_click) {
+            root = state.read(cx).1.reveal(root, Some(&handle), window, cx);
             root = keyboard_focus_ring(
                 root.track_focus(&handle),
                 &handle,
@@ -408,40 +426,41 @@ impl RenderOnce for Card {
                 window,
                 cx,
             );
-            let bounds = Rc::new(Cell::new(Bounds::default()));
-            let hitbox = bounds.clone();
             let pointer_handler = handler.clone();
-            root = root
-                .cursor_pointer()
-                .child(cover_border_box(
-                    canvas(move |bounds, _, _| hitbox.set(bounds), |_, _, _, _| {}),
-                    &border_widths,
-                ))
-                .on_click(move |event, window, cx| {
-                    if matches!(event, ClickEvent::Mouse(_)) {
-                        pointer_handler(event, window, cx);
-                    }
-                })
-                .on_key_down(move |event, window, cx| {
-                    if !handle.is_focused(window) || window.default_prevented() {
-                        return;
-                    }
-                    let button = match event.keystroke.key.as_str() {
-                        "enter" => KeyboardButton::Enter,
-                        "space" => KeyboardButton::Space,
-                        _ => return,
-                    };
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    handler(
-                        &ClickEvent::Keyboard(KeyboardClickEvent {
-                            button,
-                            bounds: bounds.get(),
-                        }),
-                        window,
-                        cx,
-                    );
-                });
+            root = root.cursor_pointer().on_click(move |event, window, cx| {
+                if matches!(event, ClickEvent::Mouse(_)) {
+                    pointer_handler(event, window, cx);
+                }
+            });
+            if handle.is_focused(window) {
+                let bounds = Rc::new(Cell::new(Bounds::default()));
+                let hitbox = bounds.clone();
+                root = root
+                    .child(cover_border_box(
+                        canvas(move |bounds, _, _| hitbox.set(bounds), |_, _, _, _| {}),
+                        &border_widths,
+                    ))
+                    .on_key_down(move |event, window, cx| {
+                        if !handle.is_focused(window) || window.default_prevented() {
+                            return;
+                        }
+                        let button = match event.keystroke.key.as_str() {
+                            "enter" => KeyboardButton::Enter,
+                            "space" => KeyboardButton::Space,
+                            _ => return,
+                        };
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        handler(
+                            &ClickEvent::Keyboard(KeyboardClickEvent {
+                                button,
+                                bounds: bounds.get(),
+                            }),
+                            window,
+                            cx,
+                        );
+                    });
+            }
             if is_action && style.box_shadow.is_none() {
                 let hover_shadow = theme.shadows.float_hover.clone();
                 root = root.hover(move |style| style.shadow(hover_shadow.clone()));
@@ -450,7 +469,7 @@ impl RenderOnce for Card {
             root = root.cursor_default();
         }
 
-        root
+        root.a11y_disabled(disabled && (is_action || is_selection))
     }
 }
 
@@ -498,5 +517,78 @@ mod tests {
         assert_eq!(CardTheme::Utility.name(), "utility");
         assert_eq!(CardSize::M.name(), "m");
         assert_eq!(CardSize::L.radius(), px(16.0));
+    }
+
+    #[gpui::test]
+    fn keyboard_reveals_cards_and_skips_disabled_choices(cx: &mut gpui::TestAppContext) {
+        struct Cards(gpui::ScrollHandle, Rc<Cell<usize>>);
+        impl gpui::Render for Cards {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let first = self.1.clone();
+                let last = self.1.clone();
+                crate::ScrollContainer::new("cards")
+                    .height(px(90.))
+                    .with_scroll_handle(self.0.clone())
+                    .child(
+                        Card::action("add", move |_, _, _| first.set(first.get() + 1))
+                            .accessibility_label("Add")
+                            .h(px(70.))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        Card::selection("current", true)
+                            .disabled(true)
+                            .accessibility_label("Current")
+                            .h(px(70.))
+                            .flex_shrink_0()
+                            .on_click(|_, _, _| panic!("disabled")),
+                    )
+                    .child(
+                        Card::selection("other", false)
+                            .accessibility_label("Other")
+                            .h(px(70.))
+                            .flex_shrink_0()
+                            .on_click(move |_, _, _| last.set(last.get() + 10)),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let activations = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Cards(scroll.clone(), activations.clone()));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert_eq!(
+            tree.matches(r#""role": "RadioButton""#).count(),
+            2,
+            "{tree}"
+        );
+        assert_eq!(tree.matches(r#""Click""#).count(), 2, "{tree}");
+        for prop in [
+            r#""role": "Button""#,
+            r#""label": "Add""#,
+            r#""label": "Current""#,
+            r#""toggled": "True""#,
+            r#""toggled": "False""#,
+        ] {
+            assert!(tree.contains(prop), "{tree}");
+        }
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            if activations.get() == 1 {
+                break;
+            }
+        }
+        assert_eq!(activations.get(), 1);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, -px(120.));
+        cx.simulate_keystrokes("space");
+        assert_eq!(activations.get(), 11);
     }
 }
