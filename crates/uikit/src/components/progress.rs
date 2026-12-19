@@ -23,7 +23,7 @@ use gpui::{
 use crate::components::loading::LoadingStripes;
 use crate::components::overlay::OverlayEasing;
 use crate::components::tooltip::Tooltip;
-use crate::styling::{mix_color, with_alpha_value};
+use crate::styling::{Tween, mix_color, with_alpha_value};
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{TextStyled, TextVariant};
 
@@ -415,70 +415,22 @@ struct ProgressMotion {
     segments: Vec<(Tween<f32>, Tween<Hsla>)>,
 }
 
-struct Tween<T>(Option<Transition<T>>);
-
-#[derive(Clone, Copy)]
-struct Transition<T> {
-    from: T,
-    to: T,
-    reversing_start: T,
-    start: Instant,
-    shortening: f32,
-}
-
-impl<T> Default for Tween<T> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
 impl<T: Copy + PartialEq> Tween<T> {
-    fn sample(
+    fn sample_progress(
         &mut self,
         target: T,
         now: Instant,
         animate: bool,
         mix: impl Fn(T, T, f32) -> T,
     ) -> (T, bool) {
-        let Some(previous) = self.0.filter(|_| animate) else {
-            self.0 = Some(Transition {
-                from: target,
-                to: target,
-                reversing_start: target,
-                start: now,
-                shortening: 1.0,
-            });
-            return (target, false);
-        };
-        let elapsed = now.saturating_duration_since(previous.start);
-        let duration = TRANSITION.mul_f32(previous.shortening);
-        let moving = elapsed < duration && previous.from != previous.to;
-        let progress = if moving {
-            OverlayEasing::Ease.at(elapsed.as_secs_f32() / duration.as_secs_f32())
-        } else {
-            1.0
-        };
-        let current = if moving {
-            mix(previous.from, previous.to, progress)
-        } else {
-            previous.to
-        };
-        if target == previous.to {
-            return (current, moving);
-        }
-        let reversing = moving && target == previous.reversing_start;
-        self.0 = Some(Transition {
-            from: current,
-            to: target,
-            reversing_start: if reversing { previous.to } else { current },
-            start: now,
-            shortening: if reversing {
-                1.0 - previous.shortening * (1.0 - progress)
-            } else {
-                1.0
-            },
-        });
-        (current, current != target)
+        self.sample_eased(
+            target,
+            now,
+            TRANSITION,
+            animate,
+            |t| OverlayEasing::Ease.at(t),
+            mix,
+        )
     }
 }
 
@@ -546,17 +498,20 @@ impl RenderOnce for Progress {
         let now = Instant::now();
         let (extent, moving) = motion.update(cx, |motion, _| {
             let animate = stacked || (!segments.is_empty() && !motion.segments.is_empty());
-            let (extent, mut moving) = motion.extent.sample(extent, now, animate, mix_value);
+            let (extent, mut moving) = motion
+                .extent
+                .sample_progress(extent, now, animate, mix_value);
             motion
                 .segments
                 .resize_with(segments.len(), Default::default);
             for (segment, (width, color)) in segments.iter_mut().zip(&mut motion.segments) {
                 let (value, changing_width) = if stacked {
-                    width.sample(segment.width, now, animate, mix_value)
+                    width.sample_progress(segment.width, now, animate, mix_value)
                 } else {
                     (extent, false)
                 };
-                let (fill, changing_color) = color.sample(segment.color, now, animate, mix_color);
+                let (fill, changing_color) =
+                    color.sample_progress(segment.color, now, animate, mix_color);
                 segment.width = value;
                 segment.color = fill;
                 moving |= changing_width || changing_color;
@@ -762,14 +717,23 @@ mod tests {
     fn progress_retargets_from_its_current_eased_value() {
         let now = Instant::now();
         let mut tween = Tween::default();
-        assert_eq!(tween.sample(0.4, now, true, mix_value), (0.4, false));
-        assert_eq!(tween.sample(0.6, now, true, mix_value), (0.4, true));
-        let halfway = now + TRANSITION / 2;
-        let (sample, moving) = tween.sample(0.3, halfway, true, mix_value);
-        assert!(moving && (sample - 0.5605).abs() < 0.001);
-        assert_eq!(tween.sample(0.3, halfway, true, mix_value), (sample, true));
         assert_eq!(
-            tween.sample(0.3, halfway + TRANSITION, true, mix_value),
+            tween.sample_progress(0.4, now, true, mix_value),
+            (0.4, false)
+        );
+        assert_eq!(
+            tween.sample_progress(0.6, now, true, mix_value),
+            (0.4, true)
+        );
+        let halfway = now + TRANSITION / 2;
+        let (sample, moving) = tween.sample_progress(0.3, halfway, true, mix_value);
+        assert!(moving && (sample - 0.5605).abs() < 0.001);
+        assert_eq!(
+            tween.sample_progress(0.3, halfway, true, mix_value),
+            (sample, true)
+        );
+        assert_eq!(
+            tween.sample_progress(0.3, halfway + TRANSITION, true, mix_value),
             (0.3, false)
         );
     }
@@ -778,18 +742,21 @@ mod tests {
     fn progress_reversal_uses_the_css_shortened_duration() {
         let start = Instant::now();
         let mut tween = Tween::default();
-        tween.sample(0.4, start, true, mix_value);
-        tween.sample(0.6, start, true, mix_value);
+        tween.sample_progress(0.4, start, true, mix_value);
+        tween.sample_progress(0.6, start, true, mix_value);
         let half = start + TRANSITION / 2;
-        let (value, moving) = tween.sample(0.4, half, true, mix_value);
+        let (value, moving) = tween.sample_progress(0.4, half, true, mix_value);
         assert!(moving && (value - 0.5605).abs() < 0.001);
-        let end = half + TRANSITION.mul_f32(OverlayEasing::Ease.at(0.5));
+        let end = half + TRANSITION.mul_f64(OverlayEasing::Ease.at(0.5).into());
         assert!(
             tween
-                .sample(0.4, end - Duration::from_millis(1), true, mix_value)
+                .sample_progress(0.4, end - Duration::from_millis(1), true, mix_value)
                 .1
         );
-        assert_eq!(tween.sample(0.4, end, true, mix_value), (0.4, false));
+        assert_eq!(
+            tween.sample_progress(0.4, end, true, mix_value),
+            (0.4, false)
+        );
     }
 
     #[test]

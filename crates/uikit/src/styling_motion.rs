@@ -11,10 +11,85 @@ pub(crate) fn scale_from_center(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pi
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ColorMotion(Option<(Hsla, Hsla, Instant)>);
+pub(crate) struct Tween<T>(Option<Transition<T>>);
 
-impl ColorMotion {
+#[derive(Clone, Copy)]
+struct Transition<T> {
+    from: T,
+    to: T,
+    reversing_start: T,
+    start: Instant,
+    shortening: f32,
+}
+
+impl<T> Default for Tween<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Copy + PartialEq> Tween<T> {
+    pub(crate) fn sample_eased(
+        &mut self,
+        target: T,
+        now: Instant,
+        duration: Duration,
+        animate: bool,
+        ease: impl FnOnce(f32) -> f32,
+        mix: impl Fn(T, T, f32) -> T,
+    ) -> (T, bool) {
+        let Some(previous) = self.0.filter(|_| animate && !duration.is_zero()) else {
+            self.0 = Some(Transition {
+                from: target,
+                to: target,
+                reversing_start: target,
+                start: now,
+                shortening: 1.0,
+            });
+            return (target, false);
+        };
+        let elapsed = now.saturating_duration_since(previous.start);
+        if previous.from == previous.to && previous.to == target {
+            return (target, false);
+        }
+        let duration = if previous.shortening == 1.0 {
+            duration
+        } else {
+            duration.mul_f64(previous.shortening.into())
+        };
+        let moving = elapsed < duration && previous.from != previous.to;
+        let progress = if moving {
+            ease(elapsed.as_secs_f32() / duration.as_secs_f32())
+        } else {
+            1.0
+        };
+        let current = if moving {
+            mix(previous.from, previous.to, progress)
+        } else {
+            previous.to
+        };
+        if target == previous.to {
+            return (current, moving);
+        }
+        let reversing = moving && target == previous.reversing_start;
+        self.0 = Some(Transition {
+            from: current,
+            to: target,
+            reversing_start: if reversing { previous.to } else { current },
+            start: now,
+            shortening: if reversing {
+                (1.0 - previous.shortening * (1.0 - progress)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+        });
+        (current, current != target)
+    }
+}
+
+pub(crate) type ColorMotion = Tween<Hsla>;
+
+impl Tween<Hsla> {
     pub(crate) fn color(
         &mut self,
         target: Hsla,
@@ -33,28 +108,7 @@ impl ColorMotion {
         animate: bool,
         ease: impl FnOnce(f32) -> f32,
     ) -> (Hsla, bool) {
-        let (source, destination, start) = self.0.unwrap_or((target, target, now));
-        let elapsed = now.saturating_duration_since(start);
-        if !animate {
-            self.0 = Some((target, target, now));
-            return (target, false);
-        }
-        let mixed = if elapsed < duration {
-            mix_color(
-                source,
-                destination,
-                ease(elapsed.as_secs_f32() / duration.as_secs_f32()),
-            )
-        } else {
-            destination
-        };
-        if destination != target {
-            self.0 = Some((mixed, target, now));
-            (mixed, mixed != target)
-        } else {
-            self.0.get_or_insert((target, target, now));
-            (mixed, source != destination && elapsed < duration)
-        }
+        self.sample_eased(target, now, duration, animate, ease, mix_color)
     }
 }
 
@@ -110,6 +164,52 @@ mod tests {
     }
 
     #[test]
+    fn repeated_hover_reversals_preserve_linear_speed() {
+        let mut motion = ColorMotion::default();
+        let off = Hsla::transparent_black();
+        let on = gpui::hsla(0., 1., 0.5, 1.);
+        let start = Instant::now();
+        let mut sample = |target, ms| {
+            motion.color(
+                target,
+                start + Duration::from_millis(ms),
+                Duration::from_millis(150),
+                true,
+            )
+        };
+        sample(off, 0);
+        sample(on, 0);
+        assert!((sample(off, 60).0.a - 0.4).abs() < 0.001);
+        assert!((sample(on, 90).0.a - 0.2).abs() < 0.001);
+        assert!(sample(on, 209).1);
+        assert_eq!(sample(on, 211), (on, false));
+    }
+
+    #[test]
+    fn eased_hover_uses_distance_travelled_for_the_return_duration() {
+        let mut motion = ColorMotion::default();
+        let off = Hsla::transparent_black();
+        let on = gpui::hsla(0., 1., 0.5, 1.);
+        let start = Instant::now();
+        let duration = Duration::from_millis(150);
+        let mut sample = |target, ms| {
+            motion.color_eased(
+                target,
+                start + Duration::from_millis(ms),
+                duration,
+                true,
+                |t| OverlayEasing::EaseInOut.at(t),
+            )
+        };
+        sample(off, 0);
+        sample(on, 0);
+        let (color, _) = sample(off, 30);
+        assert!((color.a - 0.082).abs() < 0.001);
+        assert!(sample(off, 42).1);
+        assert_eq!(sample(off, 43), (off, false));
+    }
+
+    #[test]
     fn fades_transparent_colors_without_darkening_and_reverses_from_the_current_color() {
         let clear = Hsla::transparent_black();
         let color = gpui::hsla(0.0, 1.0, 0.5, 0.8);
@@ -130,7 +230,7 @@ mod tests {
             (halfway, true)
         );
         assert_eq!(
-            state.color(clear, halfway_at + duration, duration, true),
+            state.color(clear, halfway_at + duration / 2, duration, true),
             (clear, false)
         );
         assert_eq!(
