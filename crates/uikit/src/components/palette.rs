@@ -16,6 +16,7 @@ use crate::styling::{
     h_flex, keyboard_focus_visible, keyed_focus_handle, v_flex, with_alpha_value,
 };
 use crate::theme::{ActiveTheme, Theme, direction, spacing};
+use gpui_base::A11yDisabledExt;
 
 /// The size of palette options (Gravity `size` prop, `xs`…`xl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -170,6 +171,7 @@ type PaletteUpdateHandler = Rc<dyn Fn(Vec<SharedString>, &mut Window, &mut App) 
 pub struct Palette {
     id: SharedString,
     options: Vec<PaletteOption>,
+    accessibility_label: Option<SharedString>,
     value: Option<Vec<SharedString>>,
     default_value: Vec<SharedString>,
     multiple: bool,
@@ -185,6 +187,7 @@ impl Palette {
         Self {
             id: id.into(),
             options: Vec::new(),
+            accessibility_label: None,
             value: None,
             default_value: Vec::new(),
             multiple: true,
@@ -193,6 +196,11 @@ impl Palette {
             disabled: false,
             on_update: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// The list of options (Gravity `options`).
@@ -310,6 +318,7 @@ impl RenderOnce for Palette {
         let Self {
             id,
             options,
+            accessibility_label,
             value,
             default_value,
             multiple,
@@ -378,13 +387,19 @@ impl RenderOnce for Palette {
             .gap(spacing::X2)
             .items_start()
             .when(rtl, |grid| grid.items_end())
-            .id(id.clone());
+            .id(id.clone())
+            .role(gpui::Role::Grid)
+            .aria_row_count(options.len().div_ceil(columns))
+            .aria_column_count(columns.min(options.len()))
+            .when_some(accessibility_label, |grid, name| grid.aria_label(name));
         if first_enabled.is_none() {
             let key = ElementId::Name(format!("{id}-grid-focus").into());
             let (handle, _) = keyed_focus_handle(key, window, cx);
             grid = grid.track_focus(&handle.tab_stop(true));
         }
         let keyboard = handles.clone();
+        let focused_value = focused_index.map(|index| options[index].value.clone());
+        let keyboard_activate = activate.clone();
         grid = grid.on_key_down(move |event: &KeyDownEvent, window, cx| {
             let modifiers = event.keystroke.modifiers;
             if modifiers.alt || modifiers.control || modifiers.platform {
@@ -397,6 +412,17 @@ impl RenderOnce for Palette {
             }) else {
                 return;
             };
+            if event.keystroke.key == "space" && !modifiers.shift {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !event.is_held
+                    && focused_index == Some(index)
+                    && let Some(value) = &focused_value
+                {
+                    keyboard_activate(value, window, cx);
+                }
+                return;
+            }
             let stride = columns.min(isize::MAX as usize) as isize;
             let inline_step = if rtl { -1 } else { 1 };
             let offset = match event.keystroke.key.as_str() {
@@ -413,13 +439,21 @@ impl RenderOnce for Palette {
             }
         });
 
+        let selected =
+            (visible.len() > 1).then(|| visible.iter().collect::<std::collections::HashSet<_>>());
         for (row_index, options) in options.chunks(columns).enumerate() {
             let mut row = h_flex()
+                .id(("palette-row", row_index))
+                .role(gpui::Role::Row)
+                .aria_row_index(row_index)
                 .when(rtl, |row| row.flex_row_reverse())
                 .gap(spacing::X2);
             for (column_index, option) in options.iter().enumerate() {
                 let index = row_index * columns + column_index;
-                let is_selected = visible.contains(option.value());
+                let is_selected = selected.as_ref().map_or_else(
+                    || visible.first() == Some(option.value()),
+                    |set| set.contains(option.value()),
+                );
                 let disabled = handles[index].is_none();
                 let content = match option.icon {
                     Some(icon) => ButtonIcon::from(Icon::new(icon)),
@@ -438,6 +472,14 @@ impl RenderOnce for Palette {
                     ),
                 };
                 let mut cell = Button::icon(format!("{id}-option-{index}"), content)
+                    .accessibility_label(
+                        option
+                            .title
+                            .as_ref()
+                            .filter(|title| !title.is_empty())
+                            .unwrap_or_else(|| option.display_content())
+                            .clone(),
+                    )
                     .size(size.button_size())
                     .view(if is_selected {
                         ButtonView::Normal
@@ -455,21 +497,33 @@ impl RenderOnce for Palette {
                     cell = cell
                         .with_focus_handle(handle.clone())
                         .tab_stop(tab_stop)
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |event, window, cx| {
+                            if matches!(event, gpui::ClickEvent::Keyboard(key) if key.button == gpui::KeyboardButton::Space) {
+                                return;
+                            }
                             focus.focus(window, cx);
                             activate(&option, window, cx);
                         });
                 }
-                row = if !disabled && let Some(title) = &option.title {
-                    row.child(
+                let slot = div()
+                    .id(("palette-cell", column_index))
+                    .role(gpui::Role::GridCell)
+                    .aria_row_index(row_index)
+                    .aria_column_index(column_index)
+                    .when(focused_index == Some(index), |slot| {
+                        slot.aria_selected(true)
+                    });
+                let slot = if !disabled && let Some(title) = &option.title {
+                    slot.child(
                         Tooltip::new(title.clone())
                             .trigger(format!("{id}-option-title-{index}"), cell)
                             .hover_only()
                             .open_delay(Duration::from_millis(500)),
                     )
                 } else {
-                    row.child(cell)
+                    slot.child(cell)
                 };
+                row = row.child(slot);
             }
             grid = grid.child(row);
         }
@@ -498,6 +552,7 @@ impl RenderOnce for Palette {
             .absolute()
             .inset_0(),
         )
+        .a11y_disabled(disabled)
     }
 }
 
@@ -565,5 +620,57 @@ mod tests {
         assert_eq!(PaletteSize::M.font_size(), px(17.0));
         assert_eq!(PaletteSize::L.font_size(), px(20.0));
         assert_eq!(PaletteSize::Xl.font_size(), px(22.0));
+    }
+
+    #[gpui::test]
+    fn grid_focus_and_button_selection_are_independent(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Palette::new("reactions")
+                    .accessibility_label("Reactions")
+                    .columns(3)
+                    .option(PaletteOption::new("like").content("👍").title("Like"))
+                    .option(PaletteOption::new("blocked").disabled(true))
+                    .option(PaletteOption::new("love").content("Heart"))
+                    .option(
+                        PaletteOption::new("star")
+                            .icon(IconName::Gear)
+                            .title("Settings"),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let initial = tree(cx);
+        for label in ["Reactions", "Like", "blocked", "Heart", "Settings"] {
+            assert!(
+                initial.contains(&format!(r#""label": "{label}""#)),
+                "{initial}"
+            );
+        }
+        assert!(initial.contains(r#""role": "Grid""#));
+        assert_eq!(initial.matches(r#""role": "Row""#).count(), 2);
+        assert_eq!(initial.matches(r#""role": "GridCell""#).count(), 4);
+        assert_eq!(initial.matches(r#""selected": true"#).count(), 1);
+        assert_eq!(initial.matches(r#""toggled": "True""#).count(), 0);
+        cx.simulate_keystrokes("space");
+        assert_eq!(tree(cx).matches(r#""toggled": "True""#).count(), 1);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.simulate_keystrokes("right");
+        let moved = tree(cx);
+        assert_eq!(moved.matches(r#""selected": true"#).count(), 1);
+        assert_eq!(moved.matches(r#""toggled": "True""#).count(), 1);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tree(cx).matches(r#""toggled": "True""#).count(), 2);
     }
 }
