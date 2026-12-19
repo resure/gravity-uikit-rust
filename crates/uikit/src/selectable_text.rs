@@ -403,6 +403,25 @@ impl Geometry {
             })
     }
 
+    fn extend_to_edge(&self, active: &mut Gesture, key: &str, rtl: bool) {
+        let previous = active.end;
+        if matches!(key, "up" | "down") {
+            active.vertical_goal = None;
+            active.end = if key == "up" { 0 } else { self.text.len() };
+        } else if let Some((index, _)) = self.endpoint(active) {
+            let bounds = self.rows[index].bounds;
+            let right = match key {
+                "home" => rtl,
+                "end" => !rtl,
+                _ => key == "right",
+            };
+            let x = if right { bounds.right() } else { bounds.left() };
+            active.end = self.index(point(x, bounds.center().y));
+            active.vertical_goal = Some((index, x));
+        }
+        active.reveal_end |= previous != active.end;
+    }
+
     fn extend_vertical(&self, active: &mut Gesture, down: bool) {
         let current = self
             .endpoint(active)
@@ -946,6 +965,25 @@ impl SelectionPaint {
                     active.end = text.len();
                     window.refresh();
                 }
+                (_, key @ ("home" | "end")) if stroke.modifiers == Modifiers::shift() => {
+                    geometry.extend_to_edge(active, key, rtl);
+                    window.refresh();
+                }
+                (_, key @ ("home" | "end")) if stroke.modifiers == Modifiers::control_shift() => {
+                    geometry.extend_to_edge(active, if key == "home" { "up" } else { "down" }, rtl);
+                    window.refresh();
+                }
+                (_, key @ ("left" | "right" | "up" | "down"))
+                    if cfg!(target_os = "macos")
+                        && stroke.modifiers
+                            == (Modifiers {
+                                platform: true,
+                                ..Modifiers::shift()
+                            }) =>
+                {
+                    geometry.extend_to_edge(active, key, rtl);
+                    window.refresh();
+                }
                 (_, key @ ("up" | "down")) if stroke.modifiers == Modifiers::shift() => {
                     let previous = active.end;
                     geometry.extend_vertical(active, key == "down");
@@ -1299,6 +1337,11 @@ mod tests {
                     ("shift-down", "alpha beta\nx\nalpha"),
                     ("shift-up", "alpha beta\nx"),
                     ("shift-up", "alpha"),
+                    ("shift-end", "alpha beta"),
+                    (
+                        "shift-home shift-right shift-right shift-right shift-right shift-right",
+                        "alpha",
+                    ),
                     ("shift-down shift-left shift-down", "alpha beta\nx\n"),
                 ][..],
             ),
@@ -1308,6 +1351,10 @@ mod tests {
                     ("shift-down", "alpha alpha"),
                     ("shift-down", "alpha alpha alpha"),
                     ("shift-up shift-up", "alpha"),
+                    ("shift-down shift-home", "alpha "),
+                    ("shift-end", "alpha alpha "),
+                    ("ctrl-shift-end", "alpha alpha alpha alpha"),
+                    ("ctrl-shift-home shift-right", "a"),
                 ][..],
             ),
         ] {
@@ -1481,6 +1528,20 @@ mod tests {
         cx.simulate_keystrokes("shift-up shift-up shift-up shift-up shift-up");
         cx.run_until_parked();
         assert_eq!(scroll.offset().y, px(0.));
+        #[cfg(target_os = "macos")]
+        {
+            cx.simulate_keystrokes("cmd-shift-down");
+            cx.run_until_parked();
+            assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+            cx.simulate_keystrokes("cmd-shift-left cmd-c");
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), Some("one\ntwo\nthree\nfour\nfive\n"));
+            cx.simulate_keystrokes("cmd-shift-up shift-right cmd-shift-right cmd-c");
+            cx.run_until_parked();
+            assert_eq!(scroll.offset().y, px(0.));
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), Some("one"));
+        }
     }
 
     #[gpui::test]
