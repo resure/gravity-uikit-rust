@@ -159,12 +159,13 @@ impl ParentElement for ScrollContainer {
 impl RenderOnce for ScrollContainer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = ElementId::Name(self.id.clone());
-        let (state, owned_scroll, focus) = window
+        let (state, owned_scroll, focus, was_focused) = window
             .use_keyed_state(id.clone(), cx, |_, cx| {
                 (
                     ScrollContainerState::default(),
                     ScrollHandle::new(),
                     cx.focus_handle(),
+                    Rc::new(Cell::new(false)),
                 )
             })
             .read(cx)
@@ -187,11 +188,27 @@ impl RenderOnce for ScrollContainer {
             .children(self.children);
         let keys = scroll.clone();
         let key_focus = focus.clone();
+        let scroll_for_reveal = scroll.clone();
+        let panel_focus = focus.clone();
+        let reveal = canvas(
+            move |bounds, window, cx| {
+                let focused = crate::styling::keyboard_focus_visible(&panel_focus, window, cx);
+                if !was_focused.replace(focused) && focused {
+                    window.request_autoscroll(bounds);
+                } else if !focused && panel_focus.contains_focused(window, cx) {
+                    reveal_descendant(&scroll_for_reveal, axes, window, cx);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
         let region = state
             .wrap(viewport, &scroll, axes, cx)
             .w_full()
             .id((self.id, 0usize))
             .track_focus(&focus)
+            .child(reveal)
             .on_key_down(move |event, window, cx| {
                 if !key_focus.is_focused(window) {
                     return;
@@ -286,4 +303,58 @@ pub(crate) fn container_scrollbar(
     axis: Axis,
 ) -> impl IntoElement + use<> {
     overlay_scrollbar(scroll, state, theme, direction, axis)
+}
+
+fn reveal_descendant(scroll: &ScrollHandle, axes: ScrollAxes, window: &mut Window, cx: &mut App) {
+    let Some(mut target) = window.take_autoscroll() else {
+        return;
+    };
+    let viewport = scroll.bounds();
+    let margin = crate::theme::spacing::X1;
+    let delta = axes.delta(point(
+        reveal_axis(
+            target.left() - margin,
+            target.right() + margin,
+            viewport.left(),
+            viewport.right(),
+        ),
+        reveal_axis(
+            target.top() - margin,
+            target.bottom() + margin,
+            viewport.top(),
+            viewport.bottom(),
+        ),
+    ));
+    let current = scroll.offset();
+    let destination = next_offset(current, delta, scroll.max_offset());
+    if current != destination {
+        target.origin += destination - current;
+        let scroll = scroll.clone();
+        window.defer(cx, move |window, _| {
+            scroll.set_offset(destination);
+            window.refresh();
+        });
+    }
+    window.request_autoscroll(target);
+}
+
+fn reveal_axis(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels {
+    let leading = low - start;
+    let trailing = high - end;
+    Pixels::ZERO.clamp(leading.min(trailing), leading.max(trailing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reveal_nearest_edge_only_when_needed() {
+        let delta = |start, end| reveal_axis(px(start), px(end), px(20.0), px(120.0));
+        assert_eq!(delta(-30.0, 10.0), px(50.0));
+        assert_eq!(delta(100.0, 150.0), px(-30.0));
+        assert_eq!(delta(20.0, 80.0), px(0.0));
+        assert_eq!(delta(10.0, 130.0), px(0.0));
+        assert_eq!(delta(50.0, 180.0), px(-30.0));
+    }
 }
