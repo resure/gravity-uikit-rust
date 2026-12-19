@@ -5332,7 +5332,7 @@ input_builder!(
 );
 
 impl TextInput {
-    pub(crate) fn select_filter(mut self, active: Option<SharedString>) -> Self {
+    pub fn select_filter(mut self, active: Option<SharedString>) -> Self {
         self.props.accessibility.select_filter = true;
         self.props.accessibility.description = active;
         self

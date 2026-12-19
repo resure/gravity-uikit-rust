@@ -503,28 +503,38 @@ impl FocusOwner {
             .filter(move |name| name.to_lowercase().contains(&query))
     }
 
-    fn navigate(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn navigate(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         if !input.is_focused(window) {
             return;
         }
         let matches = Self::matching(input.value()).collect::<Vec<_>>();
+        window.prevent_default();
+        cx.stop_propagation();
         if matches.is_empty() {
             return;
         }
         let index = matches.iter().position(|item| Some(*item) == self.active);
-        let last = matches.len() - 1;
-        let target = if next {
-            index.map_or(0, |index| (index + 1).min(last))
-        } else {
-            index.map_or(last, |index| index.saturating_sub(1))
+        let count = matches.len();
+        let target = match key {
+            "down" => index.map_or(0, |i| (i + 1) % count),
+            "up" => index.map_or(0, |i| (i + count - 1) % count),
+            "pagedown" => index.map_or(0, |i| (i + 10).min(count - 1)),
+            "pageup" => index.map_or(count - 1, |i| i.saturating_sub(10)),
+            _ => return,
         };
-        self.active = Some(matches[target]);
-        cx.stop_propagation();
-        cx.notify();
+        self.activate(matches[target], cx);
+    }
+
+    fn activate(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        if self.active != Some(name) {
+            self.active = Some(name);
+            cx.notify();
+        }
     }
 
     fn apply(&mut self, name: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = Some(name);
         self.input.update(cx, |input, cx| input.set_value(name, cx));
         self.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -537,20 +547,35 @@ impl Render for FocusOwner {
         let rows = results
             .iter()
             .map(|&name| {
-                row(name, name).focusable(false).on_click(
-                    cx.listener(move |story, _, window, cx| story.apply(name, window, cx)),
-                )
+                let owner = cx.weak_entity();
+                row(name, name)
+                    .focusable(false)
+                    .on_pointer_move(move |_, cx| {
+                        let _ = owner.update(cx, |story, cx| story.activate(name, cx));
+                    })
+                    .on_click(
+                        cx.listener(move |story, _, window, cx| story.apply(name, window, cx)),
+                    )
             })
             .collect::<Vec<_>>();
         let input_owner = cx.weak_entity();
         column(240.0)
             .id("story-list-focus-owner-keys")
             .capture_action(cx.listener(|story, _: &Up, window, cx| {
-                story.navigate(false, window, cx);
+                story.navigate("up", window, cx);
             }))
             .capture_action(cx.listener(|story, _: &Down, window, cx| {
-                story.navigate(true, window, cx);
+                story.navigate("down", window, cx);
             }))
+            .capture_key_down(
+                cx.listener(|story, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if matches!(key, "pageup" | "pagedown") && !event.keystroke.modifiers.modified()
+                    {
+                        story.navigate(key, window, cx);
+                    }
+                }),
+            )
             .capture_action(cx.listener(|story, _: &Submit, window, cx| {
                 let input = story.input.read(cx);
                 if !input.is_focused(window) || window.modifiers().modified() {
@@ -567,6 +592,7 @@ impl Render for FocusOwner {
             .child(
                 TextInput::new("story-list-focus-owner-input", self.input.clone())
                     .accessibility_label("Framework")
+                    .select_filter(self.active.map(Into::into))
                     .placeholder("Filter the frameworks")
                     .on_change(move |query, _, cx| {
                         let _ = input_owner.update(cx, |story, cx| {
@@ -607,3 +633,46 @@ const ARCHIVE_TITLES: [&str; 20] = [
     "This Love",
     "Hollaback Girl",
 ];
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn framework_filter_keeps_focus_while_navigating(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (view, cx) = cx.add_window_view(|_, cx| FocusOwner {
+        input: cx.new(|cx| TextInputState::new(cx, "")),
+        active: None,
+    });
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    for (keys, active, value) in [
+        ("up", Some("React"), ""),
+        ("up", Some("Preact"), ""),
+        ("down", Some("React"), ""),
+        ("pagedown", Some("Preact"), ""),
+        ("pageup", Some("React"), ""),
+        ("e", Some("React"), "e"),
+        ("up home end", Some("Preact"), "e"),
+        ("enter", Some("Preact"), "Preact"),
+        ("cmd-a z down enter", None, "z"),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let story = view.read(cx);
+            let input = story.input.read(cx);
+            assert!(input.is_focused(window), "{keys}");
+            assert_eq!(story.active, active, "{keys}");
+            assert_eq!(input.value(), value, "{keys}");
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("EditableComboBox"), "{tree}");
+            if let Some(active) = active {
+                assert!(
+                    tree.contains(&format!(r#""description": "{active}""#)),
+                    "{keys}: {tree}"
+                );
+            }
+        });
+    }
+}

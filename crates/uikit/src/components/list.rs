@@ -507,10 +507,7 @@ impl ListItemView {
         self
     }
 
-    pub(super) fn on_pointer_move(
-        mut self,
-        handler: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_pointer_move(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_pointer = Some(Rc::new(handler));
         self
     }
