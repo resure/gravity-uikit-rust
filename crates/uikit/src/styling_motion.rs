@@ -11,7 +11,7 @@ pub(crate) fn request_visible_frame(bounds: Bounds<Pixels>, window: &mut Window)
     }
 }
 
-pub(crate) fn animate_visible<T: ParentElement>(element: T) -> T {
+pub fn animate_visible<T: ParentElement>(element: T) -> T {
     element.child(
         canvas(
             |bounds, window, _| request_visible_frame(bounds, window),

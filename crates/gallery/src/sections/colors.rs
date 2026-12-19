@@ -57,27 +57,32 @@ impl Background {
 struct BackgroundTransition {
     source: Rgba,
     target: Background,
-    started: Instant,
+    started: Option<Instant>,
 }
 
 impl BackgroundTransition {
     const DURATION: Duration = Duration::from_millis(150);
 
-    fn sample(&self, theme: &Theme, window: &Window) -> Rgba {
-        let elapsed = self.started.elapsed();
+    fn sample(&self, theme: &Theme, now: Instant) -> (Rgba, bool) {
         let target = self.target.surface(theme);
-        if elapsed >= Self::DURATION {
-            return target;
+        let Some(started) = self.started else {
+            return (target, false);
+        };
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed >= Self::DURATION || self.source == target {
+            return (target, false);
         }
-        window.request_animation_frame();
         let progress = elapsed.as_secs_f32() / Self::DURATION.as_secs_f32();
         let interpolate = |from, to| from + (to - from) * progress;
-        Rgba {
-            r: interpolate(self.source.r, target.r),
-            g: interpolate(self.source.g, target.g),
-            b: interpolate(self.source.b, target.b),
-            a: interpolate(self.source.a, target.a),
-        }
+        (
+            Rgba {
+                r: interpolate(self.source.r, target.r),
+                g: interpolate(self.source.g, target.g),
+                b: interpolate(self.source.b, target.b),
+                a: interpolate(self.source.a, target.a),
+            },
+            true,
+        )
     }
 }
 
@@ -439,8 +444,9 @@ struct ColorsDemo {
 }
 
 impl Render for ColorsDemo {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let story = &STORIES[self.story_index];
+        let now = cx.background_executor().now();
         let demo = cx.entity();
         let theme = cx.theme();
         let rtl = direction(cx).is_rtl();
@@ -453,9 +459,9 @@ impl Render for ColorsDemo {
                 .gap(spacing::X6 * 2.0)
                 .children(story.panels.iter().map(|panel| {
                     let key = (self.story_index, panel.title);
-                    let (background, surface) = self.backgrounds.get(&key).map_or_else(
-                        || (panel.background, panel.background.surface(theme)),
-                        |transition| (transition.target, transition.sample(theme, window)),
+                    let (background, (surface, moving)) = self.backgrounds.get(&key).map_or_else(
+                        || (panel.background, (panel.background.surface(theme), false)),
+                        |transition| (transition.target, transition.sample(theme, now)),
                     );
                     color_panel(
                         panel,
@@ -467,6 +473,7 @@ impl Render for ColorsDemo {
                         rtl,
                         demo.clone(),
                     )
+                    .when(moving, gravity_uikit::styling::animate_visible)
                 }))
                 .into_any_element()
         };
@@ -526,7 +533,7 @@ fn color_panel(
     theme: &Theme,
     rtl: bool,
     demo: Entity<ColorsDemo>,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     let contrast = background != Background::Normal;
     let text_color = if contrast {
         TextColor::LightPrimary
@@ -583,7 +590,7 @@ fn color_panel(
                         .child(
                             ActionTooltip::new("Switch background").trigger(
                                 "switch-background-help",
-                                Button::icon("switch-background", IconName::Bulb)
+                                Button::icon("switch-background", IconName::Bulb).accessibility_label("Switch background")
                                     .size(ButtonSize::S)
                                     .view(if contrast {
                                         ButtonView::ContrastLight
@@ -592,12 +599,14 @@ fn color_panel(
                                     })
                                     .on_click(move |_, _, cx| {
                                         demo.update(cx, |this, cx| {
+                                            let now=cx.background_executor().now();
+                                            let source=this.backgrounds.get(&key).map_or(surface,|transition|transition.sample(cx.theme(),now).0);
                                             this.backgrounds.insert(
                                                 key,
                                                 BackgroundTransition {
-                                                    source: surface,
+                                                    source,
                                                     target: background.next(),
-                                                    started: Instant::now(),
+                                                    started: (!gravity_uikit::overlay::prefers_reduced_motion(cx)).then_some(now),
                                                 },
                                             );
                                             cx.notify();
@@ -872,6 +881,45 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn panel_switch_reverses_from_current_color_and_respects_reduced_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gravity_uikit::init);
+        cx.update(|cx| {
+            gravity_uikit::set_motion_preference(cx, gravity_uikit::MotionPreference::Full)
+        });
+        let (demo, cx) = cx.add_window_view(|_, _| ColorsDemo {
+            story_index: 1,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let switch = cx.debug_bounds("color-switch-Basic").unwrap().center();
+        let sample = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                demo.read(cx).backgrounds[&(1, "Basic")]
+                    .sample(cx.theme(), cx.background_executor().now())
+            })
+        };
+        cx.simulate_click(switch, Default::default());
+        let (start, moving) = sample(cx);
+        assert!(moving);
+        cx.executor().advance_clock(Duration::from_millis(75));
+        let (middle, moving) = sample(cx);
+        assert!(moving);
+        assert_ne!(middle, start);
+        cx.simulate_click(switch, Default::default());
+        assert_eq!(sample(cx), (middle, true));
+        cx.executor().advance_clock(BackgroundTransition::DURATION);
+        assert_eq!(sample(cx), (rgb(0x444444), false));
+        cx.update(|_, cx| {
+            gravity_uikit::set_motion_preference(cx, gravity_uikit::MotionPreference::Reduced)
+        });
+        cx.simulate_click(switch, Default::default());
+        assert_eq!(sample(cx), (start, false));
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
