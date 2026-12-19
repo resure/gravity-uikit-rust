@@ -47,52 +47,84 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
         gpui::Styled::flex_row_reverse,
     );
     match id {
-        "delay" => row
-            .gap(spacing::X3)
-            .child(
-                Tooltip::new("Content")
-                    .trigger(
-                        "tooltip-story-open-delay",
-                        Button::new("open-delay").label("Open Delay: 500ms"),
-                    )
-                    .open_delay(Duration::from_millis(500)),
-            )
-            .child(
-                Tooltip::new("Content")
-                    .trigger(
-                        "tooltip-story-close-delay",
-                        Button::new("close-delay").label("Close Delay: 500ms"),
-                    )
-                    .close_delay(Duration::from_millis(500)),
-            ),
-        "delay-group" => {
-            let group = window
-                .use_keyed_state("tooltip-story-delay-group", cx, |_, _| {
-                    TooltipDelayGroup::default()
-                })
-                .read(cx)
-                .clone();
-            row.gap(spacing::X2)
-                .children(["Edit", "Duplicate", "Preview", "Delete"].map(|label| {
-                    Tooltip::new(label)
-                        .trigger(
-                            label,
-                            Button::new(label).label(label).view(ButtonView::Outlined),
-                        )
-                        .delay_group(group.clone())
-                }))
-        }
-        _ => row.child(
-            Tooltip::new(if id == "long-text" {
-                LONG_CONTENT
-            } else {
-                "Content"
-            })
-            .trigger(id, Button::new("tooltip-story-anchor").label("Anchor"))
-            .focus_only(id == "only-focus")
-            .disabled(id == "disabled"),
-        ),
+        "default" => row.child(default_tooltip()),
+        "delay" => delay(row),
+        "delay-group" => delay_group(row, window, cx),
+        "only-focus" => row.child(only_focus()),
+        "disabled" => row.child(disabled()),
+        "long-text" => row.child(long_text()),
+        _ => unreachable!(),
     }
+}
+
+fn delay(row: gpui::Div) -> gpui::Div {
+    row.gap(spacing::X3)
+        .child(
+            Tooltip::new("Content")
+                .trigger(
+                    "tooltip-story-open-delay",
+                    Button::new("open-delay").label("Open Delay: 500ms"),
+                )
+                .open_delay(Duration::from_millis(500)),
+        )
+        .child(
+            Tooltip::new("Content")
+                .trigger(
+                    "tooltip-story-close-delay",
+                    Button::new("close-delay").label("Close Delay: 500ms"),
+                )
+                .close_delay(Duration::from_millis(500)),
+        )
+}
+
+fn delay_group(row: gpui::Div, window: &mut Window, cx: &mut App) -> gpui::Div {
+    let group = window
+        .use_keyed_state("tooltip-story-delay-group", cx, |_, _| {
+            TooltipDelayGroup::default()
+        })
+        .read(cx)
+        .clone();
+    row.gap(spacing::X2)
+        .children(["Edit", "Duplicate", "Preview", "Delete"].map(|label| {
+            Tooltip::new(label)
+                .trigger(
+                    label,
+                    Button::new(label).label(label).view(ButtonView::Outlined),
+                )
+                .delay_group(group.clone())
+        }))
+}
+
+fn default_tooltip() -> impl IntoElement {
+    Tooltip::new("Content").trigger(
+        "default",
+        Button::new("tooltip-story-anchor").label("Anchor"),
+    )
+}
+
+fn only_focus() -> impl IntoElement {
+    Tooltip::new("Content")
+        .trigger(
+            "only-focus",
+            Button::new("tooltip-story-anchor").label("Anchor"),
+        )
+        .focus_only(true)
+}
+
+fn disabled() -> impl IntoElement {
+    Tooltip::new("Content")
+        .trigger(
+            "disabled",
+            Button::new("tooltip-story-anchor").label("Anchor"),
+        )
+        .disabled(true)
+}
+
+fn long_text() -> impl IntoElement {
+    Tooltip::new(LONG_CONTENT).trigger(
+        "long-text",
+        Button::new("tooltip-story-anchor").label("Anchor"),
+    )
 }
 
 fn caption(text: &'static str) -> impl IntoElement {

@@ -36,6 +36,14 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
     } else {
         "section"
     };
+    let tooltip_function = match example {
+        Some("default") => "default_tooltip",
+        Some("delay-group") => "delay_group",
+        Some("only-focus") => "only_focus",
+        Some("long-text") => "long_text",
+        Some(id) => id,
+        None => "section",
+    };
     let indicator_function = match example {
         Some("showcase-story") => "showcase",
         Some("with-tooltip") => "with_tooltip",
@@ -193,7 +201,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         }
         ("typography", Some(_)) => render_example!("typography_stories", TypographyStory),
         ("accordion", _) => example_file!("accordion", function),
-        ("action_tooltip", _) => example_file!("action_tooltip", function),
+        ("action_tooltip", _) => example_file!("action_tooltip", tooltip_function),
         ("actions_panel", Some("default")) => example_file!(
             "actions_panel",
             Some("impl ActionsPanelDemo"),
@@ -426,7 +434,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("toaster", _) => example_file!("toaster", function),
         ("toc", Some(_)) => render_example!("toc", TocStory),
         ("toc", None) => render_example!("toc", TocDemo),
-        ("tooltip", _) => example_file!("tooltip", function),
+        ("tooltip", _) => example_file!("tooltip", tooltip_function),
         ("typography", None) => render_example!("typography", TypographyDemo),
         ("user", _) => example_file!("user", function),
         ("user_label", Some(_)) => example_file!("user_label", "example"),
@@ -508,6 +516,41 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn tooltip_examples_show_the_active_trigger() {
+        for section in ["tooltip", "action_tooltip"] {
+            let mut snippets = std::collections::HashSet::new();
+            for example in sections::examples(section) {
+                let entry = source(section, Some(example.id)).unwrap().entry;
+                assert!(snippets.insert(entry));
+                assert!(entry.contains(".trigger(") && !entry.contains("match id"));
+                let setting = match example.id {
+                    "default" => "default_tooltip(",
+                    "delay" => {
+                        assert!(entry.contains(".close_delay("));
+                        ".open_delay("
+                    }
+                    "delay-group" => ".delay_group(",
+                    "only-focus" => ".focus_only(true)",
+                    "disabled" => ".disabled(true)",
+                    "long-text" => "Tooltip::new(LONG_CONTENT)",
+                    "hotkey" => r#".hotkey("mod+s")"#,
+                    "description" => ".description(",
+                    "toolbar" => {
+                        assert!(entry.contains(".hotkey("));
+                        ".delay_group("
+                    }
+                    _ => panic!("missing tooltip example {}", example.id),
+                };
+                assert!(
+                    entry.contains(setting),
+                    "{section} {} missing {setting}",
+                    example.id
+                );
+            }
+        }
     }
 
     #[test]

@@ -37,33 +37,50 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
         gravity_uikit::theme::direction(cx).is_rtl(),
         gpui::Styled::flex_row_reverse,
     );
-    if id == "toolbar" {
-        let group = window
-            .use_keyed_state("action-tooltip-story-toolbar", cx, |_, _| {
-                TooltipDelayGroup::default()
-            })
-            .read(cx)
-            .clone();
-        return row
-            .gap(px(4.0))
-            .children(TOOLBAR.map(|(title, hotkey, icon)| {
-                ActionTooltip::new(title)
-                    .hotkey(hotkey)
-                    .trigger(title, Button::icon(title, icon).view(ButtonView::Flat))
-                    .delay_group(group.clone())
-            }));
-    }
-    let tooltip = ActionTooltip::new("Save");
-    let tooltip = match id {
-        "default" => tooltip,
-        "hotkey" => tooltip.hotkey("mod+s"),
-        "description" => tooltip.description(DESCRIPTION),
+    match id {
+        "default" => row.child(default_tooltip()),
+        "hotkey" => row.child(hotkey()),
+        "description" => row.child(description()),
+        "toolbar" => toolbar(row, window, cx),
         _ => unreachable!(),
-    };
-    row.child(tooltip.trigger(
-        id,
+    }
+}
+
+fn default_tooltip() -> impl IntoElement {
+    ActionTooltip::new("Save").trigger(
+        "default",
         Button::icon("action-tooltip-story-save", IconName::FloppyDisk),
-    ))
+    )
+}
+
+fn hotkey() -> impl IntoElement {
+    ActionTooltip::new("Save").hotkey("mod+s").trigger(
+        "hotkey",
+        Button::icon("action-tooltip-story-save", IconName::FloppyDisk),
+    )
+}
+
+fn description() -> impl IntoElement {
+    ActionTooltip::new("Save").description(DESCRIPTION).trigger(
+        "description",
+        Button::icon("action-tooltip-story-save", IconName::FloppyDisk),
+    )
+}
+
+fn toolbar(row: gpui::Div, window: &mut Window, cx: &mut App) -> gpui::Div {
+    let group = window
+        .use_keyed_state("action-tooltip-story-toolbar", cx, |_, _| {
+            TooltipDelayGroup::default()
+        })
+        .read(cx)
+        .clone();
+    row.gap(px(4.0))
+        .children(TOOLBAR.map(|(title, hotkey, icon)| {
+            ActionTooltip::new(title)
+                .hotkey(hotkey)
+                .trigger(title, Button::icon(title, icon).view(ButtonView::Flat))
+                .delay_group(group.clone())
+        }))
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
