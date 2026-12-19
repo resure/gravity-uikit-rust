@@ -304,6 +304,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     ] {
         sizes = sizes.child(
             h_flex()
+                .flex_wrap()
                 .when(rtl, Styled::flex_row_reverse)
                 .items_center()
                 .gap(px(24.0))
@@ -334,6 +335,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .direction(Direction::Rtl)
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .flex_row_reverse()
                         .gap(px(16.0))
                         .child(
@@ -358,6 +360,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(div().pt(px(8.0)).child(caption("Icons")))
         .child(
             h_flex()
+                .flex_wrap()
                 .when(rtl, Styled::flex_row_reverse)
                 .gap(px(16.0))
                 .child(
@@ -402,6 +405,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(div().pt(px(8.0)).child(caption("Disabled")))
         .child(
             h_flex()
+                .flex_wrap()
                 .when(rtl, Styled::flex_row_reverse)
                 .items_center()
                 .gap(px(24.0))
@@ -425,6 +429,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .gap(px(12.0))
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .when(rtl, Styled::flex_row_reverse)
                         .items_center()
                         .gap(px(16.0))
@@ -443,6 +448,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 )
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .when(rtl, Styled::flex_row_reverse)
                         .items_center()
                         .gap(px(16.0))

@@ -372,9 +372,9 @@ impl RenderOnce for SegmentedRadioGroup {
             }
             SegmentedRadioGroupWidth::Auto => {
                 root.style().align_self = Some(AlignSelf::FlexStart);
-                root.max_w_full()
+                root.min_w(px(0.)).max_w_full()
             }
-            SegmentedRadioGroupWidth::Max => root.w_full(),
+            SegmentedRadioGroupWidth::Max => root.min_w(px(0.)).w_full(),
         };
 
         let mut root =
@@ -676,6 +676,43 @@ mod tests {
         }
         cx.simulate_keystrokes("right right");
         assert_eq!(*changes.borrow(), ["info", "all", "info"]);
+    }
+
+    #[gpui::test]
+    fn segment_fit_beside_a_fixed_label(cx: &mut gpui::TestAppContext) {
+        struct Row(gpui::ScrollHandle, SegmentedRadioGroupWidth);
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .id("row")
+                    .flex()
+                    .w(px(280.))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.0)
+                    .child(div().flex_shrink_0().w(px(80.)).child("Size xl"))
+                    .child(
+                        SegmentedRadioGroup::new("sizes")
+                            .width(self.1)
+                            .size(SegmentedRadioGroupSize::Xl)
+                            .options(
+                                ["First value", "Second value", "Third value"]
+                                    .map(|name| SegmentedRadioGroupOption::new(name, name))
+                                    .into_iter()
+                                    .collect(),
+                            ),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        for width in [
+            SegmentedRadioGroupWidth::Auto,
+            SegmentedRadioGroupWidth::Max,
+        ] {
+            let scroll = gpui::ScrollHandle::new();
+            let (_, cx) = cx.add_window_view(|_, _| Row(scroll.clone(), width));
+            cx.run_until_parked();
+            assert_eq!(scroll.max_offset().x, px(0.), "{width:?}");
+        }
     }
 
     struct Picker {
