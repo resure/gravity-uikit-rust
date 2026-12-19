@@ -310,11 +310,11 @@ impl RenderOnce for Disclosure {
             },
         );
         let (opacity, fading) = visibility.update(cx, |fade, cx| {
-            fade.update(
-                expanded,
-                !disable_transition,
-                cx.background_executor().now(),
-            )
+            let animate = !disable_transition
+                && (fade.expanded != expanded || fade.started.is_some())
+                && !cx.reduce_motion()
+                && !crate::prefers_reduced_motion(cx);
+            fade.update(expanded, animate, cx.background_executor().now())
         });
         if fading {
             window.request_animation_frame();
@@ -577,6 +577,44 @@ impl RenderOnce for DisclosureSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn reduced_motion_finishes_a_closing_disclosure(cx: &mut gpui::TestAppContext) {
+        struct Page(bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Disclosure::new("motion")
+                    .summary("Details")
+                    .expanded(self.0)
+                    .child(
+                        div()
+                            .debug_selector(|| "details-body".into())
+                            .child("Content"),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
+        let (page, cx) = cx.add_window_view(|_, _| Page(true));
+        let refresh = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds("details-body").is_some()
+        };
+        assert!(refresh(cx, 200));
+        page.update(cx, |page, cx| {
+            page.0 = false;
+            cx.notify();
+        });
+        assert!(refresh(cx, 0));
+        assert!(refresh(cx, 50));
+        cx.update(|_, cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        assert!(!refresh(cx, 0));
+        cx.update(|_, cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
+        assert!(!refresh(cx, 1));
+    }
 
     #[gpui::test]
     fn disclosure_keeps_the_editor_below_its_summary(cx: &mut gpui::TestAppContext) {

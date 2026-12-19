@@ -345,8 +345,18 @@ fn overlay_frame(
     cx: &mut App,
 ) -> MotionFrame {
     let motion = window.use_keyed_state(id, cx, |_, _| OverlayMotion::default());
-    let frame = motion.update(cx, |motion, _| {
-        motion.frame(open, animate, Instant::now(), duration, easing)
+    let frame = motion.update(cx, |motion, cx| {
+        let animate = animate
+            && (motion.open != open || motion.is_transitioning())
+            && !cx.reduce_motion()
+            && !prefers_reduced_motion(cx);
+        motion.frame(
+            open,
+            animate,
+            cx.background_executor().now(),
+            duration,
+            easing,
+        )
     });
     if frame.moving {
         window.request_animation_frame();

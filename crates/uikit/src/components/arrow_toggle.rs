@@ -248,22 +248,39 @@ impl Default for ArrowToggle {
     }
 }
 
-impl RenderOnce for ArrowToggle {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (angle, moving) = if let Some(id) = self.id {
-            let now = Instant::now();
+impl ArrowToggle {
+    fn rotation(&self, window: &mut Window, cx: &mut App) -> (f32, bool) {
+        if let Some(id) = &self.id {
+            let now = cx.background_executor().now();
             let motion = window.use_keyed_state(
                 ElementId::Name(format!("{id}-arrow-toggle").into()),
                 cx,
                 |_, _| ChevronMotion::settled(self.direction, now),
             );
-            motion.update(cx, |motion, _| {
-                motion.retarget(self.direction, now, self.duration);
+            motion.update(cx, |motion, cx| {
+                if motion.direction != self.direction
+                    || now.saturating_duration_since(motion.start) < motion.duration
+                {
+                    if self.duration.is_zero()
+                        || cx.reduce_motion()
+                        || crate::prefers_reduced_motion(cx)
+                    {
+                        *motion = ChevronMotion::settled(self.direction, now);
+                    } else {
+                        motion.retarget(self.direction, now, self.duration);
+                    }
+                }
                 motion.sample(now)
             })
         } else {
             (self.direction.angle(), false)
-        };
+        }
+    }
+}
+
+impl RenderOnce for ArrowToggle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (angle, moving) = self.rotation(window, cx);
         chevron(self.size, angle, moving)
     }
 }
@@ -271,6 +288,48 @@ impl RenderOnce for ArrowToggle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn keyed_rotation_uses_frame_time_and_settles_when_motion_is_reduced(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ArrowToggleDirection::{Bottom, Top};
+        struct Page(ArrowToggleDirection, (f32, bool));
+        impl gpui::Render for Page {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                self.1 = ArrowToggle::new()
+                    .id("live")
+                    .direction(self.0)
+                    .rotation(window, cx);
+                gpui::div()
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
+        let (page, cx) = cx.add_window_view(|_, _| Page(Bottom, (0., false)));
+        let frame = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.update(|_, cx| page.read(cx).1)
+        };
+        assert_eq!(frame(cx, 0), (0., false));
+        page.update(cx, |page, cx| {
+            page.0 = Top;
+            cx.notify();
+        });
+        assert_eq!(frame(cx, 0), (0., true));
+        let halfway = frame(cx, 50);
+        assert!(halfway.1 && halfway.0 > FRAC_PI_2 && halfway.0 < PI);
+        cx.update(|_, cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        assert_eq!(frame(cx, 0), (PI, false));
+        cx.update(|_, cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
+        assert_eq!(frame(cx, 1), (PI, false));
+    }
+
     #[test]
     fn every_direction_has_a_css_name_and_angle() {
         assert_eq!(ArrowToggleDirection::ALL.len(), 4);
