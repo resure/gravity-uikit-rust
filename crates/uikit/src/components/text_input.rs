@@ -3185,27 +3185,68 @@ struct ShapedInput {
     layout: Rc<TextLayout>,
 }
 
+fn matching_bytes(old: &[u8], new: &[u8], from_end: bool) -> usize {
+    let limit = old.len().min(new.len());
+    let mut matched = 0;
+    while matched < limit {
+        let len = (limit - matched).min(256);
+        let block = |size: usize| {
+            let start = if from_end {
+                size - matched - len
+            } else {
+                matched
+            };
+            start..start + len
+        };
+        let a = &old[block(old.len())];
+        let b = &new[block(new.len())];
+        if a != b {
+            let pairs = a.iter().zip(b);
+            return matched
+                + if from_end {
+                    pairs.rev().take_while(|(x, y)| x == y).count()
+                } else {
+                    pairs.take_while(|(x, y)| x == y).count()
+                };
+        }
+        matched += len;
+    }
+    matched
+}
+
+fn needs_directional_layout(text: &str) -> bool {
+    !text.is_ascii()
+        && text.chars().any(|character| {
+            !character.is_ascii()
+                && matches!(
+                    bidi_class(character),
+                    BidiClass::R
+                        | BidiClass::AL
+                        | BidiClass::AN
+                        | BidiClass::RLE
+                        | BidiClass::RLO
+                        | BidiClass::RLI
+                        | BidiClass::FSI
+                )
+        })
+}
+
 struct ReusableParagraphs<'a> {
+    directional: bool,
     prefix: &'a [ParagraphLayout],
     changed: Range<usize>,
     suffix: &'a [ParagraphLayout],
 }
 
 impl ShapedInput {
-    fn reusable_paragraphs(
-        &self,
-        next: &InputShape,
-        directional: bool,
-    ) -> Option<ReusableParagraphs<'_>> {
+    fn reusable_paragraphs(&self, next: &InputShape) -> Option<ReusableParagraphs<'_>> {
         let previous_text = &self.shape.text;
         let compatible_shape = InputShape {
             text: previous_text.clone(),
             marked: self.shape.marked.clone(),
             ..next.clone()
         };
-        if self.shape != compatible_shape
-            || (self.layout.paragraphs.first()?.shape.prefix != 0) != directional
-        {
+        if self.shape != compatible_shape {
             return None;
         }
 
@@ -3216,12 +3257,7 @@ impl ShapedInput {
         let prefix_limit = old_mark
             .map_or(old.len(), |mark| mark.start)
             .min(new_mark.map_or(new.len(), |mark| mark.start));
-        let shared_prefix = old
-            .iter()
-            .zip(new)
-            .take(prefix_limit)
-            .take_while(|(old, new)| old == new)
-            .count();
+        let shared_prefix = matching_bytes(&old[..prefix_limit], &new[..prefix_limit], false);
         let start = new[..shared_prefix]
             .iter()
             .rposition(|&byte| byte == b'\n')
@@ -3230,12 +3266,7 @@ impl ShapedInput {
         let prefix_count = paragraphs.partition_point(|paragraph| paragraph.start < start);
         let old_suffix = old_mark.map_or(start, |mark| start.max(mark.end.min(old.len())));
         let new_suffix = new_mark.map_or(start, |mark| start.max(mark.end.min(new.len())));
-        let shared_suffix = old[old_suffix..]
-            .iter()
-            .rev()
-            .zip(new[new_suffix..].iter().rev())
-            .take_while(|(old, new)| old == new)
-            .count();
+        let shared_suffix = matching_bytes(&old[old_suffix..], &new[new_suffix..], true);
         let suffix_start = new.len() - shared_suffix;
         let boundary = new[suffix_start..].iter().position(|&byte| byte == b'\n');
         let (end, suffix) = boundary
@@ -3248,7 +3279,17 @@ impl ShapedInput {
                 Some((end, &paragraphs[index..]))
             })
             .unwrap_or((new.len(), &[]));
+        let directional = self.layout.paragraphs.first()?.shape.prefix != 0;
+        let check = if directional {
+            &next.text[..]
+        } else {
+            &next.text[start..end]
+        };
+        if directional != (next.rtl || needs_directional_layout(check)) {
+            return None;
+        }
         Some(ReusableParagraphs {
+            directional,
             prefix: &paragraphs[..prefix_count],
             changed: start..end,
             suffix,
@@ -3353,31 +3394,20 @@ impl InputElement {
         } else {
             *viewport_width
         };
-        let directional = *rtl
-            || !text.is_ascii()
-                && text.chars().any(|character| {
-                    !character.is_ascii()
-                        && matches!(
-                            bidi_class(character),
-                            BidiClass::R
-                                | BidiClass::AL
-                                | BidiClass::AN
-                                | BidiClass::RLE
-                                | BidiClass::RLO
-                                | BidiClass::RLI
-                                | BidiClass::FSI
-                        )
-                });
         let text_system = window.text_system();
         let mut lines = Vec::new();
         let retained = if *multiline {
-            previous.and_then(|previous| previous.reusable_paragraphs(shape, directional))
+            previous.and_then(|previous| previous.reusable_paragraphs(shape))
         } else {
             None
         };
         let changed = retained
             .as_ref()
             .map_or(0..text.len(), |reuse| reuse.changed.clone());
+        let directional = retained.as_ref().map_or_else(
+            || *rtl || needs_directional_layout(text),
+            |reuse| reuse.directional,
+        );
         let mut paragraph_start = changed.start;
         if directional {
             let mark = if *rtl { '\u{200f}' } else { '\u{200e}' };
@@ -5275,6 +5305,54 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    #[ignore]
+    fn typing_redraw(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut state = TextInputState::new(cx, "");
+            state.config.multiline = true;
+            state.config.rows = Some(8);
+            state.focus(window);
+            state
+        });
+        for (name, value) in [
+            ("short", "hello".to_owned()),
+            ("ascii", "A sample line of editable text.\n".repeat(10_000)),
+            ("mixed", "A sample line of café text 🦀.\n".repeat(10_000)),
+        ] {
+            let len = value.len();
+            cx.update(|_, cx| input.update(cx, |state, cx| state.set_value(value, cx)));
+            cx.simulate_keystrokes("cmd-down");
+            let mut timings = Vec::new();
+            for i in 0..110 {
+                let start = Instant::now();
+                cx.simulate_keystrokes("x");
+                let elapsed = start.elapsed();
+                if i >= 10 {
+                    timings.push(elapsed);
+                }
+                cx.update(|_, cx| {
+                    let state = input.read(cx);
+                    assert_eq!(state.value().len(), len + i + 1);
+                    let last = state
+                        .last_layout
+                        .as_ref()
+                        .unwrap()
+                        .paragraphs
+                        .last()
+                        .unwrap();
+                    assert_eq!(last.start + last.shape.len, state.value().len());
+                });
+            }
+            timings.sort_unstable();
+            eprintln!("{name} median {:?}, p95 {:?}", timings[49], timings[94]);
+        }
+    }
+
+    #[gpui::test]
     fn pointer_edit_drag_by_word_and_paragraph(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             crate::init(cx);
@@ -5616,6 +5694,20 @@ mod tests {
     }
 
     #[test]
+    fn changed_region_handles_unequal_buffers_and_partial_blocks() {
+        let old = "x".repeat(1025);
+        for index in [0, 1, 255, 256, 257, 511, 512, 1024, 1025] {
+            let mut new = old.clone();
+            new.insert(index, '🦀');
+            assert_eq!(matching_bytes(old.as_bytes(), new.as_bytes(), false), index);
+            assert_eq!(
+                matching_bytes(new.as_bytes(), old.as_bytes(), true),
+                old.len() - index
+            );
+        }
+    }
+
+    #[test]
     fn multiline_shape_reuses_only_complete_unchanged_paragraphs() {
         let shape = InputShape {
             text: "first\nsecond\nthird".into(),
@@ -5645,7 +5737,7 @@ mod tests {
             text: "first\nsecond!\nthird".into(),
             ..shape
         };
-        let reuse = previous.reusable_paragraphs(&next, false).unwrap();
+        let reuse = previous.reusable_paragraphs(&next).unwrap();
         assert_eq!(reuse.changed, 6..13);
         assert_eq!(reuse.prefix.len(), 1);
         assert_eq!(reuse.suffix.len(), 1);
@@ -5663,7 +5755,7 @@ mod tests {
         assert_eq!(retained.paragraph_top(2), px(32.0));
 
         next.marked = Some(6..13);
-        let composing = previous.reusable_paragraphs(&next, false).unwrap();
+        let composing = previous.reusable_paragraphs(&next).unwrap();
         assert_eq!(composing.changed, 6..13);
         assert_eq!(
             marked_in(next.marked.as_ref(), &composing.changed, 0),
@@ -5673,21 +5765,23 @@ mod tests {
         assert_eq!(composing.suffix.len(), 1);
         next.marked = None;
         next.viewport_width = px(80.0);
-        assert!(previous.reusable_paragraphs(&next, false).is_none());
+        assert!(previous.reusable_paragraphs(&next).is_none());
         next.viewport_width = previous.shape.viewport_width;
         next.text = "firstsecond\nthird".into();
-        let joined = previous.reusable_paragraphs(&next, false).unwrap();
+        let joined = previous.reusable_paragraphs(&next).unwrap();
         assert!(joined.prefix.is_empty());
         assert_eq!(joined.changed, 0..11);
         assert_eq!(joined.suffix.len(), 1);
 
+        next.text = "first\ncafé 🦀\nthird".into();
+        assert!(previous.reusable_paragraphs(&next).is_some());
         next.text = "first\nשלום\nthird".into();
-        assert!(previous.reusable_paragraphs(&next, true).is_none());
+        assert!(previous.reusable_paragraphs(&next).is_none());
 
         next.text = previous.shape.text.clone();
         previous.shape.marked = Some(0..3);
         next.marked = Some(6..12);
-        let moved_mark = previous.reusable_paragraphs(&next, false).unwrap();
+        let moved_mark = previous.reusable_paragraphs(&next).unwrap();
         assert_eq!(moved_mark.changed, 0..12);
         assert!(moved_mark.prefix.is_empty());
         assert_eq!(moved_mark.suffix.len(), 1);
