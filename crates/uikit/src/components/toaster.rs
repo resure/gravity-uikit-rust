@@ -447,9 +447,10 @@ impl ActiveToast {
             .filter(|_| !self.hovered && !matches!(self.motion, ToastMotion::Queued))
         {
             let instance = self.instance;
-            self.expires_at = Instant::now().checked_add(after);
+            self.expires_at = cx.background_executor().now().checked_add(after);
+            let timer = cx.background_executor().timer(after);
             self.timer = Some(cx.spawn(async move |host, cx| {
-                cx.background_executor().timer(after).await;
+                timer.await;
                 host.update(cx, |host, cx| host.dismiss(instance, cx)).ok();
             }));
         }
@@ -459,11 +460,11 @@ impl ActiveToast {
         if matches!(self.motion, ToastMotion::Queued) {
             return false;
         }
-        self.motion = ToastMotion::Leaving(Instant::now());
-        self.expires_at = None;
+        self.motion = ToastMotion::Leaving(cx.background_executor().now());
         let instance = self.instance;
+        let timer = cx.background_executor().timer(TOAST_TRANSITION);
         self.timer = Some(cx.spawn(async move |host, cx| {
-            cx.background_executor().timer(TOAST_TRANSITION).await;
+            timer.await;
             host.update(cx, |host, cx| {
                 host.toasts.retain(|entry| entry.instance != instance);
                 cx.notify();
@@ -474,6 +475,10 @@ impl ActiveToast {
     }
 
     fn progress(&self, now: Instant) -> f32 {
+        let now = match self.motion {
+            ToastMotion::Leaving(start) => start,
+            _ => now,
+        };
         match (self.expires_at, self.toast.auto_hide) {
             (Some(end), Some(timeout)) if !timeout.is_zero() => {
                 end.saturating_duration_since(now).as_secs_f32() / timeout.as_secs_f32()
@@ -762,6 +767,7 @@ impl ToasterHost {
                     .capture_any_mouse_down(|_, window, _| window.prevent_default())
                     .child(
                         Button::icon("toast-close", IconName::Xmark)
+                            .accessibility_label("Close")
                             .view(ButtonView::Flat)
                             .size(ButtonSize::S)
                             .focusable(open)
@@ -878,6 +884,7 @@ impl ToasterHost {
                     })
                     .child(
                         div()
+                            .debug_selector(move || format!("toast-progress-{instance}"))
                             .w(width * entry.progress(now))
                             .h(px(2.0))
                             .rounded(px(1.0))
@@ -1117,14 +1124,14 @@ impl Render for ToasterHost {
             },
             |width| width.resolve(viewport, viewport.width),
         );
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let host = cx.entity();
         let mut needs_frame = false;
         let mut progress_frame_requested = None;
         let mut rows = Vec::with_capacity(self.toasts.len());
         let reduced_motion = self
             .reduced_motion
-            .unwrap_or_else(|| crate::prefers_reduced_motion(cx));
+            .unwrap_or_else(|| cx.reduce_motion() || crate::prefers_reduced_motion(cx));
         for entry in &mut self.toasts {
             entry.mount(now, cx);
             let (frame, transitioning) = entry.motion.sample(now, reduced_motion);
@@ -1138,8 +1145,9 @@ impl Render for ToasterHost {
                 entry.toast.style.width.unwrap_or(width)
             }
             .clamp(Pixels::ZERO, available_width);
-            let progress_frame = (entry.toast.progress && entry.expires_at.is_some())
-                .then(|| Rc::clone(progress_frame_requested.get_or_insert_with(Rc::default)));
+            let progress_frame =
+                (entry.is_open() && entry.toast.progress && entry.expires_at.is_some())
+                    .then(|| Rc::clone(progress_frame_requested.get_or_insert_with(Rc::default)));
             let element = Self::render_toast(
                 entry,
                 host.clone(),
@@ -1252,6 +1260,48 @@ pub fn show_toast(cx: &mut App, toast: Toast) -> ToastId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn toast_hover_restarts_the_visible_countdown(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
+        let closed = Rc::new(Cell::new(0));
+        let (host, cx) = cx.add_window_view(|_, cx| ToasterHost::new(cx));
+        cx.simulate_resize(size(px(600.), px(400.)));
+        cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
+        let calls = closed.clone();
+        host.update(cx, |host, cx| {
+            host.push(
+                Toast::normal("Saved")
+                    .auto_hide(Duration::from_secs(2))
+                    .progress(true)
+                    .on_close(move |_| calls.set(calls.get() + 1)),
+                cx,
+            );
+        });
+        let tick = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds("toast-progress-0")
+        };
+        assert!(tick(cx, 0).is_none());
+        let half = tick(cx, 1000).unwrap();
+        cx.simulate_mouse_move(half.center(), None, Default::default());
+        let full = tick(cx, 0).unwrap();
+        assert_eq!(full.size.width, half.size.width * 2.);
+        assert_eq!(tick(cx, 3000), Some(full));
+        cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
+        tick(cx, 0);
+        assert_eq!(tick(cx, 1000), Some(half));
+        tick(cx, 999);
+        assert_eq!(closed.get(), 0);
+        assert_eq!(tick(cx, 1).unwrap().size.width, px(0.));
+        assert_eq!(closed.get(), 1);
+        tick(cx, 600);
+        cx.update(|_, cx| assert!(host.read(cx).toasts.is_empty()));
+    }
 
     #[test]
     fn themes_match_gravity() {
