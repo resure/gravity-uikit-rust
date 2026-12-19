@@ -55,10 +55,8 @@ use crate::components::overlay::{
     OverlayTransition, TransitionHandler, is_escape, is_escape_key, layer, overlay_is_hidden,
     prefers_reduced_motion, sync_overlay_focus_when, window_layer,
 };
-use crate::components::scrollbar::{
-    focused_two_axis_scroll_on_key, horizontal_scroll_origin, overlay_scroll,
-    scroll_handle_on_wheel, two_axis_scroll_region,
-};
+use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
+use crate::components::scrollbar::focused_two_axis_scroll_on_key;
 use crate::icons::IconName;
 use crate::theme::{
     ActiveTheme, DEFAULT_MODAL_BORDER_RADIUS, DEFAULT_MODAL_MARGIN, Direction, direction, is_mobile,
@@ -80,8 +78,6 @@ struct ModalState {
     visible: bool,
     engaged: bool,
     opening_escape: Option<(OverlayScope, CloseHandler)>,
-    outer_scroll_direction: Option<Direction>,
-    panel_scroll_direction: Option<Direction>,
 }
 
 impl ModalState {
@@ -455,37 +451,24 @@ impl RenderOnce for Modal {
             window.focus(&focus.surface, cx);
         }
         if !visible && !keep_mounted {
-            let mut state = state.borrow_mut();
-            state.outer_scroll_direction = None;
-            state.panel_scroll_direction = None;
             return div().into_any_element();
         }
-        let (outer_direction, panel_direction) = if visible {
-            let mut state = state.borrow_mut();
-            (
-                std::mem::replace(
-                    &mut state.outer_scroll_direction,
-                    (!mobile).then_some(direction),
-                ),
-                std::mem::replace(
-                    &mut state.panel_scroll_direction,
-                    scrollable.then_some(direction),
-                ),
-            )
-        } else {
-            (None, None)
-        };
 
-        let (outer_scroll, outer_scrollbar) = overlay_scroll(&id, window, cx);
+        let (outer_scroll, outer_scrollbar) = ScrollContainerState::keyed(
+            ElementId::Name(format!("{id}-scroll-handle").into()),
+            window,
+            cx,
+        );
         let viewport = window.viewport_size();
-        let outer_gutters = if mobile {
-            Default::default()
-        } else {
-            outer_scrollbar.reserved_scrollbars()
-        };
-        let outer_width = (viewport.width - outer_gutters.width).max(Pixels::ZERO);
-        let outer_height = (viewport.height - outer_gutters.height).max(Pixels::ZERO);
-        let panel_scroll = scrollable.then(|| overlay_scroll(&format!("{id}-panel"), window, cx));
+        let outer_width = viewport.width;
+        let outer_height = viewport.height;
+        let panel_scroll = scrollable.then(|| {
+            ScrollContainerState::keyed(
+                ElementId::Name(format!("{id}-panel-scroll-handle").into()),
+                window,
+                cx,
+            )
+        });
         let theme = cx.theme();
         let style = &theme.modal;
         let desktop = |value| if mobile { None } else { value };
@@ -551,22 +534,20 @@ impl RenderOnce for Modal {
             .children(children);
 
         let mut surface = if let Some((scroll, scrollbar)) = panel_scroll {
-            let wheel_scroll = scroll.clone();
             let key_scroll = scroll.clone();
             let key_focus = focus.surface.clone();
-            let origin = horizontal_scroll_origin(&scroll, panel_direction, direction);
-            let content = content
-                .track_scroll(&scroll)
-                .on_scroll(move |event, window, cx| {
-                    scroll_handle_on_wheel(&wheel_scroll, event, window, cx);
-                });
-            two_axis_scroll_region(content, scroll, scrollbar, theme, direction, radius)
+            scrollbar
+                .wrap(
+                    content.flex_auto().min_h_0().min_w_0(),
+                    &scroll,
+                    ScrollAxes::Both,
+                    cx,
+                )
                 .id(ElementId::Name(format!("{id}-surface").into()))
                 .max_w_full()
                 .on_key_down(move |event, window, cx| {
                     focused_two_axis_scroll_on_key(&key_scroll, &key_focus, event, window, cx)
                 })
-                .child(origin)
         } else {
             content
         }
@@ -667,32 +648,22 @@ impl RenderOnce for Modal {
             .id(ElementId::Name(format!("{id}-scroll").into()))
             .flex()
             .items_start()
-            .when(!mobile, |content| {
-                let mut content = content
-                    .overflow_scroll()
-                    .track_scroll(&outer_scroll)
-                    .on_key_down(move |event, window, cx| {
-                        focused_two_axis_scroll_on_key(&key_scroll, &key_focus, event, window, cx)
-                    });
-                content.style().allow_concurrent_scroll = Some(true);
-                content
-            })
             .child(aligner);
         let content = if mobile {
             content.size_full().into_any_element()
         } else {
-            let origin = horizontal_scroll_origin(&outer_scroll, outer_direction, direction);
-            two_axis_scroll_region(
-                content,
-                outer_scroll,
-                outer_scrollbar,
-                theme,
-                direction,
-                Pixels::ZERO,
-            )
-            .size_full()
-            .child(origin)
-            .into_any_element()
+            let content = content.on_key_down(move |event, window, cx| {
+                focused_two_axis_scroll_on_key(&key_scroll, &key_focus, event, window, cx)
+            });
+            outer_scrollbar
+                .wrap(
+                    content.flex_auto().min_h_0().min_w_0(),
+                    &outer_scroll,
+                    ScrollAxes::Both,
+                    cx,
+                )
+                .size_full()
+                .into_any_element()
         };
         let backdrop = div()
             .size_full()
@@ -708,6 +679,68 @@ impl RenderOnce for Modal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn modal_scroll_moves_once_per_axis_and_stops_at_the_viewport(cx: &mut gpui::TestAppContext) {
+        struct Page(bool, gpui::ScrollHandle);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(
+                        crate::ScrollContainer::new("behind")
+                            .with_scroll_handle(self.1.clone())
+                            .height(px(360.))
+                            .child(div().flex_none().h(px(1200.))),
+                    )
+                    .child(
+                        Modal::new("test")
+                            .open(true)
+                            .disable_transition(true)
+                            .margin(px(0.))
+                            .scrollable(self.0)
+                            .width(px(if self.0 { 320. } else { 800. }))
+                            .height(px(if self.0 { 240. } else { 600. }))
+                            .child(
+                                div()
+                                    .debug_selector(|| "body".into())
+                                    .flex_none()
+                                    .w(px(800.))
+                                    .h(px(600.)),
+                            ),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        for inner in [true, false] {
+            let behind = gpui::ScrollHandle::new();
+            let (_, cx) = cx.add_window_view(|_, _| Page(inner, behind.clone()));
+            cx.simulate_resize(gpui::size(px(480.), px(360.)));
+            cx.run_until_parked();
+            let swipe = |cx: &mut gpui::VisualTestContext, x: f32, y: f32| {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: gpui::point(px(240.), px(180.)),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+                    touch_phase: gpui::TouchPhase::Started,
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                cx.debug_bounds("body").unwrap()
+            };
+            let start = cx.debug_bounds("body").unwrap();
+            let moved = swipe(cx, -17., -39.);
+            assert_eq!(moved.left(), start.left() - px(17.));
+            assert_eq!(moved.top(), start.top() - px(39.));
+            let end = swipe(cx, -1000., -1000.);
+            assert_eq!(end.right(), px(if inner { 400. } else { 480. }));
+            assert_eq!(end.bottom(), px(if inner { 300. } else { 360. }));
+            assert_eq!(swipe(cx, -40., -40.), end);
+            assert!(behind.max_offset().y > px(0.));
+            assert_eq!(behind.offset().y, px(0.));
+            assert_eq!(swipe(cx, 1000., 1000.), start);
+        }
+    }
 
     #[test]
     fn modal_defaults() {

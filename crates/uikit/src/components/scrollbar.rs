@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui::{
-    Along, App, Axis, Bounds, ContentMask, DispatchPhase, Div, ElementId, HitboxBehavior,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow,
+    Along, App, Axis, Bounds, ContentMask, DispatchPhase, Div, HitboxBehavior, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow,
     ParentElement, Pixels, Point, ScrollEvent, ScrollHandle, Size, Styled, Window, canvas, div,
     fill, point, prelude::FluentBuilder, px, size,
 };
@@ -174,7 +174,6 @@ impl HorizontalScrollbar {
             theme,
             direction,
             Pixels::ZERO,
-            ScrollRegionAxes::Horizontal,
         )
         .child(horizontal_scroll_origin(
             scroll,
@@ -541,21 +540,6 @@ fn schedule_track_frame(
     });
 }
 
-pub(crate) fn overlay_scroll(
-    id: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> (ScrollHandle, Rc<ScrollbarState>) {
-    window
-        .use_keyed_state(
-            ElementId::Name(format!("{id}-scroll-handle").into()),
-            cx,
-            |_, _| (ScrollHandle::new(), Rc::new(ScrollbarState::default())),
-        )
-        .read(cx)
-        .clone()
-}
-
 pub(super) fn scroll_handle_on_wheel(
     scroll: &ScrollHandle,
     event: &ScrollEvent,
@@ -758,31 +742,6 @@ pub(crate) fn vertical_scrollbar_with_direction(
     )
 }
 
-pub(crate) fn two_axis_scroll_region(
-    viewport: impl IntoElement + Styled,
-    scroll: ScrollHandle,
-    state: Rc<ScrollbarState>,
-    theme: &Theme,
-    direction: Direction,
-    radius: Pixels,
-) -> Div {
-    scroll_region(
-        viewport,
-        scroll,
-        state,
-        theme,
-        direction,
-        radius,
-        ScrollRegionAxes::Both,
-    )
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ScrollRegionAxes {
-    Horizontal,
-    Both,
-}
-
 fn scroll_region(
     viewport: impl IntoElement + Styled,
     scroll: ScrollHandle,
@@ -790,7 +749,6 @@ fn scroll_region(
     theme: &Theme,
     direction: Direction,
     radius: Pixels,
-    axes: ScrollRegionAxes,
 ) -> Div {
     let gutters = state.reserved_scrollbars();
     let scrollbar_width = theme.scrollbar_width;
@@ -811,10 +769,7 @@ fn scroll_region(
                 move |bounds, window, cx| {
                     let viewport = measure_scroll.bounds().size;
                     let max = measure_scroll.max_offset();
-                    let mut overflow = gpui::size(max.x, max.y);
-                    if axes == ScrollRegionAxes::Horizontal {
-                        overflow.height = Pixels::ZERO;
-                    }
+                    let overflow = gpui::size(max.x, Pixels::ZERO);
                     let measured = ScrollRegionMeasurement {
                         size: bounds.size,
                         applied: gutters,
@@ -830,16 +785,6 @@ fn scroll_region(
             .absolute()
             .inset_0(),
         )
-        .when(axes == ScrollRegionAxes::Both, |region| {
-            region.child(scroll_bar(
-                Axis::Vertical,
-                ScrollbarTarget::Tracked(scroll.clone()),
-                state.clone(),
-                theme,
-                direction,
-                Some((gutters, radius)),
-            ))
-        })
         .child(scroll_bar(
             Axis::Horizontal,
             ScrollbarTarget::Tracked(scroll),

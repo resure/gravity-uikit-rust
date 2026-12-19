@@ -46,10 +46,8 @@ use crate::components::overlay::{
     OverlayTransition, TransitionHandler, is_escape, layer, overlay_is_hidden, sync_overlay_focus,
     window_layer, with_hidden_overlay,
 };
-use crate::components::scrollbar::{
-    focused_two_axis_scroll_on_key, horizontal_scroll_origin, overlay_scroll,
-    two_axis_scroll_region,
-};
+use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
+use crate::components::scrollbar::focused_two_axis_scroll_on_key;
 use crate::theme::{ActiveTheme, Direction, direction};
 
 /// Gravity's default drawer size (`DRAWER_ITEM_INITIAL_SIZE`).
@@ -727,47 +725,30 @@ impl RenderOnce for Drawer {
             });
         }
 
-        let mut content = div()
+        let content = div()
             .id(ElementId::Name(format!("{id}-content").into()))
             .size_full()
             .flex()
             .flex_col()
             .children(children);
         if scrollable {
-            let (scroll, scrollbar) = overlay_scroll(&id, window, cx);
-            let scroll_direction = window.use_keyed_state(
-                ElementId::Name(format!("{id}-scroll-direction").into()),
+            let (scroll, scrollbar) = ScrollContainerState::keyed(
+                ElementId::Name(format!("{id}-scroll-handle").into()),
+                window,
                 cx,
-                |_, _| None,
             );
-            let previous_direction = *scroll_direction.read(cx);
-            if previous_direction != Some(direction) {
-                scroll_direction.update(cx, |previous, _| *previous = Some(direction));
-            }
-            let key_scroll = scroll.clone();
             let key_focus = focus.surface.clone();
-            content = content.overflow_scroll().track_scroll(&scroll);
-            content.style().allow_concurrent_scroll = Some(true);
+            let region = scrollbar.wrap(
+                content.flex_auto().min_h_0().min_w_0(),
+                &scroll,
+                ScrollAxes::Both,
+                cx,
+            );
             panel = panel
                 .on_key_down(move |event, window, cx| {
-                    focused_two_axis_scroll_on_key(&key_scroll, &key_focus, event, window, cx);
+                    focused_two_axis_scroll_on_key(&scroll, &key_focus, event, window, cx);
                 })
-                .child(
-                    two_axis_scroll_region(
-                        content,
-                        scroll.clone(),
-                        scrollbar,
-                        cx.theme(),
-                        direction,
-                        Pixels::ZERO,
-                    )
-                    .size_full()
-                    .child(horizontal_scroll_origin(
-                        &scroll,
-                        previous_direction,
-                        direction,
-                    )),
-                );
+                .child(region.size_full());
         } else {
             panel = panel.child(content);
         }
@@ -904,6 +885,49 @@ impl Element for ContainedDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn drawer_scrolls_both_axes_without_reserving_gutters(cx: &mut gpui::TestAppContext) {
+        struct Example;
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Drawer::new("drawer")
+                        .open(true)
+                        .disable_transition(true)
+                        .size(px(300.))
+                        .scrollable(true)
+                        .child(
+                            div()
+                                .debug_selector(|| "drawer-body".into())
+                                .flex_none()
+                                .w(px(640.))
+                                .h(px(900.)),
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Example);
+        cx.simulate_resize(gpui::size(px(600.), px(400.)));
+        cx.run_until_parked();
+        let swipe = |cx: &mut gpui::VisualTestContext, x, y| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(120.), px(120.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+                touch_phase: gpui::TouchPhase::Started,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("drawer-body").unwrap()
+        };
+        let moved = swipe(cx, -24., -48.);
+        assert_eq!(moved.origin, gpui::point(px(-24.), px(-48.)));
+        let end = swipe(cx, -1000., -1000.);
+        assert_eq!(end.right(), px(300.));
+        assert_eq!(end.bottom(), px(400.));
+    }
 
     #[test]
     fn placement_names_and_defaults() {

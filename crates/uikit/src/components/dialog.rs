@@ -47,10 +47,8 @@ use crate::components::button::{Button, ButtonSize, ButtonView, ButtonWidth};
 use crate::components::modal::{Modal, ModalCloseReason};
 use crate::components::overlay::{OverlayFocusReturn, OverlayTransition, TransitionHandler};
 use crate::components::popup::{Popup, PopupPlacement};
-use crate::components::scrollbar::{
-    focused_two_axis_scroll_on_key, horizontal_scroll_origin, overlay_scroll,
-    two_axis_scroll_region,
-};
+use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
+use crate::components::scrollbar::focused_two_axis_scroll_on_key;
 use crate::icons::{Icon, IconName};
 use crate::styling::{h_flex, keyboard_focus_visible, keyed_focus_handle, pointer_focus};
 use crate::theme::{ActiveTheme, direction, is_mobile};
@@ -477,7 +475,11 @@ impl RenderOnce for Dialog {
             });
         let scrollable = body_scrollable || mobile;
         let body_scroll = (scrollable && !body.is_empty()).then(|| {
-            let (scroll, bar) = overlay_scroll(&format!("{id}-body"), window, cx);
+            let (scroll, bar) = ScrollContainerState::keyed(
+                ElementId::Name(format!("{id}-body-scroll-handle").into()),
+                window,
+                cx,
+            );
             (body_scroll_handle.unwrap_or(scroll), bar)
         });
         let body_focus = body_scroll.as_ref().map(|(scroll, _)| {
@@ -490,18 +492,8 @@ impl RenderOnce for Dialog {
             .0
             .tab_stop(overflow.x > Pixels::ZERO || overflow.y > Pixels::ZERO)
         });
-        let direction = direction(cx);
-        let previous_direction = body_scroll.as_ref().and_then(|_| {
-            window
-                .use_keyed_state(
-                    ElementId::Name(format!("{id}-body-scroll-direction").into()),
-                    cx,
-                    |_, _| None,
-                )
-                .update(cx, |previous, _| previous.replace(direction))
-        });
         let theme = cx.theme();
-        let rtl = direction.is_rtl();
+        let rtl = direction(cx).is_rtl();
         let side_padding = px(if mobile { 20.0 } else { 32.0 });
         let viewport = window.viewport_size();
         let inset = theme.modal.margin * 2.0;
@@ -619,27 +611,21 @@ impl RenderOnce for Dialog {
             content = if let Some(((scroll, bar), focus)) = body_scroll.zip(body_focus) {
                 let key_scroll = scroll.clone();
                 let focus_visible = keyboard_focus_visible(&focus, window, cx);
-                let mut viewport = region
+                let viewport = region
                     .block()
-                    .overflow_scroll()
-                    .track_scroll(&scroll)
                     .children(body)
                     .track_focus(&focus)
                     .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx));
-                viewport.style().allow_concurrent_scroll = Some(true);
-                let origin = horizontal_scroll_origin(&scroll, previous_direction, direction);
                 content
                     .on_key_down(move |event, window, cx| {
                         focused_two_axis_scroll_on_key(&key_scroll, &focus, event, window, cx)
                     })
                     .child(
-                        two_axis_scroll_region(
-                            viewport,
-                            scroll,
-                            bar,
-                            theme,
-                            direction,
-                            Pixels::ZERO,
+                        bar.wrap(
+                            viewport.flex_auto().min_h_0().min_w_0(),
+                            &scroll,
+                            ScrollAxes::Both,
+                            cx,
                         )
                         .flex_auto()
                         .min_h(height)
@@ -648,7 +634,6 @@ impl RenderOnce for Dialog {
                                 .border_b_1()
                                 .border_color(theme.color.line_generic)
                         })
-                        .child(origin)
                         .when(focus_visible, |region| {
                             region.child(
                                 div()
@@ -799,6 +784,38 @@ impl RenderOnce for Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn dialog_body_tracks_both_axes_on_the_supplied_handle(cx: &mut gpui::TestAppContext) {
+        struct Example(ScrollHandle);
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Dialog::new("example")
+                    .open(true)
+                    .disable_transition(true)
+                    .width(px(360.))
+                    .with_body_scroll_handle(self.0.clone())
+                    .body(div().w(px(720.)).h(px(900.)))
+            }
+        }
+        cx.update(crate::init);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Example(scroll.clone()));
+        cx.simulate_resize(gpui::size(px(640.), px(480.)));
+        cx.run_until_parked();
+        let bounds = scroll.bounds();
+        assert_eq!(bounds.size.width, px(360.));
+        let delta = gpui::point(px(-35.), px(-50.));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: bounds.center(),
+            delta: gpui::ScrollDelta::Pixels(delta),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset(), delta);
+        assert_eq!(scroll.bounds(), bounds);
+    }
 
     #[test]
     fn max_width_presets_match_dialog_scss() {
