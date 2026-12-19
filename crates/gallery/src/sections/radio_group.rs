@@ -46,7 +46,11 @@ pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl Int
         "size" => row.children(RadioSize::ALL.map(|size| {
             indicator_story_item(
                 format!("Size {}", size.name()),
-                horizontal_group(size, story_group(size.name(), false)),
+                horizontal_group(
+                    size,
+                    story_group(size.name(), false)
+                        .accessibility_label(format!("Size {}", size.name())),
+                ),
                 rtl,
             )
         })),
@@ -72,7 +76,11 @@ pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl Int
                 ),
             ]
             .map(|(title, group)| {
-                indicator_story_item(title, horizontal_group(RadioSize::M, group), rtl)
+                indicator_story_item(
+                    title,
+                    horizontal_group(RadioSize::M, group.accessibility_label(title)),
+                    rtl,
+                )
             }),
         ),
         _ => unreachable!(),
@@ -81,6 +89,7 @@ pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl Int
 
 fn story_group(id: &'static str, disable_last: bool) -> RadioGroup {
     RadioGroup::new(id)
+        .accessibility_label(id)
         .options(vec![
             RadioGroupOption::new("Value 1", "Value 1"),
             RadioGroupOption::new("Value 2", "Value 2"),
@@ -123,6 +132,7 @@ impl Render for RadioGroupDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let demo = cx.entity();
         RadioGroup::new("controlled-radio-group")
+            .accessibility_label("Controlled")
             .options(Self::options())
             .value(self.value.clone())
             .on_change(move |value, _window, cx| {
@@ -164,6 +174,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(caption(name))
                 .child(
                     RadioGroup::new(format!("radio-group-size-{}", size.name()))
+                        .accessibility_label(name)
                         .options(options())
                         .default_value("value-1")
                         .size(size),
@@ -177,6 +188,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(
             v_flex().gap(px(8.0)).child(caption("Horizontal")).child(
                 RadioGroup::new("radio-group-horizontal")
+                    .accessibility_label("Horizontal")
                     .options(options())
                     .default_value("value-1"),
             ),
@@ -191,6 +203,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .h(RadioSize::M.control_height() * 3.0 + px(16.0))
                         .child(
                             RadioGroup::new("radio-group-vertical")
+                                .accessibility_label("Vertical")
                                 .options(options())
                                 .default_value("value-1")
                                 .direction(RadioGroupDirection::Vertical),
@@ -207,6 +220,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .direction(Direction::Rtl)
                 .child(
                     RadioGroup::new("options")
+                        .accessibility_label("Right to left")
                         .options(options())
                         .default_value("value-1"),
                 ),
@@ -222,6 +236,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(div().pt(px(8.0)).child(caption("Disabled")))
         .child(
             RadioGroup::new("radio-group-disabled")
+                .accessibility_label("Disabled")
                 .options(options())
                 .value("value-1")
                 .disabled(true),

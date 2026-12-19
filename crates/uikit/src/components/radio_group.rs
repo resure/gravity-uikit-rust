@@ -31,6 +31,8 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
+use gpui_base::A11yDisabledExt;
+
 use crate::components::radio::{Radio, RadioSize};
 use crate::styling::keyed_focus_handle;
 use crate::theme::{Direction, direction as inline_direction};
@@ -117,6 +119,7 @@ impl RadioGroupOption {
 pub struct RadioGroup {
     id: SharedString,
     options: Vec<RadioGroupOption>,
+    accessibility_label: Option<SharedString>,
     value: Option<SharedString>,
     default_value: Option<SharedString>,
     size: RadioGroupSize,
@@ -131,6 +134,7 @@ impl RadioGroup {
         Self {
             id: id.into(),
             options: Vec::new(),
+            accessibility_label: None,
             value: None,
             default_value: None,
             size: RadioSize::M,
@@ -138,6 +142,11 @@ impl RadioGroup {
             disabled: false,
             on_change: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// The options, in display order (`options` prop).
@@ -388,6 +397,7 @@ impl RenderOnce for RadioGroup {
         let Self {
             id,
             options,
+            accessibility_label,
             value,
             default_value,
             size,
@@ -429,6 +439,14 @@ impl RenderOnce for RadioGroup {
             }
             RadioGroupDirection::Vertical => div().flex().flex_col().gap(gap),
         }
+        .id(id.clone())
+        .role(gpui::Role::RadioGroup)
+        .aria_orientation(if horizontal {
+            gpui::accesskit::Orientation::Horizontal
+        } else {
+            gpui::accesskit::Orientation::Vertical
+        })
+        .when_some(accessibility_label, |group, label| group.aria_label(label))
         .on_key_down(move |event, window, cx| {
             handle_arrows.on_directional_key_down(event, inline_direction, window, cx)
         });
@@ -443,6 +461,7 @@ impl RenderOnce for RadioGroup {
                 .size(size)
                 .checked(selected)
                 .disabled(option_disabled)
+                .set_position(index + 1, option_count)
                 .group_focus(navigation.handle(index))
                 .on_change(move |_, window, cx| select.select(&option_value, window, cx));
             if let Some(label) = option.label {
@@ -466,7 +485,7 @@ impl RenderOnce for RadioGroup {
                 container.child(radio)
             };
         }
-        container
+        container.a11y_disabled(disabled)
     }
 }
 
@@ -477,6 +496,80 @@ mod tests {
 
     fn option(value: &'static str) -> RadioGroupOption {
         RadioGroupOption::new(value, value)
+    }
+
+    #[gpui::test]
+    fn rtl_group_skips_disabled_options_and_has_one_tab_stop(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        struct Form(Rc<RefCell<Vec<SharedString>>>);
+        impl gpui::Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let changes = self.0.clone();
+                let standalone = self.0.clone();
+                crate::ThemeProvider::mode(crate::ThemeMode::Light)
+                    .direction(Direction::Rtl)
+                    .child(
+                        RadioGroup::new("plans")
+                            .accessibility_label("Plans")
+                            .options(vec![
+                                option("a"),
+                                option("b").disabled(true),
+                                option("c"),
+                                option("d"),
+                            ])
+                            .default_value("a")
+                            .on_change(move |value, _, _| changes.borrow_mut().push(value)),
+                    )
+                    .child(
+                        Radio::new("single")
+                            .label("Single")
+                            .on_change(move |_, _, _| {
+                                standalone.borrow_mut().push("single".into())
+                            }),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Form(changes.clone()));
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        for property in [
+            r#""role": "RadioGroup""#,
+            r#""label": "Plans""#,
+            r#""role": "RadioButton""#,
+            r#""selected": true"#,
+            r#""size_of_set": 4"#,
+            r#""position_in_set": 3"#,
+        ] {
+            assert!(tree.contains(property), "{tree}");
+        }
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        };
+        tab(cx);
+        cx.simulate_keystrokes("left right up down");
+        assert_eq!(*changes.borrow(), ["c", "a", "d", "a"]);
+        cx.simulate_keystrokes("space");
+        tab(cx);
+        let release = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("space").unwrap(),
+            })
+        };
+        release(cx);
+        assert_eq!(changes.borrow().len(), 4);
+        for _ in 0..2 {
+            cx.simulate_keystrokes("space");
+            release(cx);
+            cx.run_until_parked();
+        }
+        assert_eq!(*changes.borrow(), ["c", "a", "d", "a", "single"]);
     }
 
     #[test]

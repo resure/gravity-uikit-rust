@@ -14,15 +14,19 @@
 
 ## GPUI Kit integration
 
-Gravity's `Checkbox` and `Switch` use the unstyled controls from GPUI Kit Base 1.0.
+Gravity's `Checkbox`, `Radio` and `Switch` use the unstyled controls from GPUI Kit Base 1.0.
 Each control exposes its role, label, disabled state and checked state to assistive
 technology. A mixed checkbox reports the indeterminate state even when its underlying
 value is checked. Use `.accessibility_label("Select all files")` for a control without
 visible text or to clarify a short label.
 
-Gravity controls the graphics, motion and label layout. Both controls use the same
+Gravity controls the graphics, motion and label layout. All three use the same
 Space key handler so a focused control toggles on release without scrolling its
 container. Enter leaves the value unchanged.
+
+`RadioGroup` manages one Tab stop and follows the nearest `ThemeProvider` when
+mapping arrow keys to options. This allows left-to-right and right-to-left groups
+in the same window. Each radio exposes its position and the total option count.
 
 ### Migrating an app from GPUI 0.2
 

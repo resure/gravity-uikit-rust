@@ -42,4 +42,4 @@ apply to the redistributed material:
 
 * Source: https://github.com/longbridge/gpui-kit (`gpui-base` v1.0.0)
 * License: Apache-2.0
-* Used as a dependency for the Checkbox and Switch controls.
+* Used as a dependency for the Checkbox, Radio and Switch controls.

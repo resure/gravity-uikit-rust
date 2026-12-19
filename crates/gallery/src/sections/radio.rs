@@ -72,6 +72,7 @@ fn showcase(rtl: bool) -> gpui::Div {
         let radios = ["first", "second"].map(|index| {
             Radio::new(format!("{}-{index}", size.name()))
                 .label(format!("size {}", size.name()))
+                .accessibility_label(format!("size {}, {index} option", size.name()))
                 .size(size)
                 .default_checked(false)
         });
@@ -91,7 +92,9 @@ fn showcase(rtl: bool) -> gpui::Div {
             "uncontrolled"
         };
         [("checked", true), ("unchecked", false)].map(|(label, checked)| {
-            let radio = Radio::new(format!("{prefix}-{label}")).label(label);
+            let radio = Radio::new(format!("{prefix}-{label}"))
+                .label(label)
+                .accessibility_label(format!("{prefix} {label}"));
             if controlled {
                 radio.checked(checked)
             } else {
@@ -120,17 +123,17 @@ fn showcase(rtl: bool) -> gpui::Div {
         )
 }
 
-/// A controlled radio demonstrating the `checked` + `on_change` loop (a standalone radio cannot be
-/// unchecked by clicking it, so the demo offers a button-like toggle through the label text).
 struct RadioDemo {
     checked: bool,
 }
 
 impl Render for RadioDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rtl = gravity_uikit::theme::direction(cx).is_rtl();
         let selected_demo = cx.entity();
         let other_demo = selected_demo.clone();
         h_flex()
+            .when(rtl, |row| row.flex_row_reverse())
             .gap(px(24.0))
             .child(
                 Radio::new("controlled-radio")
@@ -168,35 +171,41 @@ fn caption(text: &'static str) -> impl IntoElement {
 }
 
 /// Gravity's "Size" story: one line per size with a checked and an unchecked radio.
-fn size_row(size: RadioSize) -> impl IntoElement {
+fn size_row(size: RadioSize, rtl: bool) -> impl IntoElement {
     h_flex()
+        .when(rtl, |row| row.flex_row_reverse())
         .items_center()
         .gap(px(24.0))
         .child(
             Radio::new(format!("radio-unchecked-{}", size.name()))
                 .label(format!("Size {}", size.name()))
+                .accessibility_label(format!("Size {}, first option", size.name()))
+                .default_checked(false)
                 .size(size),
         )
         .child(
             Radio::new(format!("radio-checked-{}", size.name()))
                 .label(format!("Size {}", size.name()))
+                .accessibility_label(format!("Size {}, second option", size.name()))
                 .size(size)
                 .checked(true),
         )
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
     let demo = window.use_keyed_state("section-radio", cx, |_, _| RadioDemo { checked: true });
 
     v_flex()
         .gap(px(20.0))
         .child(caption("Size"))
-        .child(size_row(RadioSize::M))
-        .child(size_row(RadioSize::L))
-        .child(size_row(RadioSize::Xl))
+        .child(size_row(RadioSize::M, rtl))
+        .child(size_row(RadioSize::L, rtl))
+        .child(size_row(RadioSize::Xl, rtl))
         .child(div().pt(px(8.0)).child(caption("Disabled")))
         .child(
             h_flex()
+                .when(rtl, |row| row.flex_row_reverse())
                 .gap(px(24.0))
                 .child(
                     Radio::new("radio-disabled")

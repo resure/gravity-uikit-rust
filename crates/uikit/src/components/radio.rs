@@ -31,6 +31,7 @@ use gpui::{
     prelude::*, px,
 };
 
+use crate::components::checkbox::{on_space_release, resolve_checked};
 use crate::components::control_label::{ControlLabelLayout, ControlLabelSize};
 use crate::components::overlay::{OverlayEasing, OverlayMotion};
 use crate::styling::{
@@ -110,9 +111,11 @@ pub struct Radio {
     id: SharedString,
     size: RadioSize,
     checked: Option<bool>,
-    default_checked: Option<bool>,
+    default_checked: bool,
     disabled: bool,
     label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
+    position: Option<(usize, usize)>,
     tab_stop: bool,
     group_focus: Option<FocusHandle>,
     on_change: Option<ChangeHandler>,
@@ -125,9 +128,11 @@ impl Radio {
             id: id.into(),
             size: RadioSize::M,
             checked: None,
-            default_checked: None,
+            default_checked: false,
             disabled: false,
             label: None,
+            accessibility_label: None,
+            position: None,
             tab_stop: true,
             group_focus: None,
             on_change: None,
@@ -148,7 +153,7 @@ impl Radio {
 
     /// Starts locally managed selection, as in Gravity's `defaultChecked`.
     pub fn default_checked(mut self, checked: bool) -> Self {
-        self.default_checked = Some(checked);
+        self.default_checked = checked;
         self
     }
 
@@ -173,6 +178,16 @@ impl Radio {
         self
     }
 
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub(super) fn set_position(mut self, position: usize, count: usize) -> Self {
+        self.position = Some((position, count));
+        self
+    }
+
     pub(super) fn group_focus(mut self, handle: Option<FocusHandle>) -> Self {
         self.group_focus = handle;
         self
@@ -193,6 +208,7 @@ impl Radio {
 
 struct IndicatorMotion {
     focus_reveal: FocusReveal,
+    space_pressed: bool,
     background: ColorMotion,
     opacity: OverlayMotion,
     scale: OverlayMotion,
@@ -207,29 +223,22 @@ impl RenderOnce for Radio {
             default_checked,
             disabled,
             label,
+            accessibility_label,
+            position,
             tab_stop,
             group_focus,
             on_change,
         } = self;
 
         let element_id = ElementId::Name(id.clone());
-        let (checked, on_change) = match (checked, default_checked) {
-            (None, Some(initial)) => {
-                let state = window.use_keyed_state(element_id.clone(), cx, |_, _| initial);
-                let value = *state.read(cx);
-                let change: ChangeHandler = Rc::new(move |checked, window, cx| {
-                    state.update(cx, |state, cx| {
-                        *state = checked;
-                        cx.notify();
-                    });
-                    if let Some(handler) = &on_change {
-                        handler(checked, window, cx);
-                    }
-                });
-                (value, Some(change))
-            }
-            _ => (checked.unwrap_or_default(), on_change),
-        };
+        let (checked, select) = resolve_checked(
+            ElementId::Name(format!("{id}-radio-checked").into()),
+            checked,
+            default_checked,
+            on_change,
+            window,
+            cx,
+        );
         let enabled = !disabled;
         let focus_handle = group_focus.or_else(|| {
             enabled.then(|| {
@@ -240,6 +249,7 @@ impl RenderOnce for Radio {
         });
         let motion = window.use_keyed_state(element_id.clone(), cx, |_, _| IndicatorMotion {
             focus_reveal: FocusReveal::default(),
+            space_pressed: false,
             background: ColorMotion::default(),
             opacity: OverlayMotion::settled(checked),
             scale: OverlayMotion::settled(checked),
@@ -253,6 +263,9 @@ impl RenderOnce for Radio {
             Hsla::transparent_black()
         };
         let (background, opacity, scale, moving) = motion.update(cx, |motion, _| {
+            motion.space_pressed &= enabled
+                && window.is_window_active()
+                && focus_handle.as_ref().is_some_and(|f| f.is_focused(window));
             let now = Instant::now();
             let (background, changing_background) =
                 motion
@@ -320,31 +333,13 @@ impl RenderOnce for Radio {
         }
         if let Some(focus_handle) = focus_handle.as_ref() {
             indicator = keyboard_focus_ring(
-                indicator.track_focus(focus_handle),
+                indicator,
                 focus_handle,
                 theme.color.line_focus,
                 px(1.0),
                 window,
                 cx,
-            )
-            .on_key_down(|event, window, cx| {
-                if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
-            });
-            let handler = on_change.clone();
-            if !checked {
-                indicator = indicator.on_key_up(move |event, window, cx| {
-                    if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if let Some(handler) = &handler {
-                            handler(true, window, cx);
-                        }
-                    }
-                });
-            }
+            );
             if !checked {
                 let hover_border = theme.color.line_generic_accent_hover;
                 indicator = indicator.group_hover(format!("radio-{id}"), move |style| {
@@ -360,8 +355,21 @@ impl RenderOnce for Radio {
         };
         let layout =
             ControlLabelLayout::new(label_size, size.indicator_size(), theme, direction(cx));
+        let control = gpui_base::Radio::new(element_id)
+            .checked(checked)
+            .disabled(disabled)
+            .when_some(focus_handle.as_ref(), |control, focus| {
+                control.track_focus(focus).tab_stop(focus.tab_stop)
+            })
+            .when_some(position, |control, (index, count)| {
+                control.set_position(index, count)
+            })
+            .when_some(
+                accessibility_label.or_else(|| label.clone()),
+                |control, label| control.accessibility_label(label),
+            );
         let mut root = layout
-            .row(theme)
+            .style_row(control, theme)
             .min_h(size.control_height())
             .group(format!("radio-{id}"))
             .child(indicator.mt(layout.indicator_top));
@@ -372,21 +380,29 @@ impl RenderOnce for Radio {
         let mut root = motion
             .read(cx)
             .focus_reveal
-            .reveal(root, focus_handle.as_ref(), window, cx)
-            .id(element_id);
+            .reveal(root, focus_handle.as_ref(), window, cx);
         if let Some(focus_for_click) = focus_handle {
-            let handler = on_change;
+            let key_select = select.clone();
+            root = on_space_release(
+                root,
+                &motion,
+                |m| &mut m.space_pressed,
+                &focus_for_click,
+                move |window, cx| {
+                    if !checked {
+                        key_select(true, window, cx)
+                    }
+                },
+            );
             root = root
                 .cursor_pointer()
                 .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
-                .on_click(move |_, window, cx| {
-                    window.focus(&focus_for_click, cx);
-                    if checked {
+                .on_change(move |_, event, window, cx| {
+                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
                         return;
                     }
-                    if let Some(handler) = &handler {
-                        handler(true, window, cx);
-                    }
+                    window.focus(&focus_for_click, cx);
+                    select(true, window, cx);
                 });
         } else {
             root = root.cursor_default();
