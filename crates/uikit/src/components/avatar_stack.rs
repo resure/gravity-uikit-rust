@@ -386,6 +386,7 @@ impl Element for OverflowBadge {
 #[derive(IntoElement)]
 pub struct AvatarStack {
     id: SharedString,
+    initial: Option<Box<dyn ExactSizeIterator<Item = Avatar>>>,
     avatars: Vec<Avatar>,
     max: usize,
     total: Option<usize>,
@@ -404,6 +405,7 @@ impl AvatarStack {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            initial: None,
             avatars: Vec::new(),
             max: AVATAR_STACK_DEFAULT_MAX,
             total: None,
@@ -413,6 +415,16 @@ impl AvatarStack {
             more_border_color: None,
             on_more_click: None,
             render_more: None,
+        }
+    }
+
+    pub fn from_avatars(
+        id: impl Into<SharedString>,
+        avatars: impl ExactSizeIterator<Item = Avatar> + 'static,
+    ) -> Self {
+        Self {
+            initial: Some(Box::new(avatars)),
+            ..Self::new(id)
         }
     }
 
@@ -487,8 +499,7 @@ impl AvatarStack {
 
 /// The number of avatars to show and the number of hidden avatars, following the
 /// normalisation rules of `AvatarStack.tsx`.
-fn split(mut avatars: Vec<Avatar>, max: usize, total: Option<usize>) -> (Vec<Avatar>, usize) {
-    let children = avatars.len();
+fn split(children: usize, max: usize, total: Option<usize>) -> (usize, usize) {
     let normalized_total = match total.filter(|total| *total > 0) {
         Some(total) => total.max(max),
         None => children,
@@ -501,8 +512,7 @@ fn split(mut avatars: Vec<Avatar>, max: usize, total: Option<usize>) -> (Vec<Ava
         normalized_total
     };
     let more = normalized_total.saturating_sub(normalized_max);
-    avatars.truncate(normalized_max);
-    (avatars, more)
+    (children.min(normalized_max), more)
 }
 
 impl fmt::Debug for AvatarStack {
@@ -510,6 +520,10 @@ impl fmt::Debug for AvatarStack {
         formatter
             .debug_struct("AvatarStack")
             .field("id", &self.id)
+            .field(
+                "initial_count",
+                &self.initial.as_ref().map(|items| items.len()),
+            )
             .field("avatars", &self.avatars)
             .field("max", &self.max)
             .field("total", &self.total)
@@ -525,6 +539,7 @@ impl RenderOnce for AvatarStack {
         let rtl = direction(cx).is_rtl();
         let Self {
             id,
+            initial,
             avatars,
             max,
             total,
@@ -537,7 +552,12 @@ impl RenderOnce for AvatarStack {
         } = self;
         let overlap = overlap.overlap();
 
-        let (avatars, more) = split(avatars, max, total);
+        let children = initial
+            .as_ref()
+            .map_or(0, |items| items.len())
+            .saturating_add(avatars.len());
+        let (visible, more) = split(children, max, total);
+        let avatars = initial.into_iter().flatten().chain(avatars).take(visible);
 
         // The web component lays the items out in DOM order and paints the first avatar above
         // the rest via `z-index`. GPUI has no `z-index`, and reverse flex containers do not
@@ -545,7 +565,6 @@ impl RenderOnce for AvatarStack {
         // absolutely positioned child at the running x offset and is mounted in reverse order,
         // which makes the first avatar the last painted one (on top), like the web component.
         let mut items: Vec<(AnyElement, Size<Pixels>)> = avatars
-            .into_iter()
             .map(|avatar| {
                 let side = avatar.avatar_size().size();
                 (
@@ -730,33 +749,83 @@ mod tests {
         assert_eq!(AvatarStackOverlap::S.name(), "s");
     }
 
+    #[gpui::test]
+    fn lazy_stack_only_builds_visible_avatars(cx: &mut gpui::TestAppContext) {
+        struct Page(usize, usize, Rc<std::cell::Cell<usize>>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let calls = self.2.clone();
+                calls.set(0);
+                AvatarStack::from_avatars(
+                    "users",
+                    (0..self.0).map(move |index| {
+                        calls.set(calls.get() + 1);
+                        Avatar::text(format!("User {index}"))
+                    }),
+                )
+                .max(self.1)
+            }
+        }
+        cx.update(crate::init);
+        for (count, max, expected) in [(100_000, 3, 3), (4, 3, 4), (50, 0, 1), (0, 3, 0)] {
+            let calls = Rc::new(std::cell::Cell::new(0));
+            let (_, cx) = cx.add_window_view(|_, _| Page(count, max, calls.clone()));
+            cx.run_until_parked();
+            assert_eq!(calls.get(), expected);
+        }
+    }
+
+    #[gpui::test]
+    #[ignore]
+    fn benchmark_avatar_stack(cx: &mut gpui::TestAppContext) {
+        struct Page(bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let people = (0..10_000usize).map(|index| Avatar::text(format!("User {index}")));
+                if self.0 {
+                    AvatarStack::from_avatars("users", people)
+                } else {
+                    AvatarStack::new("users").avatars(people)
+                }
+            }
+        }
+        cx.update(crate::init);
+        for lazy in [false, true] {
+            let (_, cx) = cx.add_window_view(|_, _| Page(lazy));
+            cx.run_until_parked();
+            let mut times = Vec::new();
+            for _ in 0..15 {
+                let now = std::time::Instant::now();
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                times.push(now.elapsed());
+            }
+            times.sort();
+            eprintln!("10000 avatars lazy={lazy} median {:?}", times[7]);
+        }
+    }
+
     #[test]
     fn split_follows_the_more_button_rules() {
-        let avatars = |count: usize| -> Vec<Avatar> {
-            (0..count)
-                .map(|index| Avatar::text(format!("A{index}")))
-                .collect()
-        };
-
         // 6 avatars, max 3 => 3 visible + 3 hidden.
-        let (visible, more) = split(avatars(6), 3, None);
-        assert_eq!(visible.len(), 3);
+        let (visible, more) = split(6, 3, None);
+        assert_eq!(visible, 3);
         assert_eq!(more, 3);
 
         // Only one avatar would be hidden: show it instead of the +1 badge.
-        let (visible, more) = split(avatars(4), 3, None);
-        assert_eq!(visible.len(), 4);
+        let (visible, more) = split(4, 3, None);
+        assert_eq!(visible, 4);
         assert_eq!(more, 0);
 
         // A single avatar always stays.
-        let (visible, more) = split(avatars(1), 3, None);
-        assert_eq!(visible.len(), 1);
+        let (visible, more) = split(1, 3, None);
+        assert_eq!(visible, 1);
         assert_eq!(more, 0);
 
         // `total` counts avatars that were not passed as children.
-        let (visible, more) = split(avatars(6), 3, Some(12));
-        assert_eq!(visible.len(), 3);
+        let (visible, more) = split(6, 3, Some(12));
+        assert_eq!(visible, 3);
         assert_eq!(more, 9);
-        assert_eq!(split(avatars(6), 3, Some(0)).1, 3);
+        assert_eq!(split(6, 3, Some(0)).1, 3);
     }
 }

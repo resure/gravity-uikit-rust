@@ -46,36 +46,60 @@ pub const EXAMPLES: &[ExampleInfo] = &[
 ];
 
 pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoElement {
-    let count = match id {
-        "default" => 22,
-        "single-item" => 1,
-        "more-button" | "total" => 6,
-        "more-button-omit" => 4,
-        "custom-more-button" => 26,
+    let rtl = direction(cx).is_rtl();
+    let stack = match id {
+        "default" => default_stack(cx),
+        "single-item" => single_item(cx),
+        "more-button" => more_button(cx),
+        "total" => total_stack(cx),
+        "more-button-omit" => omit_badge(cx),
+        "custom-more-button" => custom_more(cx),
         _ => unreachable!(),
     };
-    let ring = cx.theme().color.line_generic_solid;
-    let rtl = direction(cx).is_rtl();
-    let stack = AvatarStack::new(format!("story-avatar-stack-{id}"))
-        .avatars((0..count).map(|index| {
-            Avatar::img_url(STORY_IMAGE)
-                .border_color(ring)
-                .accessible_image(index, format!("User {}", index + 1))
-        }))
-        .when(id == "total", |stack| stack.total(12))
-        .when(id == "custom-more-button", |stack| {
-            stack.render_more(|count| {
-                Tooltip::new("Somehow display list of all other items").trigger(
-                    "avatar-stack-more-story-tooltip",
-                    AvatarStackMoreButton::new("avatar-stack-more-story-button", count)
-                        .accessibility_label("Rest of the users"),
-                )
-            })
-        });
     v_flex()
         .w_full()
         .when_else(rtl, |row| row.items_end(), |row| row.items_start())
         .child(stack)
+}
+
+fn portraits(count: usize, cx: &App) -> impl ExactSizeIterator<Item = Avatar> + use<> {
+    let ring = cx.theme().color.line_generic_solid;
+    (0..count).map(move |index| {
+        Avatar::img_url(STORY_IMAGE)
+            .border_color(ring)
+            .accessible_image(index, format!("User {}", index + 1))
+    })
+}
+
+fn default_stack(cx: &App) -> AvatarStack {
+    AvatarStack::from_avatars("story-avatar-stack-default", portraits(22, cx))
+}
+
+fn single_item(cx: &App) -> AvatarStack {
+    AvatarStack::from_avatars("story-avatar-stack-single-item", portraits(1, cx))
+}
+
+fn more_button(cx: &App) -> AvatarStack {
+    AvatarStack::from_avatars("story-avatar-stack-more-button", portraits(6, cx))
+}
+
+fn total_stack(cx: &App) -> AvatarStack {
+    AvatarStack::from_avatars("story-avatar-stack-total", portraits(6, cx)).total(12)
+}
+
+fn omit_badge(cx: &App) -> AvatarStack {
+    AvatarStack::from_avatars("story-avatar-stack-more-button-omit", portraits(4, cx)).max(3)
+}
+
+fn custom_more(cx: &App) -> AvatarStack {
+    AvatarStack::from_avatars("story-avatar-stack-custom-more-button", portraits(26, cx))
+        .render_more(|count| {
+            Tooltip::new("Somehow display list of all other items").trigger(
+                "avatar-stack-more-story-tooltip",
+                AvatarStackMoreButton::new("avatar-stack-more-story-button", count)
+                    .accessibility_label("Rest of the users"),
+            )
+        })
 }
 
 /// A ringed avatar in one of the visible themes, used to make the overlap readable.

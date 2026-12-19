@@ -233,7 +233,18 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             example_file!("avatar", function)
         }
         ("avatar", None) => example_file!("avatar", "section"),
-        ("avatar_stack", Some(_)) => example_file!("avatar_stack", "example"),
+        ("avatar_stack", Some(story)) => {
+            let function = match story {
+                "default" => "default_stack",
+                "single-item" => "single_item",
+                "more-button" => "more_button",
+                "total" => "total_stack",
+                "more-button-omit" => "omit_badge",
+                "custom-more-button" => "custom_more",
+                _ => return None,
+            };
+            example_file!("avatar_stack", function)
+        }
         ("avatar_stack", None) => render_example!("avatar_stack", AvatarStackDemo),
         ("branding_example", _) => render_example!("branding_example", BrandingExample),
         ("branding_palette", _) => render_example!("branding_palette", PaletteGenerator),
@@ -583,6 +594,26 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn avatar_stack_examples_show_their_counts_and_badges() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("avatar_stack") {
+            let snippet = source("avatar_stack", Some(story.id)).unwrap();
+            assert!(lines.insert(snippet.line), "{}", story.id);
+            assert!(snippet.entry.contains("AvatarStack::from_avatars"));
+            let setting = match story.id {
+                "default" => "portraits(22, cx)",
+                "single-item" => "portraits(1, cx)",
+                "more-button" => "portraits(6, cx)",
+                "total" => ".total(12)",
+                "more-button-omit" => ".max(3)",
+                "custom-more-button" => ".render_more(",
+                _ => panic!("missing avatar stack example {}", story.id),
+            };
+            assert!(snippet.entry.contains(setting), "{}", story.id);
+        }
     }
 
     #[test]
