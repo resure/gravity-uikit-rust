@@ -412,12 +412,62 @@ mod tests {
         assert_eq!(clicks.get(), 0);
         assert_eq!(scroll.offset().y, bottom);
         cx.simulate_keystrokes("enter");
+        assert_eq!(clicks.get(), 1);
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
         assert_eq!(clicks.get(), 1);
         cx.simulate_keystrokes("up");
         assert_eq!(scroll.offset().y, bottom + px(40.));
+    }
+
+    #[gpui::test]
+    fn enter_release_does_not_follow_focus_to_a_breadcrumb(cx: &mut gpui::TestAppContext) {
+        struct Trail(ScrollHandle, Rc<Cell<usize>>);
+
+        impl Render for Trail {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let clicks = self.1.clone();
+                let navigation = clicks.clone();
+                ScrollContainer::new("panel")
+                    .height(px(100.0))
+                    .with_scroll_handle(self.0.clone())
+                    .child(
+                        crate::Link::new("help")
+                            .child("Help")
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+                    .child(
+                        crate::Breadcrumbs::new("trail")
+                            .item(crate::BreadcrumbItem::new("Root"))
+                            .item(crate::BreadcrumbItem::new("Page"))
+                            .on_action(move |_, _, _| navigation.set(navigation.get() + 10)),
+                    )
+                    .child(div().h(px(300.0)).flex_none())
+            }
+        }
+
+        cx.update(crate::init);
+        let scroll = ScrollHandle::new();
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Trail(scroll.clone(), clicks.clone()));
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.focus_next());
+            cx.run_until_parked();
+        };
+        tab(cx);
+        tab(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(clicks.get(), 1);
+        tab(cx);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(clicks.get(), 1);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(clicks.get(), 11);
+        cx.simulate_keystrokes("space");
+        assert_eq!(scroll.offset().y, px(-87.5));
     }
 
     #[gpui::test]

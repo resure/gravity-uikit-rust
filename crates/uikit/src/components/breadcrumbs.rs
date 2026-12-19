@@ -645,14 +645,20 @@ impl Breadcrumbs {
             let activate = self.activation(index);
             let hover = theme.color.text_link_hover;
             link = keyboard_focus_ring(
-                link.cursor_pointer()
-                    .track_focus(&handle)
-                    .hover(move |style| style.text_color(hover))
-                    .on_click(move |event, window, cx| {
+                crate::styling::on_activation(
+                    link.cursor_pointer()
+                        .key_context(super::link::LINK_CONTEXT)
+                        .track_focus(&handle)
+                        .hover(move |style| style.text_color(hover)),
+                    Some(&handle),
+                    Default::default(),
+                    window,
+                    Rc::new(move |event, window, cx| {
                         if is_link_activation(event, window, cx) {
                             activate(event, window, cx);
                         }
                     }),
+                ),
                 &handle,
                 theme.color.line_focus,
                 px(0.0),

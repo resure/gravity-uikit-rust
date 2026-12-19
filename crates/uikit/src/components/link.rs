@@ -11,12 +11,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::selectable_text::{is_link_activation, selectable_plain_text};
-use crate::styling::{FocusReveal, keyboard_focus_ring};
+use crate::styling::{ClickHandler, FocusReveal, keyboard_focus_ring};
 use crate::theme::{ActiveTheme, Theme, direction};
 
 /// The colour of a link, mirroring Gravity's `view` prop.
@@ -63,8 +62,6 @@ impl LinkView {
 }
 
 pub(crate) const LINK_CONTEXT: &str = "GravityLink";
-
-type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// A Gravity text link.
 ///
@@ -236,19 +233,25 @@ impl RenderOnce for Link {
             root = root.underline();
         }
         if href.is_some() || on_click.is_some() {
-            root = root.on_click(move |event, window, cx| {
-                if !is_link_activation(event, window, cx) {
-                    return;
-                }
-                if let Some(handler) = &on_click {
-                    handler(event, window, cx);
-                }
-                if !window.default_prevented()
-                    && let Some(href) = &href
-                {
-                    cx.open_url(href.as_ref());
-                }
-            });
+            root = crate::styling::on_activation(
+                root,
+                focus.as_ref().map(|(handle, _)| handle),
+                Default::default(),
+                window,
+                Rc::new(move |event, window, cx| {
+                    if !is_link_activation(event, window, cx) {
+                        return;
+                    }
+                    if let Some(handler) = &on_click {
+                        handler(event, window, cx);
+                    }
+                    if !window.default_prevented()
+                        && let Some(href) = &href
+                    {
+                        cx.open_url(href.as_ref());
+                    }
+                }),
+            );
         }
         root.when_some(focus, |root, (handle, reveal)| {
             let root = reveal.reveal(root, Some(&handle), window, cx);

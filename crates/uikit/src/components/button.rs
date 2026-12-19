@@ -23,7 +23,7 @@ use crate::components::overlay::OverlayEasing;
 use crate::icons::{Icon, IconName};
 use crate::selectable_text::is_link_activation;
 use crate::styling::{
-    ColorMotion, CornerRadii, RoundCorners as _, keyboard_focus_ring_scaled,
+    ClickHandler, ColorMotion, CornerRadii, RoundCorners as _, keyboard_focus_ring_scaled,
     keyboard_focus_visible, keyed_focus_handle, pointer_focus, scale_from_center,
 };
 use crate::theme::{ActiveTheme, Direction, Theme, control_heights, direction};
@@ -445,7 +445,6 @@ impl From<Icon> for Box<ButtonIcon> {
     }
 }
 
-type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1434,41 +1433,13 @@ impl RenderOnce for Button {
                 on_click
             };
             if let Some(handler) = activate {
-                if focus_handle
-                    .as_ref()
-                    .is_some_and(|focus| focus.is_focused(window))
-                {
-                    let bounds = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
-                    let measured = bounds.clone();
-                    let enter = handler.clone();
-                    root = root
-                        .child(
-                            canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
-                                .absolute()
-                                .top(-layout_border.top)
-                                .bottom(-layout_border.bottom)
-                                .left(-layout_border.left)
-                                .right(-layout_border.right),
-                        )
-                        .on_key_down(move |event, window, cx| {
-                            if event.keystroke.key == "enter"
-                                && !event.keystroke.modifiers.modified()
-                                && !event.is_held
-                                && !window.default_prevented()
-                            {
-                                let click = ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-                                    button: gpui::KeyboardButton::Enter,
-                                    bounds: bounds.get(),
-                                });
-                                enter(&click, window, cx);
-                            }
-                        });
-                }
-                root = root.on_click(move |event, window, cx| {
-                    if !matches!(event, ClickEvent::Keyboard(key) if key.button == gpui::KeyboardButton::Enter) {
-                        handler(event, window, cx);
-                    }
-                });
+                root = crate::styling::on_activation(
+                    root,
+                    focus_handle.as_ref(),
+                    layout_border,
+                    window,
+                    handler,
+                );
             }
         } else {
             root = root.cursor_default();

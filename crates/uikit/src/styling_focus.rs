@@ -1,8 +1,9 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, rc::Rc};
 
 use gpui::{
-    App, BorderStyle, Corners, DispatchPhase, FocusHandle, Global, Hsla, InteractiveElement,
-    MouseDownEvent, ParentElement, Pixels, Styled, Window, WindowId, canvas, px, quad,
+    App, BorderStyle, ClickEvent, Corners, DispatchPhase, Div, Edges, FocusHandle, Global, Hsla,
+    InteractiveElement, MouseDownEvent, ParentElement, Pixels, Stateful,
+    StatefulInteractiveElement, Styled, Window, WindowId, canvas, px, quad,
 };
 
 use super::scale_from_center;
@@ -86,6 +87,50 @@ impl FocusReveal {
             .inset_0(),
         )
     }
+}
+
+pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+pub(crate) fn on_activation(
+    mut root: Stateful<Div>,
+    focus: Option<&FocusHandle>,
+    border: Edges<Pixels>,
+    window: &Window,
+    handler: ClickHandler,
+) -> Stateful<Div> {
+    if focus.is_some_and(|focus| focus.is_focused(window)) {
+        let bounds = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+        let measured = bounds.clone();
+        let enter = handler.clone();
+        root = root
+            .child(
+                canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .top(-border.top)
+                    .bottom(-border.bottom)
+                    .left(-border.left)
+                    .right(-border.right),
+            )
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.key == "enter"
+                    && !event.keystroke.modifiers.modified()
+                    && !event.is_held
+                    && !window.default_prevented()
+                {
+                    let click = ClickEvent::Keyboard(gpui::KeyboardClickEvent {
+                        button: gpui::KeyboardButton::Enter,
+                        bounds: bounds.get(),
+                    });
+                    enter(&click, window, cx);
+                }
+            });
+    }
+    root.on_click(move |event, window, cx| {
+        if !matches!(event, ClickEvent::Keyboard(key) if key.button == gpui::KeyboardButton::Enter)
+        {
+            handler(event, window, cx);
+        }
+    })
 }
 
 pub fn keyboard_focus_ring<T>(
