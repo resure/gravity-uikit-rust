@@ -713,6 +713,15 @@ impl SelectVirtualization {
 }
 
 impl SelectState {
+    fn show(&mut self, cx: &mut App) {
+        if self.closing_on_mobile.is_some() {
+            self.close(None);
+            self.input.update(cx, |input, cx| input.set_value("", cx));
+        }
+        self.open_width = self.trigger_bounds.get().size.width;
+        self.open = true;
+    }
+
     fn close(&mut self, closing_on_mobile: Option<bool>) {
         self.open = false;
         self.loading_visible.set(false);
@@ -768,8 +777,7 @@ struct SelectCustomization {
 
 /// A Gravity select: a control with a popup list of options.
 ///
-/// The selection can be controlled with `value` and `on_change`. The open state and filter are
-/// internal.
+/// The selection and visibility can be controlled independently with `value` and `open`.
 #[derive(IntoElement)]
 pub struct Select {
     id: SharedString,
@@ -798,6 +806,7 @@ pub struct Select {
     loading: bool,
     on_load_more: Option<LoadMoreHandler>,
     placement: Option<PopupPlacement>,
+    open: Option<bool>,
     default_open: bool,
     on_change: Option<SelectHandler>,
     on_open_change: Option<OpenChangeHandler>,
@@ -835,6 +844,7 @@ impl Select {
             loading: false,
             on_load_more: None,
             placement: None,
+            open: None,
             default_open: false,
             on_change: None,
             on_open_change: None,
@@ -1030,6 +1040,11 @@ impl Select {
         self
     }
 
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
     /// Starts open (only applied on the first render).
     pub fn default_open(mut self, default_open: bool) -> Self {
         self.default_open = default_open;
@@ -1045,7 +1060,7 @@ impl Select {
         self
     }
 
-    /// Called whenever the popup opens or closes.
+    /// Called when an interaction requests a change in popup visibility.
     pub fn on_open_change(
         mut self,
         handler: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -1536,6 +1551,7 @@ impl RenderOnce for Select {
             loading,
             on_load_more,
             placement,
+            open: controlled_open,
             default_open,
             on_change,
             on_open_change,
@@ -1562,7 +1578,7 @@ impl RenderOnce for Select {
             ElementId::Name(format!("{id}-select-state").into()),
             cx,
             |_, cx| SelectState {
-                open: default_open,
+                open: controlled_open.unwrap_or(default_open),
                 closing_on_mobile: None,
                 owned_value: default_value,
                 selection_range: None,
@@ -1589,6 +1605,17 @@ impl RenderOnce for Select {
             let input = state.read(cx).input.clone();
             state.update(cx, |state, _| state.close(None));
             input.update(cx, |input, cx| input.set_value("", cx));
+        }
+        if let Some(next) = controlled_open
+            && next != state.read(cx).open
+        {
+            state.update(cx, |state, cx| {
+                if next {
+                    state.show(cx);
+                } else {
+                    state.close(Some(mobile));
+                }
+            });
         }
         let (open, closing, filter, input, trigger_bounds, value) = {
             let state = state.read(cx);
@@ -1693,10 +1720,12 @@ impl RenderOnce for Select {
                 if !state.read(cx).open {
                     return;
                 }
-                state.update(cx, |state, cx| {
-                    state.close(Some(mobile));
-                    cx.notify();
-                });
+                if controlled_open.is_none() {
+                    state.update(cx, |state, cx| {
+                        state.close(Some(mobile));
+                        cx.notify();
+                    });
+                }
                 if let Some(handler) = on_open_change.as_ref() {
                     handler(false, window, cx);
                 }
@@ -1720,30 +1749,19 @@ impl RenderOnce for Select {
         };
         let open_popup = {
             let state = state.clone();
-            let input = input.clone();
             let on_open_change = on_open_change.clone();
             Rc::new(move |window: &mut Window, cx: &mut App| {
-                let (was_open, was_closing) = {
-                    let state = state.read(cx);
-                    (state.open, state.closing_on_mobile.is_some())
-                };
-                state.update(cx, |state, cx| {
-                    if was_closing {
-                        state.close(None);
-                    }
-                    if !was_open {
-                        state.open_width = state.trigger_bounds.get().size.width;
-                    }
-                    state.open = true;
-                    cx.notify();
-                });
-                if was_closing {
-                    input.update(cx, |input, cx| input.set_value("", cx));
+                if state.read(cx).open {
+                    return;
                 }
-                if !was_open {
-                    if let Some(handler) = on_open_change.as_ref() {
-                        handler(true, window, cx);
-                    }
+                if controlled_open.is_none() {
+                    state.update(cx, |state, cx| {
+                        state.show(cx);
+                        cx.notify();
+                    });
+                }
+                if let Some(handler) = on_open_change.as_ref() {
+                    handler(true, window, cx);
                 }
             })
         };
@@ -2885,6 +2903,70 @@ impl RenderOnce for Select {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn controlled_select_waits_for_visibility_changes(cx: &mut gpui::TestAppContext) {
+        #[derive(Default)]
+        struct Example {
+            open: bool,
+            requests: Vec<bool>,
+            values: Vec<SharedString>,
+        }
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Select::new("controlled")
+                        .default_open(true)
+                        .open(self.open)
+                        .options([
+                            SelectOption::new("a", "Alpha"),
+                            SelectOption::new("b", "Beta").disabled(true),
+                            SelectOption::new("c", "Gamma"),
+                        ])
+                        .on_open_change(
+                            cx.processor(|this: &mut Self, open, _, _| this.requests.push(open)),
+                        )
+                        .on_change(cx.listener(|this, values: &[SharedString], _, _| {
+                            this.values = values.to_vec()
+                        })),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (view, cx) = cx.add_window_view(|_, _| Example::default());
+        cx.update(|window, cx| window.focus_next(cx));
+        let visible = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds("select-list-controlled").is_some()
+        };
+        let set_open = |cx: &mut gpui::VisualTestContext, open| {
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.open = open;
+                    cx.notify();
+                })
+            });
+        };
+        assert!(!visible(cx));
+        cx.simulate_keystrokes("down");
+        assert!(!visible(cx));
+        set_open(cx, true);
+        assert!(visible(cx));
+        cx.simulate_keystrokes("down escape");
+        assert!(visible(cx));
+        cx.simulate_keystrokes("enter");
+        assert!(visible(cx));
+        set_open(cx, false);
+        assert!(!visible(cx));
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.requests, [true, false, false]);
+            assert_eq!(view.values, ["c"]);
+        });
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

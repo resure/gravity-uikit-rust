@@ -309,6 +309,7 @@ fn use_select_options(window: &mut Window, cx: &mut App) -> Select {
 
 #[derive(Default)]
 struct ActionSelection {
+    open: bool,
     committed: Vec<SharedString>,
     pending: Vec<SharedString>,
 }
@@ -328,6 +329,7 @@ fn action_select(
         .filterable(true)
         .filter_placeholder("")
         .multiple(true)
+        .open(state.read(cx).open)
         .value(state.read(cx).pending.clone())
         .on_change({
             let state = state.clone();
@@ -341,12 +343,13 @@ fn action_select(
         .on_open_change({
             let state = state.clone();
             move |open, _, cx| {
-                if !open {
-                    state.update(cx, |state, cx| {
+                state.update(cx, |state, cx| {
+                    state.open = open;
+                    if !open {
                         state.pending.clone_from(&state.committed);
-                        cx.notify();
-                    });
-                }
+                    }
+                    cx.notify();
+                });
             }
         })
         .render_popup({
@@ -373,6 +376,7 @@ fn action_select(
                         submit(&result, serde_json::to_string(&payload).unwrap(), cx);
                     });
                 let footer = row(cx, spacing::X2)
+                    .debug_selector(|| format!("{id}-footer"))
                     .p(spacing::X2)
                     .border_t_1()
                     .border_color(cx.theme().color.line_generic)
@@ -936,4 +940,53 @@ pub(in crate::sections) fn example(id: &'static str, window: &mut Window, cx: &m
         .gap(spacing::X1)
         .child(Text::new(title).variant(TextVariant::Subheader3))
         .child(content)
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn action_select_only_submits_applied_changes(cx: &mut gpui::TestAppContext) {
+    struct Story(Entity<Option<String>>);
+    impl gpui::Render for Story {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(action_select("actions", true, self.0.clone(), window, cx))
+        }
+    }
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    cx.update(|cx| {
+        gravity_uikit::set_motion_preference(cx, gravity_uikit::MotionPreference::Reduced)
+    });
+    let (story, cx) = cx.add_window_view(|_, cx| Story(cx.new(|_| None)));
+    cx.simulate_resize(gpui::size(px(640.), px(640.)));
+    cx.run_until_parked();
+    let click = |cx: &mut gpui::VisualTestContext, position| {
+        cx.simulate_click(position, Default::default());
+        cx.run_until_parked();
+    };
+    for apply in [false, true] {
+        let trigger = cx.debug_bounds("select-control-actions").unwrap().center();
+        click(cx, trigger);
+        let option = cx.debug_bounds("select-option-val2").unwrap().center();
+        click(cx, option);
+        let footer = cx.debug_bounds("actions-footer").unwrap();
+        let x = if apply {
+            footer.right() - px(48.)
+        } else {
+            footer.left() + px(48.)
+        };
+        click(cx, gpui::point(x, footer.center().y));
+        assert!(cx.debug_bounds("actions-footer").is_none());
+        cx.update(|_, cx| {
+            assert_eq!(
+                story.read(cx).0.read(cx).as_deref(),
+                apply.then_some(r#"["val2"]"#)
+            )
+        });
+    }
 }
