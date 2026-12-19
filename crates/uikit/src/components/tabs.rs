@@ -354,6 +354,35 @@ struct TabsScroll {
     rtl: Option<bool>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct TabLayout {
+    left: Pixels,
+    width: Pixels,
+    viewport: Pixels,
+    overflow: Pixels,
+}
+
+impl TabLayout {
+    fn needs_reveal(self, previous: Option<Self>, changed: bool, offset: Pixels) -> bool {
+        if !changed && previous == Some(self) {
+            return false;
+        }
+        let left = self.left + offset;
+        left < Pixels::ZERO || left + self.width > self.viewport
+    }
+}
+
+fn tab_layout(scroll: &ScrollHandle, index: usize) -> Option<TabLayout> {
+    let tab = scroll.bounds_for_item(index)?;
+    let viewport = scroll.bounds();
+    Some(TabLayout {
+        left: tab.left() - viewport.left(),
+        width: tab.size.width,
+        viewport: viewport.size.width,
+        overflow: scroll.max_offset().width,
+    })
+}
+
 impl Tabs {
     fn render_strip(self, more: Option<TabsMore>, window: &mut Window, cx: &mut App) -> Div {
         let theme = cx.theme().clone();
@@ -403,30 +432,22 @@ impl Tabs {
             let scroll_id = ElementId::Name(format!("{id}-scroll").into());
             let state = window.use_keyed_state(scroll_id, cx, |_, _| TabsScroll::default());
             let focused_id = focused_index.map(|index| items[index].id.clone());
-            let scroll = state.update(cx, |state, cx| {
-                let direction_changed = state.rtl != Some(rtl);
-                let focus_changed = state.focused != focused_id;
-                if (direction_changed || focus_changed)
-                    && let Some(index) = focused_index
-                {
-                    let physical_index = if rtl_scroll {
+            let scroll = state.update(cx, |state, _| {
+                let changed = state.rtl != Some(rtl) || state.focused != focused_id;
+                let reveal = focused_index.map(|index| {
+                    let physical = if rtl_scroll {
                         items.len() - index
                     } else {
                         index
                     };
-                    if direction_changed {
-                        let scroll = state.handle.clone();
-                        window.defer(cx, move |window, _| {
-                            scroll.scroll_to_item(physical_index);
-                            window.refresh();
-                        });
-                    } else {
-                        state.handle.scroll_to_item(physical_index);
+                    if changed && state.rtl == Some(rtl) {
+                        state.handle.scroll_to_item(physical);
                     }
-                }
+                    (physical, changed, tab_layout(&state.handle, physical))
+                });
                 state.rtl = Some(rtl);
                 state.focused = focused_id;
-                (state.handle.clone(), state.scrollbar.clone())
+                (state.handle.clone(), state.scrollbar.clone(), reveal)
             });
             Some(scroll)
         } else {
@@ -450,7 +471,7 @@ impl Tabs {
             .items_end()
             .gap_x(item_gap);
         list = match &scroll {
-            Some((handle, _)) => list.w_full().flex_nowrap().track_scroll(handle),
+            Some((handle, _, _)) => list.w_full().flex_nowrap().track_scroll(handle),
             None if overflow == TabsOverflow::Collapse => list.flex_nowrap(),
             None => list.flex_wrap(),
         };
@@ -582,9 +603,27 @@ impl Tabs {
         }
 
         list = list.when_some(more, |list, more| list.child(more));
-        let list = if let Some((handle, scrollbar)) = scroll {
+        let list = if let Some((handle, scrollbar, reveal)) = scroll {
             scrollbar
                 .wrap(list, &handle, &theme, direction)
+                .when_some(reveal, |strip, (index, changed, previous)| {
+                    strip.child(
+                        gpui::canvas(
+                            move |_, window, cx| {
+                                let Some(layout) = tab_layout(&handle, index) else {
+                                    return;
+                                };
+                                if layout.needs_reveal(previous, changed, handle.offset().x) {
+                                    handle.scroll_to_item(index);
+                                    window.defer(cx, |window, _| window.refresh());
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_0(),
+                    )
+                })
                 .into_any_element()
         } else {
             list.into_any_element()
@@ -1040,6 +1079,31 @@ impl TabsMore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_tab_follows_layout_changes_but_allows_manual_scrolling() {
+        let wide = TabLayout {
+            left: px(409.),
+            width: px(58.),
+            viewport: px(580.),
+            overflow: px(0.),
+        };
+        let narrow = TabLayout {
+            viewport: px(190.),
+            overflow: px(277.),
+            ..wide
+        };
+        assert!(narrow.needs_reveal(Some(wide), false, px(0.)));
+        assert!(!narrow.needs_reveal(Some(wide), false, px(-277.)));
+        assert!(!narrow.needs_reveal(Some(narrow), false, px(0.)));
+        assert!(narrow.needs_reveal(Some(narrow), true, px(0.)));
+        let mirrored = TabLayout {
+            left: px(0.),
+            ..narrow
+        };
+        assert!(mirrored.needs_reveal(Some(wide), false, px(-277.)));
+        assert!(!mirrored.needs_reveal(Some(wide), false, px(0.)));
+    }
 
     #[test]
     fn collapse_keeps_selected_tab_with_its_real_width() {
