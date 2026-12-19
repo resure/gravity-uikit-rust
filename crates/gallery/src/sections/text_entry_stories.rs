@@ -4,8 +4,7 @@ use std::hash::BuildHasher;
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, Entity, FontWeight, IntoElement, Pixels, WeakEntity, Window, div,
-    prelude::*, px,
+    App, Div, Entity, FontWeight, IntoElement, Pixels, WeakEntity, Window, div, prelude::*, px,
 };
 use gravity_uikit::prelude::*;
 use gravity_uikit::styling::CornerRadii;
@@ -71,16 +70,6 @@ const SIZES: [TextInputSize; 4] = [
     TextInputSize::Xl,
 ];
 
-fn editor(id: &str, initial: &str, window: &mut Window, cx: &mut App) -> Entity<TextInputState> {
-    let key = ElementId::Name(format!("{id}-editor").into());
-    window
-        .use_keyed_state(key, cx, |_, cx| {
-            cx.new(|cx| TextInputState::new(cx, initial))
-        })
-        .read(cx)
-        .clone()
-}
-
 struct Fields<'a> {
     window: &'a mut Window,
     cx: &'a mut App,
@@ -119,7 +108,7 @@ impl<'a> Fields<'a> {
     }
 
     fn text(&mut self, id: &str, value: Option<&str>) -> TextInput {
-        let state = editor(id, value.unwrap_or(""), self.window, self.cx);
+        let state = TextInputState::keyed(id, value.unwrap_or(""), self.window, self.cx);
         let input = TextInput::new(id.to_owned(), state.clone());
         match value {
             Some(_) => input,
@@ -128,7 +117,7 @@ impl<'a> Fields<'a> {
     }
 
     fn area(&mut self, id: &str, value: Option<&str>) -> TextArea {
-        let state = editor(id, value.unwrap_or(""), self.window, self.cx);
+        let state = TextInputState::keyed(id, value.unwrap_or(""), self.window, self.cx);
         let input = TextArea::new(id.to_owned(), state.clone());
         match value {
             Some(_) => input,
@@ -435,12 +424,14 @@ fn error_accessories(fields: &mut Fields<'_>, name: &str, inside: bool) -> Div {
     )
 }
 
+fn default_input(window: &mut Window, cx: &mut App) -> TextInput {
+    let state = TextInputState::keyed("text-input-default", "", window, cx);
+    TextInput::new("text-input-default", state)
+}
+
 pub(super) fn text_input_example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
     if id == "default" {
-        return div().child(TextInput::new(
-            "text-input-default",
-            editor("text-input-default", "", window, cx),
-        ));
+        return div().child(default_input(window, cx));
     }
     let mut fields = Fields::new(window, cx);
     if id == "custom-theme" {
@@ -578,25 +569,27 @@ fn area_theme_column(
     result
 }
 
+fn default_area(window: &mut Window, cx: &mut App) -> TextArea {
+    let state = TextInputState::keyed("textarea-default", "", window, cx);
+    TextArea::new("textarea-default", state)
+}
+
+fn inside_disclosure(window: &mut Window, cx: &mut App) -> Disclosure {
+    let state = TextInputState::keyed(
+        "textarea-inside",
+        "first line\nsecond line\nthird line",
+        window,
+        cx,
+    );
+    Disclosure::new("textarea-disclosure")
+        .summary("TextArea inside")
+        .child(TextArea::new("textarea-inside", state))
+}
+
 pub(super) fn text_area_example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
     match id {
-        "default" => div().child(TextArea::new(
-            "textarea-default",
-            editor("textarea-default", "", window, cx),
-        )),
-        "inside-disclosure" => div().child(
-            Disclosure::new("textarea-disclosure")
-                .summary("TextArea inside")
-                .child(TextArea::new(
-                    "textarea-inside",
-                    editor(
-                        "textarea-inside",
-                        "first line\nsecond line\nthird line",
-                        window,
-                        cx,
-                    ),
-                )),
-        ),
+        "default" => div().child(default_area(window, cx)),
+        "inside-disclosure" => div().child(inside_disclosure(window, cx)),
         "showcase" => area_showcase(&mut Fields::new(window, cx)),
         "custom-theme" => {
             let mut fields = Fields::new(window, cx);
@@ -610,39 +603,46 @@ pub(super) fn text_area_example(id: &'static str, window: &mut Window, cx: &mut 
 }
 
 pub(super) fn password_example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
-    let state = editor(id, "", window, cx);
-    let control = PasswordInput::new(id, state.clone());
     match id {
-        "default" => div().child(control),
-        "with-generate-random-value" => {
-            let rtl = gravity_uikit::theme::direction(cx).is_rtl();
-            h_flex()
-                .items_start()
-                .gap(px(8.0))
-                .when(rtl, Styled::flex_row_reverse)
-                .child(div().flex_1().min_w_0().child(control))
-                .child(
-                    Button::new("generate-password-value")
-                        .label("Generate random value")
-                        .on_click(move |_, _, cx| {
-                            let alphabet =
-                                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-                            let random = RandomState::new();
-                            let value = (0..alphabet.len())
-                                .map(|index| {
-                                    alphabet
-                                        [(random.hash_one(index) % alphabet.len() as u64) as usize]
-                                        as char
-                                })
-                                .collect::<String>();
-                            state.update(cx, |state, cx| {
-                                let revealed = state.password_revealed();
-                                state.set_value(value, cx);
-                                state.set_password_revealed(revealed, cx);
-                            });
-                        }),
-                )
-        }
+        "default" => div().child(default_password(window, cx)),
+        "with-generate-random-value" => password_with_generator(window, cx),
         _ => unreachable!(),
     }
+}
+
+fn default_password(window: &mut Window, cx: &mut App) -> PasswordInput {
+    let state = TextInputState::keyed("default", "", window, cx);
+    PasswordInput::new("default", state)
+}
+
+fn password_with_generator(window: &mut Window, cx: &mut App) -> Div {
+    let id = "with-generate-random-value";
+    let state = TextInputState::keyed(id, "", window, cx);
+    let control = PasswordInput::new(id, state.clone());
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+    h_flex()
+        .items_start()
+        .gap(px(8.0))
+        .when(rtl, Styled::flex_row_reverse)
+        .child(div().flex_1().min_w_0().child(control))
+        .child(
+            Button::new("generate-password-value")
+                .label("Generate random value")
+                .on_click(move |_, _, cx| {
+                    let alphabet =
+                        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+                    let random = RandomState::new();
+                    let value = (0..alphabet.len())
+                        .map(|index| {
+                            alphabet[(random.hash_one(index) % alphabet.len() as u64) as usize]
+                                as char
+                        })
+                        .collect::<String>();
+                    state.update(cx, |state, cx| {
+                        let revealed = state.password_revealed();
+                        state.set_value(value, cx);
+                        state.set_password_revealed(revealed, cx);
+                    });
+                }),
+        )
 }

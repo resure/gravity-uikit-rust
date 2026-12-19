@@ -100,6 +100,13 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("tabs", Some(_)) => {
             example_file!("tab_stories", Some("impl Render for TabStory"), "render")
         }
+        ("text_input", Some("default")) => example_file!("text_entry_stories", "default_input"),
+        ("text_area", Some("inside-disclosure")) => {
+            example_file!("text_entry_stories", "inside_disclosure")
+        }
+        ("password_input", Some("with-generate-random-value")) => {
+            example_file!("text_entry_stories", "password_with_generator")
+        }
         ("text_input", Some("custom-theme")) => {
             example_file!("text_entry_stories", "showcase_states")
         }
@@ -225,7 +232,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             )
         }
         ("palette", _) => example_file!("palette", function),
-        ("password_input", _) => example_file!("text_entry_stories", "password_example"),
+        ("password_input", _) => example_file!("text_entry_stories", "default_password"),
         ("pin_input", Some(_)) => example_file!("pin_input", "example"),
         ("pin_input", None) => render_example!("pin_input", PinInputDemo),
         ("placeholder_container", _) => example_file!("placeholder_container", function),
@@ -258,7 +265,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         }
         ("text", _) => example_file!("text", "example"),
         ("text-wrapping", _) => example_file!("typography", "wrapping_section"),
-        ("text_area", _) => example_file!("text_entry_stories", "text_area_example"),
+        ("text_area", _) => example_file!("text_entry_stories", "default_area"),
         ("text_input", None) => render_example!("text_input", TextInputDemo),
         ("theme_provider", Some(_)) => render_example!("theme_provider", ScopedStory),
         ("theme_provider", None) => render_example!("theme_provider", ThemeDemo),
@@ -395,7 +402,7 @@ mod tests {
                 "text_input",
                 Some("default"),
                 "text_entry_stories.rs",
-                "fn text_input_example(",
+                "fn default_input(",
             ),
             ("text_input", None, "text_input.rs", "fn render("),
             (
@@ -496,6 +503,28 @@ mod tests {
                 };
                 assert!(source.entry.contains(expected), "{}", source.entry);
             }
+        }
+    }
+
+    #[test]
+    fn editor_examples_show_state_initialization() {
+        for (section, id, builder) in [
+            ("text_input", "default", "TextInput::new"),
+            ("text_area", "default", "TextArea::new"),
+            ("text_area", "inside-disclosure", "Disclosure::new"),
+            ("password_input", "default", "PasswordInput::new"),
+            (
+                "password_input",
+                "with-generate-random-value",
+                ".set_value(",
+            ),
+        ] {
+            let source = source(section, Some(id)).unwrap();
+            assert!(
+                source.entry.contains("TextInputState::keyed") && source.entry.contains(builder),
+                "{section}/{id}"
+            );
+            assert!(!source.entry.contains("match id"));
         }
     }
 

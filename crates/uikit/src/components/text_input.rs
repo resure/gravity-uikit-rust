@@ -2074,6 +2074,20 @@ impl TextInputState {
         }
     }
 
+    pub fn keyed(
+        id: &str,
+        initial: impl Into<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let key = ElementId::Name(format!("{id}-editor").into());
+        // Observe the holder so editor notifications don't invalidate the enclosing view.
+        window
+            .use_keyed_state(key, cx, |_, cx| cx.new(|cx| Self::new(cx, initial)))
+            .read(cx)
+            .clone()
+    }
+
     /// A new empty state.
     pub fn empty(cx: &mut Context<Self>) -> Self {
         Self::new(cx, "")
@@ -5379,6 +5393,40 @@ impl PasswordInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn keyed_editors_retain_independent_values_across_renders(cx: &mut gpui::TestAppContext) {
+        struct Form {
+            fields: Vec<Entity<TextInputState>>,
+        }
+        impl Render for Form {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.fields = ["name", "notes"]
+                    .map(|id| TextInputState::keyed(id, "initial", window, cx))
+                    .into();
+                div()
+                    .child(TextInput::new("name", self.fields[0].clone()))
+                    .child(TextArea::new("notes", self.fields[1].clone()))
+            }
+        }
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (form, cx) = cx.add_window_view(|_, _| Form { fields: Vec::new() });
+        let name = cx.update(|_, cx| form.read(cx).fields[0].clone());
+        cx.update(|window, cx| {
+            name.update(cx, |state, cx| state.set_value("edited", cx));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let fields = &form.read(cx).fields;
+            assert_eq!(fields[0], name);
+            assert_eq!(fields[0].read(cx).value(), "edited");
+            assert_eq!(fields[1].read(cx).value(), "initial");
+        });
+    }
 
     struct InputForm {
         rows: usize,
