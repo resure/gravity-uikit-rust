@@ -7,7 +7,7 @@ use gpui::{
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::typography::ellipsized_text;
-use gravity_uikit::{LabelTheme, TabItem, Tabs, TabsOverflow};
+use gravity_uikit::{LabelTheme, Tabs, TabsOverflow};
 
 use super::{RichTabTitle, TITLES, default_items};
 use crate::sections::ExampleInfo;
@@ -71,72 +71,147 @@ impl Render for CustomComponent {
     }
 }
 
+fn default_tabs(cx: &Context<TabStory>) -> Tabs {
+    Tabs::new("tab-story-default")
+        .items(default_items())
+        .on_change(cx.listener(|this, id: &SharedString, _, cx| {
+            this.active = id.clone();
+            cx.notify();
+        }))
+}
+
+fn activate_on_focus_tabs() -> Tabs {
+    Tabs::new("tab-story-activate-on-focus")
+        .items(default_items())
+        .activate_on_focus(true)
+}
+
+fn icon_tabs() -> Tabs {
+    Tabs::new("tab-story-icon").items(
+        default_items()
+            .into_iter()
+            .map(|item| item.icon(IconName::Flame).icon_size(px(18.0))),
+    )
+}
+
+fn counter_tabs() -> Tabs {
+    Tabs::new("tab-story-counter").items(
+        default_items()
+            .into_iter()
+            .zip([3, 1, 2, 3, 5])
+            .map(|(item, count)| item.counter_value(count)),
+    )
+}
+
+fn label_tabs() -> Tabs {
+    Tabs::new("tab-story-label").items(default_items().into_iter().map(|item| {
+        match item.id().as_ref() {
+            "first" => item.label("Normal", LabelTheme::Normal),
+            "disabled" => item.label("Danger", LabelTheme::Danger),
+            _ => item.label("Warning", LabelTheme::Warning),
+        }
+    }))
+}
+
+fn custom_width_tabs() -> Tabs {
+    Tabs::new("tab-story-custom-width")
+        .items(default_items().into_iter().map(|item| item.width(px(50.0))))
+}
+
+fn custom_children_tabs(cx: &mut Context<TabStory>) -> Tabs {
+    Tabs::new("tab-story-custom-children").items(
+        default_items()
+            .into_iter()
+            .zip(TITLES.iter())
+            .map(|(item, &(_, title))| item.content_view(cx.new(|_| RichTabTitle(title)))),
+    )
+}
+
+fn tooltip_wrap_tabs() -> Tabs {
+    Tabs::new("tab-story-tooltip-wrap").items(default_items().into_iter().map(|item| {
+        let tooltip = format!("I'm a tooltip for {}!", item.id());
+        item.tooltip(tooltip)
+    }))
+}
+
+fn custom_component_tabs(cx: &mut Context<TabStory>) -> Tabs {
+    Tabs::new("tab-story-custom-component").items(
+        default_items()
+            .into_iter()
+            .zip(TITLES.iter())
+            .map(|(item, &(_, title))| item.content_view(cx.new(|_| CustomComponent(title)))),
+    )
+}
+
 struct TabStory {
     story: &'static str,
     active: SharedString,
-    items: Vec<TabItem>,
+    tabs: Tabs,
 }
 
 impl TabStory {
     fn new(story: &'static str, cx: &mut Context<Self>) -> Self {
-        let items = default_items()
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| match story {
-                "icon" => item.icon(IconName::Flame).icon_size(px(18.0)),
-                "counter" => item.counter_value([3, 1, 2, 3, 5][index]),
-                "label" => match item.id().as_ref() {
-                    "first" => item.label("Normal", LabelTheme::Normal),
-                    "disabled" => item.label("Danger", LabelTheme::Danger),
-                    _ => item.label("Warning", LabelTheme::Warning),
-                },
-                "custom-width" => item.width(px(50.0)),
-                "custom-children" => item.content_view(cx.new(|_| RichTabTitle(TITLES[index].1))),
-                "custom-component" => {
-                    item.content_view(cx.new(|_| CustomComponent(TITLES[index].1)))
-                }
-                "tooltip-wrap" => {
-                    let tooltip = format!("I'm a tooltip for {}!", item.id());
-                    item.tooltip(tooltip)
-                }
-                _ => item,
-            })
-            .collect();
+        let tabs = match story {
+            "default" => default_tabs(cx),
+            "activate-on-focus" => activate_on_focus_tabs(),
+            "icon" => icon_tabs(),
+            "counter" => counter_tabs(),
+            "label" => label_tabs(),
+            "custom-width" => custom_width_tabs(),
+            "custom-children" => custom_children_tabs(cx),
+            "tooltip-wrap" => tooltip_wrap_tabs(),
+            "custom-component" => custom_component_tabs(cx),
+            "link" | "panels" => Tabs::new(format!("tab-story-{story}")).items(default_items()),
+            _ => unreachable!("unknown tab story {story}"),
+        };
         Self {
             story,
             active: "first".into(),
-            items,
+            tabs,
         }
     }
+
+    fn select(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        self.active = id.clone();
+        cx.notify();
+    }
+}
+
+fn link_tabs(tabs: Tabs, cx: &Context<TabStory>) -> Tabs {
+    tabs.on_change(cx.listener(|this, id: &SharedString, _, cx| {
+        this.select(id, cx);
+        let url = match id.as_ref() {
+            "active" => "https://gravity-ui.com/components",
+            _ => "https://gravity-ui.com",
+        };
+        cx.open_url(url);
+    }))
+}
+
+fn panel_tabs(tabs: Tabs, active: &SharedString) -> impl IntoElement {
+    v_flex().w_full().child(tabs).child(
+        div()
+            .mt(px(10.0))
+            .child(Text::new(format!("Content of {active} tab panel"))),
+    )
 }
 
 impl Render for TabStory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = Tabs::new(format!("tab-story-{}", self.story))
-            .active(self.active.clone())
-            .items(self.items.clone())
-            .activate_on_focus(self.story == "activate-on-focus")
-            .on_change(cx.listener(|this, id: &SharedString, _, cx| {
-                this.active = id.clone();
-                cx.notify();
-                if this.story == "link" {
-                    let url = match id.as_ref() {
-                        "active" => "https://gravity-ui.com/components",
-                        _ => "https://gravity-ui.com",
-                    };
-                    cx.open_url(url);
-                }
-            }));
-        v_flex()
-            .w_full()
-            .child(tabs)
-            .when(self.story == "panels", |column| {
-                column.child(
-                    div()
-                        .mt(px(10.0))
-                        .child(Text::new(format!("Content of {} tab panel", self.active))),
-                )
-            })
+        let tabs = self.tabs.clone().active(self.active.clone());
+        if self.story == "default" {
+            return tabs.into_any_element();
+        }
+        if self.story == "link" {
+            return link_tabs(tabs, cx).into_any_element();
+        }
+        let tabs =
+            tabs.on_change(cx.listener(|this, id: &SharedString, _, cx| this.select(id, cx)));
+        if self.story == "panels" {
+            panel_tabs(tabs, &self.active).into_any_element()
+        } else {
+            tabs.into_any_element()
+        }
     }
 }
 

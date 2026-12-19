@@ -246,7 +246,7 @@ type ChangeHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
 ///     .on_change(|_, _, _| {})
 /// # }
 /// ```
-#[derive(IntoElement)]
+#[derive(Clone, IntoElement)]
 pub struct Tabs {
     id: SharedString,
     items: Vec<TabItem>,

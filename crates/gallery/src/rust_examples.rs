@@ -97,9 +97,19 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("tabs", Some("content-overflow")) => {
             example_file!("tab_stories", Some("impl OverflowStory"), "tab_lists")
         }
-        ("tabs", Some(_)) => {
-            example_file!("tab_stories", Some("impl Render for TabStory"), "render")
+        ("tabs", Some("default")) => example_file!("tab_stories", "default_tabs"),
+        ("tabs", Some("activate-on-focus")) => {
+            example_file!("tab_stories", "activate_on_focus_tabs")
         }
+        ("tabs", Some("icon")) => example_file!("tab_stories", "icon_tabs"),
+        ("tabs", Some("counter")) => example_file!("tab_stories", "counter_tabs"),
+        ("tabs", Some("label")) => example_file!("tab_stories", "label_tabs"),
+        ("tabs", Some("custom-width")) => example_file!("tab_stories", "custom_width_tabs"),
+        ("tabs", Some("custom-children")) => example_file!("tab_stories", "custom_children_tabs"),
+        ("tabs", Some("tooltip-wrap")) => example_file!("tab_stories", "tooltip_wrap_tabs"),
+        ("tabs", Some("custom-component")) => example_file!("tab_stories", "custom_component_tabs"),
+        ("tabs", Some("link")) => example_file!("tab_stories", "link_tabs"),
+        ("tabs", Some("panels")) => example_file!("tab_stories", "panel_tabs"),
         ("text_input", Some("default")) => example_file!("text_entry_stories", "default_input"),
         ("text_area", Some("inside-disclosure")) => {
             example_file!("text_entry_stories", "inside_disclosure")
@@ -361,6 +371,30 @@ mod tests {
     struct Route {
         section: String,
         example: Option<String>,
+    }
+
+    #[test]
+    fn tab_examples_show_their_own_configuration() {
+        let cases = [
+            ("default", "Tabs::new"),
+            ("activate-on-focus", ".activate_on_focus(true)"),
+            ("icon", "IconName::Flame"),
+            ("counter", "counter_value"),
+            ("label", "LabelTheme::Danger"),
+            ("custom-width", ".width(px(50.0))"),
+            ("custom-children", "RichTabTitle"),
+            ("tooltip-wrap", ".tooltip("),
+            ("custom-component", "CustomComponent"),
+            ("link", "cx.open_url"),
+            ("panels", "tab panel"),
+            ("content-overflow", "TabsOverflow::Scroll"),
+        ];
+        assert_eq!(cases.len(), sections::examples("tabs").len());
+        for (story, setting) in cases {
+            let example = source("tabs", Some(story)).unwrap();
+            assert!(example.entry.contains(setting), "{story}");
+            assert_ne!(example.entry, example.text);
+        }
     }
 
     #[test]
