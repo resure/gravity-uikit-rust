@@ -583,6 +583,7 @@ fn inside_disclosure(window: &mut Window, cx: &mut App) -> Disclosure {
     );
     Disclosure::new("textarea-disclosure")
         .summary("TextArea inside")
+        .keep_mounted(true)
         .child(TextArea::new("textarea-inside", state))
 }
 
@@ -645,4 +646,71 @@ fn password_with_generator(window: &mut Window, cx: &mut App) -> Div {
                     });
                 }),
         )
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn disclosure_editor_retains_edits_when_reopened(cx: &mut gpui::TestAppContext) {
+    struct Page;
+    impl Render for Page {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            v_flex()
+                .w(px(260.))
+                .child(inside_disclosure(window, cx))
+                .child(div().h(px(1.)).debug_selector(|| "after-editor".into()))
+        }
+    }
+    cx.update(|cx| {
+        gravity_uikit::init(cx);
+        gravity_uikit::text_input::init(cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Page);
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    let advance = |cx: &mut gpui::VisualTestContext, ms| {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    #[cfg(debug_assertions)]
+    let collapsed = cx.debug_bounds("after-editor").unwrap().top();
+    for expected in ["first line\nsecond line\nthird line", "draft"] {
+        cx.simulate_keystrokes("enter");
+        advance(cx, 200);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(expected));
+        cx.simulate_keystrokes("d r a f t");
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        #[cfg(debug_assertions)]
+        let expanded = cx.debug_bounds("after-editor").unwrap().top();
+        #[cfg(debug_assertions)]
+        assert!(expanded > collapsed);
+        cx.simulate_keystrokes("enter");
+        advance(cx, 50);
+        #[cfg(debug_assertions)]
+        assert_eq!(cx.debug_bounds("after-editor").unwrap().top(), expanded);
+        advance(cx, 50);
+        #[cfg(debug_assertions)]
+        assert_eq!(cx.debug_bounds("after-editor").unwrap().top(), collapsed);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            assert!(
+                !window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("TextArea"))
+            )
+        });
+    }
 }

@@ -309,8 +309,12 @@ impl RenderOnce for Disclosure {
                 started: None,
             },
         );
-        let (opacity, fading) = visibility.update(cx, |fade, _| {
-            fade.update(expanded, !disable_transition, Instant::now())
+        let (opacity, fading) = visibility.update(cx, |fade, cx| {
+            fade.update(
+                expanded,
+                !disable_transition,
+                cx.background_executor().now(),
+            )
         });
         if fading {
             window.request_animation_frame();
