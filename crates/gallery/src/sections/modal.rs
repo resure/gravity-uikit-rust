@@ -50,25 +50,54 @@ struct ModalDemo {
     workspace: Vec<SharedString>,
 }
 
+fn content_width(window: &Window, cx: &App) -> Pixels {
+    let width = window.viewport_size().width;
+    if gravity_uikit::theme::is_mobile(cx) {
+        width
+    } else {
+        (width - cx.theme().modal.margin * 2.).max(px(1.))
+    }
+}
+
+fn padded_content(width: Pixels) -> gpui::Div {
+    div()
+        .py(px(100.))
+        .px(((width - px(120.)) * 0.5).clamp(px(0.), px(100.)))
+}
+
 impl ModalDemo {
+    fn new() -> Self {
+        Self {
+            story: ModalStory::Default,
+            open: true,
+            popup_open: false,
+            child_open: false,
+            workspace: vec!["design".into()],
+        }
+    }
+
     fn close(&mut self) {
         self.open = false;
         self.popup_open = false;
         self.child_open = false;
     }
 
-    fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = match self.story {
+    fn title(&self) -> &'static str {
+        match self.story {
             ModalStory::Select => "Workspace settings",
             ModalStory::Instant => "Modal without transition",
             ModalStory::RetainedDraft => "Retained draft",
             ModalStory::Mobile | ModalStory::BoundedMobile => "Mobile modal",
             _ => "Project settings",
-        };
+        }
+    }
+
+    fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .debug_selector(|| "modal-settings".into())
             .gap(spacing::X3)
             .p(spacing::X6)
-            .child(Text::new(title).variant(TextVariant::Subheader3))
+            .child(Text::new(self.title()).variant(TextVariant::Subheader3))
             .when(
                 matches!(
                     self.story,
@@ -170,9 +199,9 @@ impl ModalDemo {
             )
     }
 
-    fn popup_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn popup_content(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let dismiss_popup = cx.weak_entity();
-        div().p(px(100.0)).child(
+        padded_content(width).child(
             Popup::new("modal-popup")
                 .open(self.popup_open)
                 .placement(PopupPlacement::Top)
@@ -213,10 +242,9 @@ impl ModalDemo {
             )
     }
 
-    fn nested_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn nested_content(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let close_child = cx.weak_entity();
-        div()
-            .p(px(100.0))
+        padded_content(width)
             .child(
                 Button::new("open-child-modal")
                     .label("Open modal")
@@ -267,6 +295,7 @@ impl Render for ModalDemo {
         }
 
         let close = cx.weak_entity();
+        let width = content_width(window, cx);
         let modal = Modal::new("gallery-modal")
             .open(self.open)
             .on_close(move |_, cx| {
@@ -276,10 +305,11 @@ impl Render for ModalDemo {
                 });
             });
         let modal = match self.story {
-            ModalStory::Popup => modal.child(self.popup_content(cx)),
-            ModalStory::Nested => modal.child(self.nested_content(cx)),
+            ModalStory::Popup => modal.child(self.popup_content(width, cx)),
+            ModalStory::Nested => modal.child(self.nested_content(width, cx)),
             ModalStory::NestedScroll => modal
-                .width(px(420.0))
+                .accessibility_label(self.title())
+                .width(px(420.0).min(width))
                 .height(window.viewport_size().height + px(120.0))
                 .max_height(window.viewport_size().height + px(120.0))
                 .scrollable(true)
@@ -288,7 +318,8 @@ impl Render for ModalDemo {
                 .scrollable(self.story == ModalStory::WidePanel)
                 .child(self.wide_content(window.viewport_size().width, cx)),
             _ => modal
-                .width(px(420.0))
+                .accessibility_label(self.title())
+                .width(px(420.0).min(width))
                 .when(
                     matches!(self.story, ModalStory::Mobile | ModalStory::BoundedMobile),
                     |modal| modal.mobile(true),
@@ -310,13 +341,7 @@ impl Render for ModalDemo {
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_keyed_state("section-modal", cx, |_, _| ModalDemo {
-        story: ModalStory::Default,
-        open: true,
-        popup_open: false,
-        child_open: false,
-        workspace: vec!["design".into()],
-    })
+    window.use_keyed_state("section-modal", cx, |_, _| ModalDemo::new())
 }
 
 pub(super) const EXAMPLES: &[super::ExampleInfo] = &[super::ExampleInfo {
@@ -326,14 +351,7 @@ pub(super) const EXAMPLES: &[super::ExampleInfo] = &[super::ExampleInfo {
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
     debug_assert_eq!(id, "default");
-    window.use_keyed_state("modal-default-story", cx, |_, cx| ModalStories {
-        active: None,
-        child_open: false,
-        phase: 0,
-        timer: None,
-        toaster: cx.new(|cx| ToasterHost::new(cx)),
-        next_toast: 0,
-    })
+    window.use_keyed_state("modal-default-story", cx, |_, cx| ModalStories::new(cx))
 }
 
 fn story_paragraphs() -> impl Iterator<Item = gpui::Div> {
@@ -377,6 +395,17 @@ struct ModalStories {
 }
 
 impl ModalStories {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            active: None,
+            child_open: false,
+            phase: 0,
+            timer: None,
+            toaster: cx.new(|cx| ToasterHost::new(cx)),
+            next_toast: 0,
+        }
+    }
+
     const ALL: [ModalPreview; 7] = [
         ModalPreview::Small,
         ModalPreview::Large,
@@ -418,9 +447,9 @@ impl ModalStories {
         cx.notify();
     }
 
-    fn dynamic_content(&self) -> gpui::Div {
+    fn dynamic_content(&self, width: Pixels) -> gpui::Div {
         v_flex()
-            .w(px(280.0))
+            .w(px(280.0).min(width))
             .p(px(40.0))
             .gap(spacing::X6)
             .child(Text::new("This is a dynamic modal content"))
@@ -457,6 +486,7 @@ impl ModalStories {
 
     fn modal(&self, preview: ModalPreview, window: &Window, cx: &mut Context<Self>) -> Modal {
         let close = cx.entity();
+        let width = content_width(window, cx);
         let modal = Modal::new(format!("modal-story-{}", preview.label()))
             .open(self.active == Some(preview))
             .on_close(move |_, cx| close.update(cx, Self::close));
@@ -464,9 +494,9 @@ impl ModalStories {
         match preview {
             ModalPreview::Small => modal.child(simple_content()),
             ModalPreview::Large => modal
-                .width((window.viewport_size().width - px(40.0)).max(px(1.0)))
+                .width(width)
                 .children(story_paragraphs()),
-            ModalPreview::Toast => modal.child(div().p(px(100.0)).child(
+            ModalPreview::Toast => modal.child(padded_content(width).child(
                 Button::new("modal-story-create-toast")
                     .label("Create toast")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -484,7 +514,7 @@ impl ModalStories {
             )),
             ModalPreview::Popup => {
                 let dismiss = cx.entity();
-                modal.child(div().p(px(100.0)).child(
+                modal.child(padded_content(width).child(
                     Popup::new("modal-story-inner-popup")
                         .open(self.active == Some(preview) && self.child_open)
                         .placement(PopupPlacement::Top)
@@ -506,8 +536,7 @@ impl ModalStories {
             ModalPreview::Nested => {
                 let dismiss = cx.entity();
                 modal.child(
-                    div()
-                        .p(px(100.0))
+                    padded_content(width)
                         .child(
                             Button::new("modal-story-open-child")
                                 .label("Open modal")
@@ -527,10 +556,10 @@ impl ModalStories {
                         ),
                 )
             }
-            ModalPreview::Dynamic => modal.child(self.dynamic_content()),
-            ModalPreview::Instant => modal.disable_transition(true).child(
+            ModalPreview::Dynamic => modal.child(self.dynamic_content(width)),
+            ModalPreview::Instant => modal.accessibility_label("Modal without transition").disable_transition(true).child(
                 v_flex()
-                    .max_w(px(420.0))
+                    .max_w(px(420.0).min(width))
                     .gap(spacing::X6)
                     .p(spacing::X6)
                     .child(Text::new("Modal without transition").variant(TextVariant::Subheader3))
@@ -562,5 +591,56 @@ impl Render for ModalStories {
             .child(content)
             .children(Self::ALL.map(|preview| self.modal(preview, window, cx)))
             .child(self.toaster.clone())
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn modal_settings_resize_and_close(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (demo, cx) = cx.add_window_view(|_, _| ModalDemo::new());
+    for width in [800., 320., 800., 320.] {
+        cx.simulate_resize(gpui::size(px(width), px(530.)));
+        cx.run_until_parked();
+        let body = cx.debug_bounds("modal-settings").unwrap();
+        assert_eq!(body.size.width, px((width - 40.).min(420.)));
+        assert!((body.center().x - px(width / 2.)).abs() <= px(1.));
+    }
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let body = cx.debug_bounds("modal-settings").unwrap();
+    cx.simulate_click(
+        gpui::point(body.right() - px(46.), body.bottom() - px(36.)),
+        Default::default(),
+    );
+    assert!(!cx.read(|cx| demo.read(cx).open));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn modal_previews_dismiss_on_escape(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (page, cx) = cx.add_window_view(|_, cx| ModalStories::new(cx));
+    cx.simulate_resize(gpui::size(px(320.), px(530.)));
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    for preview in ModalStories::ALL {
+        cx.update(|_, cx| page.update(cx, |page, cx| page.open(preview, cx)));
+        settle(cx);
+        assert!(cx.read(|cx| page.read(cx).active == Some(preview)));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(
+            cx.read(|cx| page.read(cx).active.is_none() && page.read(cx).timer.is_none()),
+            "{}",
+            preview.label()
+        );
     }
 }
