@@ -49,7 +49,6 @@
 //!   keyboard focus while the highlighted item moves between panels.
 //! * [`MenuGroup`] is an extension: Gravity's `Menu` has no groups; the header follows the
 //!   `List.SectionHeader` block that Gravity's `Select` uses for its group headers.
-//! * No `href`/navigation semantics; rows call `on_select` (and a `MenuItem`'s own `on_click`).
 //! * `aria-*`/`role` props and floating-ui's list-navigation middleware are not ported; the
 //!   keyboard model above is native GPUI focus instead.
 //! * `Menu` content is builder data rather than JSX children, so a rich label goes through
@@ -281,6 +280,7 @@ pub struct MenuItem {
     selected: bool,
     active: bool,
     disabled: bool,
+    href: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -315,6 +315,7 @@ impl MenuItem {
             selected: false,
             active: false,
             disabled: false,
+            href: None,
             on_click: None,
         }
     }
@@ -397,6 +398,31 @@ impl MenuItem {
     /// Whether the row is disabled.
     pub fn is_disabled(&self) -> bool {
         self.disabled
+    }
+
+    pub fn href(mut self, href: impl Into<SharedString>) -> Self {
+        let href = href.into();
+        self.href = (!href.is_empty()).then_some(href);
+        self
+    }
+
+    fn activation(&self) -> Option<ClickHandler> {
+        let handler = self.on_click.clone();
+        let Some(href) = self
+            .href
+            .clone()
+            .filter(|_| self.submenu.is_none() && self.departing_child.is_none())
+        else {
+            return handler;
+        };
+        Some(Rc::new(move |event, window, cx| {
+            if let Some(handler) = &handler {
+                handler(event, window, cx);
+            }
+            if !window.default_prevented() {
+                cx.open_url(href.as_ref());
+            }
+        }))
     }
 
     /// The row activation handler (in addition to the [`Menu::on_select`] callback).
@@ -981,6 +1007,7 @@ fn render_menu_item(
     closing: bool,
     legacy: bool,
 ) -> AnyElement {
+    let on_click = item.activation();
     let MenuItem {
         id: item_id,
         label,
@@ -994,7 +1021,7 @@ fn render_menu_item(
         selected: item_selected,
         active: item_active,
         disabled,
-        on_click,
+        ..
     } = item;
 
     let enabled = !disabled;
@@ -2108,7 +2135,7 @@ impl DropdownMenu {
             .map(|(scroll_index, item)| KeyboardRow {
                 id: item.id.clone(),
                 bounds: Rc::default(),
-                on_click: item.on_click.clone(),
+                on_click: item.activation(),
                 child: item
                     .submenu
                     .as_ref()
@@ -2896,6 +2923,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inline_menu_activates_links_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Menu::new("inline")
+                    .item(MenuItem::new("docs", "Docs").href("https://example.org/docs"))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/docs"));
+    }
+
+    #[gpui::test]
     fn menu_page_keys_keep_outer_scroll_still_and_measure_headers(cx: &mut gpui::TestAppContext) {
         struct Page(ScrollHandle, Option<SharedString>);
         impl gpui::Render for Page {
@@ -2984,6 +3033,53 @@ mod tests {
         cx.simulate_keystrokes("pageup enter");
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(page.read(cx).0.as_deref(), Some("D")));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn menu_links_follow_enabled_activations_and_allow_cancellation(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                DropdownMenu::new("actions")
+                    .trigger_button(MenuTrigger::new("more"))
+                    .items([
+                        MenuItem::new("first", "First").href("https://example.org/first"),
+                        MenuItem::new("disabled", "Disabled")
+                            .href("https://example.org/disabled")
+                            .disabled(true),
+                        MenuItem::new("local", "Local")
+                            .on_click(|_, window, _| window.prevent_default())
+                            .href("#local"),
+                        MenuItem::new("last", "Last").href("https://example.org/last"),
+                    ])
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        for id in ["menu-row-disabled", "menu-row-local"] {
+            let point = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+            assert_eq!(cx.opened_url(), None);
+        }
+        cx.simulate_keystrokes("down end enter");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/last"));
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let point = cx.debug_bounds("menu-row-first").unwrap().center();
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.org/first")
+        );
     }
 
     #[cfg(debug_assertions)]

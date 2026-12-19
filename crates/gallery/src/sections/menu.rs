@@ -62,7 +62,7 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> AnyElemen
         "default" => default_menu(id).into_any_element(),
         "icon-story" => icon_menu().into_any_element(),
         "full-featured" => full_featured().into_any_element(),
-        "links" => links().into_any_element(),
+        "links" => links(window, cx).into_any_element(),
         "context" => window
             .use_keyed_state("menu-context-story", cx, |_, _| ContextStory::default())
             .into_any_element(),
@@ -96,16 +96,36 @@ fn full_featured() -> DropdownMenu {
         .menu(story_full_menu("featured-menu", true))
 }
 
-fn links() -> DropdownMenu {
-    DropdownMenu::new("links")
-        .trigger_button(MenuTrigger::new("links-action-trigger"))
-        .items([
-            MenuItem::new("mail", "Mail").icon(IconName::Envelope),
-            MenuItem::new("sms", "SMS")
-                .icon(IconName::Smartphone)
-                .disabled(true),
-            MenuItem::new("telegram", "Telegram").icon(IconName::LogoTelegram),
-        ])
+fn links(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let fragment = window.use_keyed_state("menu-links-fragment", cx, |_, _| None::<SharedString>);
+    let current = fragment.read(cx).clone();
+    let link = |id: &'static str, label: &'static str, icon| {
+        let fragment = fragment.clone();
+        let href = SharedString::from(format!("#{id}"));
+        MenuItem::new(id, label)
+            .icon(icon)
+            .href(href.clone())
+            .on_click(move |_, window, cx| {
+                window.prevent_default();
+                fragment.update(cx, |current, cx| {
+                    *current = Some(href.clone());
+                    cx.notify();
+                });
+            })
+    };
+    h_flex()
+        .items_center()
+        .gap_2()
+        .child(
+            DropdownMenu::new("links")
+                .trigger_button(MenuTrigger::new("links-action-trigger"))
+                .items([
+                    link("mail", "Mail", IconName::Envelope),
+                    link("sms", "SMS", IconName::Smartphone).disabled(true),
+                    link("telegram", "Telegram", IconName::LogoTelegram),
+                ]),
+        )
+        .when_some(current, |row, href| row.child(Text::new(href)))
 }
 
 fn inside_sheet(window: &mut Window, cx: &mut App) -> Sheet {
