@@ -111,6 +111,17 @@ style (used by buttons, labels, menu items, …). Inter is loaded from `assets/f
   disclosure fades, loading stripes, spinner rotation, and skeleton shimmer follow the upstream
   timings where supported.
 
+## Scrolling
+
+`ScrollContainer` follows GPUI’s trackpad axis lock for a horizontal or vertical
+viewport. A vertical swipe over the horizontal week strip in the gallery scrolls
+the project panel. With `ScrollAxes::Both`, a diagonal gesture moves both axes.
+
+The shared wheel handler compares the offset before the event with the clamped
+native offset. A nested panel consumes an event when it moves. At the edge, the
+next event can reach the parent. Sheet content contains vertical scrolling at both
+edges to keep the page behind it still.
+
 ## Overlays
 
 Root overlays use GPUI's deferred drawing pass. Child overlays draw after their owning panel's

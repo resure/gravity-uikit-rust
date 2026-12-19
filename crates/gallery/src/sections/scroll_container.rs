@@ -24,7 +24,40 @@ pub fn section(_: &mut Window, cx: &mut App) -> impl IntoElement {
                             .w_full()
                             .gap(px(12.0))
                             .p(px(12.0))
+                            .flex_shrink_0()
                             .child(Text::new("Recent activity").variant(TextVariant::Body2))
+                            .child(
+                                ScrollContainer::new("week")
+                                    .axes(ScrollAxes::Horizontal)
+                                    .height(px(64.0))
+                                    .child(
+                                        h_flex()
+                                            .when(rtl, Styled::flex_row_reverse)
+                                            .gap(px(8.0))
+                                            .min_w(px(720.0))
+                                            .children(
+                                                ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                                                    .into_iter()
+                                                    .zip([12, 6, 18, 14, 9, 2, 3])
+                                                    .map(|(day, count)| {
+                                                        v_flex()
+                                                            .w(px(96.0))
+                                                            .flex_shrink_0()
+                                                            .p(px(8.0))
+                                                            .rounded(theme.radius.s)
+                                                            .bg(theme.color.base_generic)
+                                                            .child(
+                                                                Text::new(day).variant(
+                                                                    TextVariant::Subheader1,
+                                                                ),
+                                                            )
+                                                            .child(Text::new(format!(
+                                                                "{count} updates"
+                                                            )))
+                                                    }),
+                                            ),
+                                    ),
+                            )
                             .child(v_flex().w_full().border_1().border_color(border).child(
                                 ScrollContainer::new("activity").height(px(132.0)).children(
                                     (1..=15).map(|index| {

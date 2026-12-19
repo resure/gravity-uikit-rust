@@ -68,10 +68,9 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla, InspectorElementId,
     InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, PathBuilder, Pixels, Point, Render,
-    RenderOnce, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Style, Styled,
-    Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrapBoundary,
-    WrappedLine, WrappedLineLayout, actions, canvas, div, fill, point, prelude::*, px, relative,
-    size,
+    RenderOnce, ScrollEvent, SharedString, StatefulInteractiveElement, Style, Styled, Subscription,
+    Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrapBoundary, WrappedLine,
+    WrappedLineLayout, actions, canvas, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo, bidi_class};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
@@ -2010,6 +2009,7 @@ pub struct TextInputState {
     drag_task: Option<Task<()>>,
     scroll: Point<Pixels>,
     page_scroll: Option<PageScroll>,
+    scroll_gesture: gpui::OngoingScroll,
     /// Caret x position kept while moving vertically through a multiline value.
     goal_x: Option<Pixels>,
     shape_cache: RefCell<Option<ShapedInput>>,
@@ -2053,6 +2053,7 @@ impl TextInputState {
             drag_task: None,
             scroll: Point::default(),
             page_scroll: None,
+            scroll_gesture: gpui::OngoingScroll::default(),
             goal_x: None,
             shape_cache: RefCell::default(),
             overflow_shape_cache: RefCell::default(),
@@ -3947,11 +3948,11 @@ impl Render for TextInputState {
             .when(config.multiline, |element| element.relative().items_start())
             .when(config.multiline && !config.disabled, |element| {
                 element.on_scroll(cx.listener(|state, event: &ScrollEvent, _, cx| {
-                    let delta = match event.delta {
-                        ScrollDelta::Pixels(delta) => delta.y,
-                        ScrollDelta::Lines(delta) => state.config.line_height * delta.y,
-                    };
-                    if state.scroll_text_area(-delta, cx) {
+                    let mut delta = event.delta.pixel_delta(state.config.line_height);
+                    if event.delta.precise() {
+                        state.scroll_gesture.filter(&mut delta, event.touch_phase);
+                    }
+                    if state.scroll_text_area(-delta.y, cx) {
                         cx.stop_propagation();
                     }
                 }))
@@ -5566,6 +5567,59 @@ mod tests {
             timings.sort_unstable();
             eprintln!("{name} median {:?}, p95 {:?}", timings[49], timings[94]);
         }
+    }
+
+    #[gpui::test]
+    fn text_area_ignores_vertical_drift_during_a_horizontal_swipe(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (input, cx) = cx.add_window_view(|_, cx| {
+            let mut state = TextInputState::new(cx, "line\n".repeat(40));
+            state.config.multiline = true;
+            state.config.rows = Some(4);
+            state.edit.move_to(0);
+            state
+        });
+        let (position, line_height) = cx.update(|_, cx| {
+            let state = input.read(cx);
+            (
+                state.last_bounds.unwrap().center(),
+                state.config.line_height,
+            )
+        });
+        let scroll = |cx: &mut gpui::VisualTestContext, delta, touch_phase| {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta,
+                touch_phase,
+                ..Default::default()
+            });
+            cx.update(|_, cx| input.read(cx).scroll.y)
+        };
+        for (x, y, phase) in [
+            (-20., -1., gpui::TouchPhase::Started),
+            (-3., -4., gpui::TouchPhase::Moved),
+        ] {
+            assert_eq!(
+                scroll(cx, gpui::ScrollDelta::Pixels(point(px(x), px(y))), phase),
+                px(0.)
+            );
+        }
+        assert_eq!(
+            scroll(
+                cx,
+                gpui::ScrollDelta::Pixels(point(px(-1.), px(-16.))),
+                gpui::TouchPhase::Started
+            ),
+            px(16.)
+        );
+        assert_eq!(
+            scroll(
+                cx,
+                gpui::ScrollDelta::Lines(point(0., -1.)),
+                gpui::TouchPhase::Moved
+            ),
+            px(16.) + line_height
+        );
     }
 
     #[gpui::test]

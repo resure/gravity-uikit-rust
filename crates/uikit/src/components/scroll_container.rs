@@ -260,30 +260,22 @@ pub(crate) fn track_scroll_input(
     scroll: &ScrollHandle,
     axes: ScrollAxes,
 ) -> (Stateful<Div>, impl IntoElement + use<>) {
-    viewport.style().restrict_scroll_to_axis = Some(true);
+    viewport.style().restrict_scroll_to_axis = Some(axes != ScrollAxes::Both);
     viewport.style().allow_concurrent_scroll = Some(axes == ScrollAxes::Both);
     let before = Rc::new(Cell::new(None));
     let snapshot = before.clone();
     let capture_scroll = scroll.clone();
     let wheel_scroll = scroll.clone();
-    let viewport = viewport.on_scroll(move |event, window, cx| {
-        let Some((previous, line_height)) = before.take() else {
+    let viewport = viewport.on_scroll(move |_, _, cx| {
+        let Some(previous) = before.take() else {
             return;
         };
-        let max = wheel_scroll.max_offset();
-        let target = next_offset(
-            previous,
-            axes.delta(event.delta.pixel_delta(line_height)),
-            max,
-        );
         let native_offset = wheel_scroll.offset();
+        let target = clamp_offset(native_offset, wheel_scroll.max_offset());
         if target != native_offset {
             wheel_scroll.set_offset(target);
         }
         if target != previous {
-            if native_offset == previous {
-                window.refresh();
-            }
             cx.stop_propagation();
         }
     });
@@ -292,11 +284,10 @@ pub(crate) fn track_scroll_input(
         move |_, (), window, _| {
             let scroll = capture_scroll.clone();
             let previous = snapshot.clone();
-            let line_height = window.line_height();
             // GPUI applies its native wheel offset before the viewport's bubble listener.
             window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
                 if phase == DispatchPhase::Capture {
-                    previous.set(Some((scroll.offset(), line_height)));
+                    previous.set(Some(scroll.offset()));
                 }
             });
         },
@@ -306,10 +297,10 @@ pub(crate) fn track_scroll_input(
     (viewport, capture)
 }
 
-fn next_offset(current: Point<Pixels>, delta: Point<Pixels>, max: Point<Pixels>) -> Point<Pixels> {
+fn clamp_offset(offset: Point<Pixels>, max: Point<Pixels>) -> Point<Pixels> {
     point(
-        (current.x + delta.x).clamp(-max.x, Pixels::ZERO),
-        (current.y + delta.y).clamp(-max.y, Pixels::ZERO),
+        offset.x.clamp(-max.x, Pixels::ZERO),
+        offset.y.clamp(-max.y, Pixels::ZERO),
     )
 }
 
@@ -344,7 +335,7 @@ fn reveal_descendant(scroll: &ScrollHandle, axes: ScrollAxes, window: &mut Windo
         ),
     ));
     let current = scroll.offset();
-    let destination = next_offset(current, delta, scroll.max_offset());
+    let destination = clamp_offset(current + delta, scroll.max_offset());
     if current != destination {
         target.origin += destination - current;
         let scroll = scroll.clone();
@@ -365,6 +356,89 @@ fn reveal_axis(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Nested {
+        axes: ScrollAxes,
+        outer: ScrollHandle,
+        inner: ScrollHandle,
+    }
+
+    impl Render for Nested {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(200.)).child(
+                ScrollContainer::new("outer")
+                    .with_scroll_handle(self.outer.clone())
+                    .height(px(160.))
+                    .child(
+                        div().flex_none().child(
+                            ScrollContainer::new("inner")
+                                .axes(self.axes)
+                                .with_scroll_handle(self.inner.clone())
+                                .height(px(100.))
+                                .child(div().flex_none().w(px(500.)).h(px(320.))),
+                        ),
+                    )
+                    .child(div().flex_none().h(px(400.))),
+            )
+        }
+    }
+
+    fn nested(
+        cx: &mut gpui::TestAppContext,
+        axes: ScrollAxes,
+    ) -> (ScrollHandle, ScrollHandle, &mut gpui::VisualTestContext) {
+        cx.update(crate::init);
+        let outer = ScrollHandle::new();
+        let inner = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Nested {
+            axes,
+            outer: outer.clone(),
+            inner: inner.clone(),
+        });
+        (outer, inner, cx)
+    }
+
+    fn swipe(cx: &mut gpui::VisualTestContext, x: f32, y: f32) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(30.), px(30.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+    }
+
+    #[gpui::test]
+    fn horizontal_strip_passes_vertical_swipes_to_parent(cx: &mut gpui::TestAppContext) {
+        let (outer, inner, cx) = nested(cx, ScrollAxes::Horizontal);
+        assert!(inner.max_offset().x > px(100.));
+        swipe(cx, -1., -20.);
+        assert_eq!(inner.offset(), Point::default());
+        assert_eq!(outer.offset().y, px(-20.));
+        swipe(cx, -16., -1.);
+        assert_eq!(inner.offset().x, px(-16.));
+        assert_eq!(outer.offset().y, px(-20.));
+    }
+
+    #[gpui::test]
+    fn nested_vertical_panels_chain_only_at_the_edge(cx: &mut gpui::TestAppContext) {
+        let (outer, inner, cx) = nested(cx, ScrollAxes::Vertical);
+        swipe(cx, 0., -500.);
+        assert_eq!(inner.offset().y, px(-220.));
+        assert_eq!(outer.offset().y, px(0.));
+        swipe(cx, 0., -18.);
+        assert_eq!(outer.offset().y, px(-18.));
+        swipe(cx, 0., 12.);
+        assert_eq!(inner.offset().y, px(-208.));
+        assert_eq!(outer.offset().y, px(-18.));
+    }
+
+    #[gpui::test]
+    fn two_axis_panels_keep_diagonal_swipes(cx: &mut gpui::TestAppContext) {
+        let (outer, inner, cx) = nested(cx, ScrollAxes::Both);
+        swipe(cx, -14., -20.);
+        assert_eq!(inner.offset(), point(px(-14.), px(-20.)));
+        assert_eq!(outer.offset(), Point::default());
+    }
 
     struct Actions(ScrollHandle, gpui::FocusHandle, Rc<Cell<usize>>);
 

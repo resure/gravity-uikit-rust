@@ -44,6 +44,7 @@ use crate::components::overlay::{
     OverlayFocusOptions, OverlayFocusReturn, OverlayTransition, TransitionHandler, is_escape,
     layer, overlay_is_hidden, prefers_reduced_motion, sync_overlay_focus, window_layer,
 };
+use crate::components::scroll_container::{ScrollAxes, track_scroll_input};
 use crate::components::scrollbar::{
     focused_scroll_panel_on_key, overlay_scroll, vertical_scrollbar_with_direction,
 };
@@ -434,7 +435,8 @@ impl RenderOnce for Sheet {
                     ),
             );
         }
-        content = content.children(children);
+        let (content, capture) =
+            track_scroll_input(content.children(children), &scroll, ScrollAxes::Vertical);
         panel = panel.child(
             div()
                 .relative()
@@ -443,7 +445,13 @@ impl RenderOnce for Sheet {
                 .min_h_0()
                 .flex_auto()
                 .w_full()
+                .on_scroll(|event, window, cx| {
+                    if event.delta.pixel_delta(window.line_height()).y != Pixels::ZERO {
+                        cx.stop_propagation();
+                    }
+                })
                 .child(content)
+                .child(capture)
                 .child(vertical_scrollbar_with_direction(
                     scroll, scrollbar, theme, direction,
                 )),

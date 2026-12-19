@@ -71,6 +71,7 @@ use crate::components::overlay::{OverlayEasing, overlay_progress, viewport_bound
 use crate::components::popup::{
     PlacementStrategy, Popup, PopupPlacement, TRANSITION_DURATION, submenu_origin,
 };
+use crate::components::scroll_container::{ScrollAxes, track_scroll_input};
 use crate::components::scrollbar::{ScrollbarState, vertical_scrollbar_with_direction};
 use crate::components::virtualizer::reveal_measured_row;
 use crate::icons::{Icon, IconName};
@@ -923,9 +924,11 @@ impl Menu {
         }
 
         if let Some((_, scroll, scrollbar)) = scrolling {
+            let (list, capture) = track_scroll_input(list, &scroll, ScrollAxes::Vertical);
             v_flex()
                 .relative()
                 .child(list)
+                .child(capture)
                 .child(vertical_scrollbar_with_direction(
                     scroll, scrollbar, &theme, direction,
                 ))
