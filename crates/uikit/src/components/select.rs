@@ -137,6 +137,7 @@ type OptionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
 type OptionFilter = Box<dyn Fn(&SelectOption, &str) -> bool>;
 type SelectionRenderer = Box<dyn FnOnce(&[SharedString], &[SharedString], &App) -> AnyElement>;
 type CounterRenderer = Box<dyn FnOnce(usize, bool, &App) -> Option<AnyElement>>;
+type EmptyOptionsRenderer = Box<dyn FnOnce(&str, &App) -> AnyElement>;
 type PopupRenderer = Box<dyn FnOnce(SelectPopupParts, &App) -> AnyElement>;
 
 const OPTIONS_PER_PAGE: usize = 10;
@@ -769,6 +770,7 @@ struct SelectCustomization {
     render_selection: Option<SelectionRenderer>,
     render_counter: Option<CounterRenderer>,
     render_popup: Option<PopupRenderer>,
+    render_empty_options: Option<EmptyOptionsRenderer>,
     filter_option: Option<OptionFilter>,
     hide_selection: bool,
 }
@@ -1127,6 +1129,14 @@ impl Select {
         render: impl FnOnce(usize, bool, &App) -> Option<AnyElement> + 'static,
     ) -> Self {
         self.customization().render_counter = Some(Box::new(render));
+        self
+    }
+
+    pub fn render_empty_options(
+        mut self,
+        render: impl FnOnce(&str, &App) -> AnyElement + 'static,
+    ) -> Self {
+        self.customization().render_empty_options = Some(Box::new(render));
         self
     }
 
@@ -1571,6 +1581,7 @@ impl RenderOnce for Select {
             render_selection,
             render_counter,
             render_popup,
+            render_empty_options,
             filter_option,
             hide_selection,
         } = customization
@@ -2757,11 +2768,11 @@ impl RenderOnce for Select {
                 list = list.child(div().h(trailing).flex_shrink_0());
             }
 
-            if !loading && (!has_rows || (virtualization.is_none() && enabled_values.is_empty())) {
-                let message = if filter.is_empty() {
-                    "No options"
-                } else {
-                    "Nothing found"
+            if !has_rows {
+                let message = match render_empty_options {
+                    Some(render) => render(&filter, cx),
+                    None if filter.is_empty() => "No options".into_any_element(),
+                    None => "Nothing found".into_any_element(),
                 };
                 list = list.child(
                     div()
@@ -3385,6 +3396,49 @@ mod tests {
                 cx.debug_bounds("select-active-option").unwrap().center(),
                 pointer
             );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn empty_options_respect_filter_disabled_matches_and_loading(cx: &mut gpui::TestAppContext) {
+        struct Options(bool, &'static str, bool);
+        impl gpui::Render for Options {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Select::new("languages")
+                    .default_open(true)
+                    .filterable(true)
+                    .filter(self.1)
+                    .loading(self.2)
+                    .when(self.0, |select| {
+                        select.virtualization(SelectVirtualization::default())
+                    })
+                    .options([SelectOption::new("rs", "Rust").disabled(true)])
+                    .render_empty_options(|query, _| {
+                        assert_eq!(query, "go");
+                        div()
+                            .debug_selector(|| "no-languages".into())
+                            .child("No matches")
+                            .into_any_element()
+                    })
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        for virtualized in [false, true] {
+            let (view, cx) = cx.add_window_view(|_, _| Options(virtualized, "rust", false));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("select-option-rs").is_some());
+            assert!(cx.debug_bounds("no-languages").is_none());
+            for loading in [false, true, false] {
+                view.update(cx, |view, cx| {
+                    view.1 = "go";
+                    view.2 = loading;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds("no-languages").is_some(), !loading);
+            }
         }
     }
 

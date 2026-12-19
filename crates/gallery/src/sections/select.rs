@@ -392,6 +392,11 @@ impl Render for SelectDemo {
                             .filterable(true)
                             .placeholder("Workspace")
                             .filter_placeholder("Find a workspace")
+                            .render_empty_options(|query, _| {
+                                div()
+                                    .child(format!("No workspaces match “{query}”"))
+                                    .into_any_element()
+                            })
                             .groups([
                                 SelectGroup::new("Personal").options(workspace_options(1..=180)),
                                 SelectGroup::new("Shared").options(workspace_options(181..=360)),
