@@ -728,21 +728,38 @@ fn private_palette(theme: &Theme, colors: &TokenColors, rtl: bool) -> impl IntoE
     horizontal_preview(
         "colors-private-scroll",
         v_flex()
+            .id("private-palette")
+            .role(gpui::Role::Table)
+            .aria_label("Private colors")
             .w(px(940.0))
             .flex_shrink_0()
             .child(
                 palette_row()
+                    .id("shade-headers")
+                    .role(gpui::Role::Row)
                     .pb(px(10.0))
-                    .child(div().w(names_width))
+                    .child(
+                        div()
+                            .id("tone")
+                            .role(gpui::Role::ColumnHeader)
+                            .aria_label("Color")
+                            .w(names_width),
+                    )
                     .children(PALETTE_STEPS.map(|step| {
-                        div().w(spacing::X10).text_center().child(
-                            Text::new((step * 50).to_string())
-                                .variant(TextVariant::Body2)
-                                .color(TextColor::Secondary),
-                        )
+                        div()
+                            .id(("shade", step))
+                            .role(gpui::Role::ColumnHeader)
+                            .aria_label((step * 50).to_string())
+                            .w(spacing::X10)
+                            .text_center()
+                            .child(
+                                Text::new((step * 50).to_string())
+                                    .variant(TextVariant::Body2)
+                                    .color(TextColor::Secondary),
+                            )
                     })),
             )
-            .children(rows.iter().map(|row| {
+            .children(rows.iter().enumerate().map(|(index, row)| {
                 let (surface, text, hint) = match (row.tone, theme.mode.is_dark()) {
                     ("white", false) => (
                         Some(rgb(0x5c5c5c)),
@@ -758,10 +775,15 @@ fn private_palette(theme: &Theme, colors: &TokenColors, rtl: bool) -> impl IntoE
                 };
 
                 palette_row()
+                    .id(("color-row", index))
+                    .role(gpui::Role::Row)
                     .items_center()
                     .when_some(surface, |row, surface| row.bg(surface))
                     .child(
                         div()
+                            .id("color")
+                            .role(gpui::Role::RowHeader)
+                            .aria_label(row.label.clone())
                             .w(names_width)
                             .when_else(
                                 rtl,
@@ -774,11 +796,14 @@ fn private_palette(theme: &Theme, colors: &TokenColors, rtl: bool) -> impl IntoE
                                     .color(text),
                             ),
                     )
-                    .children(row.cells.iter().map(|&token| {
+                    .children(PALETTE_STEPS.zip(&row.cells).map(|(step, &token)| {
                         let cell = h_flex().items_center().justify_center().size(spacing::X10);
                         if let Some(name) = token {
                             let color = colors[name];
                             cell.id(name)
+                                .role(gpui::Role::Cell)
+                                .aria_label(format!("Copy var({name})"))
+                                .debug_selector(move || name.into())
                                 .bg(color)
                                 .cursor(CursorStyle::DragCopy)
                                 .on_click(move |_, _, cx| {
@@ -788,7 +813,10 @@ fn private_palette(theme: &Theme, colors: &TokenColors, rtl: bool) -> impl IntoE
                                 })
                                 .into_any_element()
                         } else {
-                            cell.child(Icon::new(IconName::Ban).size(spacing::X5).color(hint))
+                            cell.id(("missing", step))
+                                .role(gpui::Role::Cell)
+                                .aria_label(format!("{} {} unavailable", row.label, step * 50))
+                                .child(Icon::new(IconName::Ban).size(spacing::X5).color(hint))
                                 .into_any_element()
                         }
                     }))
@@ -949,6 +977,62 @@ mod tests {
                 assert!(heading.bottom() - title.bottom() >= px(24.));
             } else {
                 assert_eq!(heading.size.height, px(24.));
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn palette_scroll_and_copy_follow_direction(cx: &mut gpui::TestAppContext) {
+        use gravity_uikit::theme::Direction;
+        struct Preview(Direction, ThemeMode);
+        impl Render for Preview {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                ThemeProvider::mode(self.1)
+                    .direction(self.0)
+                    .child(div().w_full().child(example("private", window, cx)))
+            }
+        }
+        cx.update(gravity_uikit::init);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for direction in [Direction::Ltr, Direction::Rtl] {
+                let (_, cx) = cx.add_window_view(|_, _| Preview(direction, mode));
+                cx.simulate_resize(gpui::size(px(1100.), px(620.)));
+                cx.run_until_parked();
+                cx.simulate_resize(gpui::size(px(320.), px(620.)));
+                cx.run_until_parked();
+                cx.simulate_accessibility_activation();
+                cx.run_until_parked();
+                let tree = cx
+                    .update(|window, _| window.debug_a11y_tree_json())
+                    .unwrap();
+                for label in [
+                    "Private colors",
+                    "ColumnHeader",
+                    "RowHeader",
+                    "Copy var(--g-color-private-blue-100)",
+                    "unavailable",
+                ] {
+                    assert!(tree.contains(label), "Missing {label}");
+                }
+                let first = "--g-color-private-blue-50";
+                let start = cx.debug_bounds(first).unwrap();
+                assert!(
+                    start.left() >= px(0.) && start.right() <= px(320.),
+                    "{start:?}"
+                );
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+                cx.simulate_keystrokes(if direction.is_rtl() { "left" } else { "right" });
+                cx.run_until_parked();
+                let next = cx.debug_bounds("--g-color-private-blue-100").unwrap();
+                assert_eq!(next, start, "{direction:?}");
+                cx.simulate_click(next.center(), Default::default());
+                assert_eq!(
+                    cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                        .as_deref(),
+                    Some("var(--g-color-private-blue-100)")
+                );
             }
         }
     }
