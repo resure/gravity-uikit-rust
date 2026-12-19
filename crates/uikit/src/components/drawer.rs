@@ -652,14 +652,7 @@ impl RenderOnce for Drawer {
         }
         let panel_size = content_size + gutter;
         let fade_panel = progress < 1.0 && prefers_reduced_motion(cx);
-        // Drawer.scss uses the placement class for the translation sign in both directions.
-        let offset = if fade_panel {
-            Pixels::ZERO
-        } else if edge == placement {
-            panel_size * (progress - 1.0)
-        } else {
-            panel_size * (1.0 - progress)
-        };
+        let shift = if fade_panel { 0.0 } else { progress - 1.0 };
         let mut panel = div()
             .id(ElementId::Name(format!("{id}-panel").into()))
             .absolute()
@@ -677,7 +670,7 @@ impl RenderOnce for Drawer {
             });
 
         panel = if auto_size {
-            let shift = gpui::relative(if fade_panel { 0. } else { progress - 1. });
+            let shift = gpui::relative(shift);
             let available = container.map_or_else(|| window.viewport_size(), |bounds| bounds.size);
             let panel = panel
                 .relative()
@@ -692,6 +685,7 @@ impl RenderOnce for Drawer {
                 DrawerPlacement::Bottom => panel.bottom(shift).w_full(),
             }
         } else {
+            let offset = panel_size * shift;
             match edge {
                 DrawerPlacement::Left => panel
                     .left(offset)
@@ -1078,16 +1072,21 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn drawer_reduced_motion_keeps_the_panel_in_place(cx: &mut gpui::TestAppContext) {
-        struct Page(bool);
+    fn drawer_motion_follows_the_physical_edge_and_respects_reduced_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Page(bool, Direction, DrawerPlacement);
         impl gpui::Render for Page {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-                div().size_full().child(
-                    Drawer::new("animated")
-                        .open(self.0)
-                        .size(px(240.))
-                        .child(div().size_full().debug_selector(|| "panel-content".into())),
-                )
+                crate::ThemeProvider::mode(crate::ThemeMode::Light)
+                    .direction(self.1)
+                    .child(
+                        Drawer::new("animated")
+                            .open(self.0)
+                            .placement(self.2)
+                            .size(px(240.))
+                            .child(div().size_full().debug_selector(|| "panel-content".into())),
+                    )
             }
         }
         cx.update(crate::init);
@@ -1096,32 +1095,54 @@ mod tests {
             crate::MotionPreference::Reduced,
         ] {
             cx.update(|cx| crate::set_motion_preference(cx, preference));
-            let (page, cx) = cx.add_window_view(|_, _| Page(true));
-            cx.run_until_parked();
-            let frame = |cx: &mut gpui::VisualTestContext, ms| {
-                cx.executor().advance_clock(Duration::from_millis(ms));
-                cx.update(|window, cx| window.simulate_next_frame(cx));
-                cx.run_until_parked();
-            };
-            frame(cx, 0);
-            frame(cx, 100);
-            let entering = cx.debug_bounds("panel-content").unwrap().left();
-            frame(cx, 210);
-            assert_eq!(cx.debug_bounds("panel-content").unwrap().left(), px(0.));
-            cx.update(|_, cx| {
-                page.update(cx, |page, cx| {
-                    page.0 = false;
-                    cx.notify();
-                })
-            });
-            cx.run_until_parked();
-            frame(cx, 100);
-            let leaving = cx.debug_bounds("panel-content").unwrap().left();
-            for x in [entering, leaving] {
-                if preference == crate::MotionPreference::Reduced {
-                    assert_eq!(x, px(0.));
-                } else {
-                    assert!(x > px(-240.) && x < px(0.), "{x:?}");
+            for direction in [Direction::Ltr, Direction::Rtl] {
+                for placement in [
+                    DrawerPlacement::Left,
+                    DrawerPlacement::Right,
+                    DrawerPlacement::Top,
+                    DrawerPlacement::Bottom,
+                ] {
+                    let edge = placement.physical_edge(direction);
+                    let (page, cx) = cx.add_window_view(|_, _| Page(true, direction, placement));
+                    cx.simulate_resize(gpui::size(px(720.), px(540.)));
+                    cx.run_until_parked();
+                    let frame = |cx: &mut gpui::VisualTestContext, ms| {
+                        cx.executor().advance_clock(Duration::from_millis(ms));
+                        cx.update(|window, cx| window.simulate_next_frame(cx));
+                        cx.run_until_parked();
+                    };
+                    frame(cx, 0);
+                    frame(cx, 100);
+                    let entering = cx.debug_bounds("panel-content").unwrap().origin;
+                    frame(cx, 210);
+                    let settled = cx.debug_bounds("panel-content").unwrap().origin;
+                    let expected = match edge {
+                        DrawerPlacement::Left | DrawerPlacement::Top => gpui::point(px(0.), px(0.)),
+                        DrawerPlacement::Right => gpui::point(px(480.), px(0.)),
+                        DrawerPlacement::Bottom => gpui::point(px(0.), px(300.)),
+                    };
+                    assert_eq!(settled, expected);
+                    cx.update(|_, cx| {
+                        page.update(cx, |page, cx| {
+                            page.0 = false;
+                            cx.notify();
+                        })
+                    });
+                    cx.run_until_parked();
+                    frame(cx, 100);
+                    let leaving = cx.debug_bounds("panel-content").unwrap().origin;
+                    for origin in [entering, leaving] {
+                        let x =
+                            edge.resize_delta(edge.coordinate(settled), edge.coordinate(origin));
+                        if preference == crate::MotionPreference::Reduced {
+                            assert_eq!(x, px(0.));
+                        } else {
+                            assert!(
+                                x > px(-240.) && x < px(0.),
+                                "{direction:?} {placement:?} {x:?}"
+                            );
+                        }
+                    }
                 }
             }
         }
