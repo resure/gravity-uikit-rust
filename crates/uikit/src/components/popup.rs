@@ -1050,7 +1050,18 @@ impl Element for Popup {
                     .then_some(runtime.focus_handle.as_ref())
                     .flatten()
             }) {
-                window.focus(handle, cx);
+                if window.is_a11y_active() {
+                    let handle = handle.clone();
+                    let previous = runtime.previous_focus.clone();
+                    let shared = request_layout.shared.clone();
+                    window.defer(cx, move |window, cx| {
+                        if shared.borrow().was_open && window.focused(cx) == previous {
+                            window.focus(&handle, cx);
+                        }
+                    });
+                } else {
+                    window.focus(handle, cx);
+                }
             }
         } else if !self.open && runtime.was_open {
             runtime.hover.clear();

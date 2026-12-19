@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::components::{
     button::{Button, ButtonView, ButtonWidth},
-    list::{List, ListItemView, ListReorderEvent},
+    list::{List, ListItemView, ListReorderEvent, ListSelectionMode},
     overlay::OverlayTransition,
     popup::{Popup, PopupPlacement},
     sheet::Sheet,
@@ -563,11 +563,48 @@ impl RenderOnce for TableColumnSetup {
             let rtl = direction(cx).is_rtl();
             let visible = items
                 .iter()
-                .cloned()
                 .enumerate()
                 .filter(|(_, item)| query.is_empty() || filter(&query, item))
+                .map(|(index, _)| index)
                 .collect::<Vec<_>>();
             let empty = visible.is_empty() && !query.is_empty();
+            let toggler = actions.clone();
+            let sorter = actions.clone();
+            let list = List::new(format!("{id}-columns"))
+                .selection_mode(ListSelectionMode::Multiple)
+                .selected_ids(visible.iter().filter_map(|&index| {
+                    let item = &items[index];
+                    item.selected.then(|| item.id.clone())
+                }))
+                .keyboard_navigation(true)
+                .container_focus(list_focus.clone())
+                .items(visible.iter().map(|&index| {
+                    settings_row(items[index].clone(), index < start || index >= end, rtl, cx)
+                }))
+                .on_selected_update(move |selected, window, cx| {
+                    let selected = selected
+                        .into_iter()
+                        .collect::<std::collections::HashSet<_>>();
+                    toggler.update_items(
+                        |items| {
+                            let mut changed = false;
+                            for &index in &visible {
+                                let item = &mut items[index];
+                                let checked = item.required || selected.contains(&item.id);
+                                changed |= item.selected != checked;
+                                item.selected = checked;
+                            }
+                            changed
+                        },
+                        window,
+                        cx,
+                    )
+                })
+                .when(can_sort, |list| {
+                    list.on_reorder(move |event, window, cx| {
+                        sorter.update_items(|items| reorder_items(items, &event), window, cx);
+                    })
+                });
             let controls = TableColumnSetupControls {
                 id: id.clone(),
                 apply: actions.deferred_action(None),
@@ -613,37 +650,7 @@ impl RenderOnce for TableColumnSetup {
                 - px(if footer.is_some() { 68.0 } else { 0.0 })
                 - spacing::X2)
                 .max(px(34.0));
-            let toggler = actions.clone();
-            let sorter = actions.clone();
-            let list = List::new(format!("{id}-columns"))
-                .selectable(true)
-                .keyboard_navigation(true)
-                .container_focus(list_focus.clone())
-                .max_height(max_height)
-                .items(visible.into_iter().map(|(index, item)| {
-                    settings_row(item, index < start || index >= end, rtl, cx)
-                }))
-                .on_select(move |id, window, cx| {
-                    toggler.update_items(
-                        |items| {
-                            let Some(item) = items
-                                .iter_mut()
-                                .find(|item| item.id == id && !item.required)
-                            else {
-                                return false;
-                            };
-                            item.selected = !item.selected;
-                            true
-                        },
-                        window,
-                        cx,
-                    )
-                })
-                .when(can_sort, |list| {
-                    list.on_reorder(move |event, window, cx| {
-                        sorter.update_items(|items| reorder_items(items, &event), window, cx);
-                    })
-                });
+            let list = list.max_height(max_height);
             let mut body = v_flex().w_full().py(spacing::X1);
             if self.filterable {
                 let border = cx.theme().color.line_generic;
@@ -652,6 +659,7 @@ impl RenderOnce for TableColumnSetup {
                         .w_full()
                         .px(spacing::X2)
                         .pb(spacing::X1)
+                        .debug_selector(|| format!("{id}-filter-field"))
                         .border_b_1()
                         .border_color(border)
                         .child(
@@ -758,6 +766,88 @@ impl RenderOnce for TableColumnSetup {
 mod tests {
     use super::*;
     use crate::components::list::ListDropPosition;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn column_popup_tracks_draft_and_discards_on_escape(cx: &mut gpui::TestAppContext) {
+        struct Page(Vec<Vec<SharedString>>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let view = cx.entity();
+                div().size_full().child(
+                    TableColumnSetup::new("columns")
+                        .filterable(true)
+                        .sortable(false)
+                        .items(vec![
+                            TableColumnSetupItem::new("name", "Name")
+                                .required(true)
+                                .selected(true),
+                            TableColumnSetupItem::new("email", "Email").selected(true),
+                            TableColumnSetupItem::new("city", "City"),
+                        ])
+                        .on_update(move |items, _, cx| {
+                            view.update(cx, |page, _| {
+                                page.0.push(
+                                    items
+                                        .into_iter()
+                                        .filter(|item| item.selected)
+                                        .map(|item| item.id)
+                                        .collect(),
+                                );
+                            })
+                        }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (page, cx) = cx.add_window_view(|_, _| Page(Vec::new()));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        let key = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        };
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            tree.matches(r#""selected": true"#).count()
+        };
+        key(cx, "enter");
+        assert_eq!(selected(cx), 2);
+        key(cx, "home");
+        key(cx, "space");
+        assert_eq!(selected(cx), 2);
+        key(cx, "end");
+        key(cx, "space");
+        assert_eq!(selected(cx), 3);
+        key(cx, "escape");
+        assert!(cx.update(|_, cx| page.read(cx).0.is_empty()));
+        key(cx, "enter");
+        assert_eq!(selected(cx), 2);
+        let field = cx.debug_bounds("columns-filter-field").unwrap();
+        cx.simulate_click(field.center(), Default::default());
+        cx.simulate_keystrokes("c i");
+        cx.run_until_parked();
+        assert_eq!(selected(cx), 0);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        key(cx, "space");
+        assert_eq!(selected(cx), 1);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        key(cx, "enter");
+        cx.update(|_, cx| assert_eq!(page.read(cx).0, vec![vec!["name", "email", "city"]]));
+    }
 
     #[test]
     fn default_filter_retains_custom_titles() {
