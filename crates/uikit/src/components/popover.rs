@@ -45,7 +45,8 @@ use gpui::{
 
 use crate::components::overlay::{OverlayFocusReturn, is_escape};
 use crate::components::popup::{
-    DEFAULT_POPUP_OFFSET, PlacementStrategy, Popup, PopupAutoAlignment, PopupHover, PopupPlacement,
+    DEFAULT_POPUP_OFFSET, POPUP_OVERFLOW_PADDING, PlacementStrategy, Popup, PopupAutoAlignment,
+    PopupHover, PopupPlacement,
 };
 
 type OpenChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -280,6 +281,7 @@ type ContentBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
 #[derive(IntoElement)]
 pub struct Popover {
     id: SharedString,
+    accessibility_label: Option<SharedString>,
     trigger: Option<AnyElement>,
     content: Option<ContentBuilder>,
     placement: PlacementStrategy,
@@ -323,6 +325,7 @@ impl Popover {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            accessibility_label: None,
             trigger: None,
             content: None,
             placement: PlacementStrategy::Preferred(PopupPlacement::BottomStart),
@@ -353,6 +356,11 @@ impl Popover {
     /// The element that toggles the popover and anchors the floating panel.
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
         self.trigger = Some(trigger.into_any_element());
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -535,6 +543,7 @@ impl RenderOnce for Popover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
+            accessibility_label,
             trigger,
             content,
             placement,
@@ -660,6 +669,7 @@ impl RenderOnce for Popover {
 
         let dismiss_state = state.clone();
         let mut popup = Popup::new(id.to_string())
+            .dialog(accessibility_label)
             .open(open)
             .placement_strategy(placement)
             .offset(offset)
@@ -687,9 +697,9 @@ impl RenderOnce for Popover {
         if let Some(width) = width {
             popup = popup.width(width);
         }
-        if let Some(max_width) = max_width {
-            popup = popup.max_width(max_width);
-        }
+        let available =
+            (window.viewport_size().width - POPUP_OVERFLOW_PADDING * 2.).max(Pixels::ZERO);
+        popup = popup.max_width(max_width.unwrap_or(available).min(available));
         if let Some(content) = content {
             popup = popup.content(move |window, cx| content(window, cx));
         }
@@ -701,6 +711,83 @@ impl RenderOnce for Popover {
 mod tests {
     use super::{OpenOrigin, PopoverState};
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn popover_keyboard_focus_returns_to_anchor(cx: &mut gpui::TestAppContext) {
+        use gpui::{App, Context, FocusHandle, IntoElement, Render, Window, div, prelude::*, px};
+        struct Page {
+            anchor: FocusHandle,
+            target: FocusHandle,
+            modal: bool,
+        }
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let target = self.target.clone();
+                super::Popover::new("test-popover")
+                    .accessibility_label("Actions")
+                    .modal(self.modal)
+                    .trigger(
+                        crate::Button::new("trigger")
+                            .label("Open")
+                            .with_focus_handle(self.anchor.clone()),
+                    )
+                    .initial_focus(target.clone())
+                    .content(move |_: &mut Window, _: &mut App| {
+                        div().debug_selector(||"popover-content".into())
+                            .p(px(10.))
+                            .child("Choose an action to update the project settings for everyone in this workspace.")
+                            .child(
+                                crate::Button::new("action")
+                                    .label("Edit")
+                                    .with_focus_handle(target.clone()),
+                            )
+                            .into_any_element()
+                    })
+            }
+        }
+        cx.update(crate::init);
+        for modal in [false, true] {
+            let (page, cx) = cx.add_window_view(|_, cx| Page {
+                anchor: cx.focus_handle(),
+                target: cx.focus_handle(),
+                modal,
+            });
+            cx.simulate_accessibility_activation();
+            cx.simulate_resize(gpui::size(px(320.), px(240.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains(r#""role": "Dialog""#));
+                assert!(tree.contains(r#""label": "Actions""#));
+                assert!(page.read(cx).target.is_focused(window));
+            });
+            let bounds = cx.debug_bounds("popover-content").unwrap();
+            assert!(
+                bounds.left() >= px(0.)
+                    && bounds.right() <= px(320.)
+                    && bounds.bottom() <= px(240.),
+                "{bounds:?}"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert!(
+                    !window
+                        .debug_a11y_tree_json()
+                        .unwrap()
+                        .contains(r#""role": "Dialog""#)
+                );
+                assert!(page.read(cx).anchor.is_focused(window));
+            });
+        }
+    }
 
     #[test]
     fn closing_a_keyboard_pinned_popover_allows_the_next_hover() {

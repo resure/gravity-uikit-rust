@@ -369,6 +369,8 @@ pub struct Popup {
     focus_on_open: bool,
     tab_after_trigger: bool,
     modal: bool,
+    dialog: bool,
+    dialog_label: Option<gpui::SharedString>,
     inline: bool,
     initial_focus: Option<FocusHandle>,
     return_focus: OverlayFocusReturn,
@@ -419,6 +421,8 @@ impl Popup {
             focus_on_open: true,
             tab_after_trigger: false,
             modal: false,
+            dialog: false,
+            dialog_label: None,
             inline: false,
             initial_focus: None,
             return_focus: OverlayFocusReturn::Previous,
@@ -566,6 +570,12 @@ impl Popup {
 
     pub(crate) fn tab_after_trigger(mut self, enabled: bool) -> Self {
         self.tab_after_trigger = enabled;
+        self
+    }
+
+    pub(super) fn dialog(mut self, label: Option<gpui::SharedString>) -> Self {
+        self.dialog = true;
+        self.dialog_label = label;
         self
     }
 
@@ -718,6 +728,16 @@ impl Popup {
                 panel
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
+            })
+            .when(self.open && self.dialog, |panel| {
+                panel
+                    .role(gpui::Role::Dialog)
+                    .when_some(self.dialog_label.clone(), |panel, label| {
+                        panel.aria_label(label)
+                    })
+                    .when(self.modal, |panel| {
+                        panel.a11y_synthetic_children(|tree| tree.parent_node().set_modal())
+                    })
             })
             .when_some(focus_handle.filter(|_| self.open), |this, handle| {
                 this.track_focus(&handle)
