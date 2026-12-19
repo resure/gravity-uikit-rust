@@ -1460,6 +1460,7 @@ fn submenu_motion_id(menu: &SharedString, path: &[SharedString]) -> ElementId {
 
 #[derive(Default)]
 struct DropdownMenuState {
+    trigger_reveal: crate::styling::FocusReveal,
     open: bool,
     owned_open: bool,
     requested_highlight: Option<SharedString>,
@@ -2430,6 +2431,7 @@ impl RenderOnce for DropdownMenu {
             .unwrap_or_else(|| keyed_focus_handle(trigger_id.clone(), window, cx).0)
             .tab_stop(trigger_tab_stop && !disabled);
         let focus_ring = theme.shadows.focus_ring.clone();
+        let trigger_state = state.clone();
         let mut trigger_container = div()
             .id(trigger_id)
             .flex()
@@ -2465,7 +2467,12 @@ impl RenderOnce for DropdownMenu {
             trigger_container = trigger_container.child(trigger);
         }
 
-        popup.trigger(trigger_container)
+        popup.trigger(trigger_state.read(cx).trigger_reveal.reveal(
+            trigger_container,
+            Some(&focus),
+            window,
+            cx,
+        ))
     }
 }
 

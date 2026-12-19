@@ -642,6 +642,10 @@ impl Breadcrumbs {
         if !disabled {
             let (handle, _) = keyed_focus_handle(element_id, window, cx);
             let handle = handle.tab_stop(true);
+            let reveal = window.use_keyed_state(("breadcrumb-reveal", index), cx, |_, _| {
+                crate::styling::FocusReveal::default()
+            });
+            link = reveal.read(cx).reveal(link, Some(&handle), window, cx);
             let activate = self.activation(index);
             let hover = theme.color.text_link_hover;
             link = keyboard_focus_ring(
@@ -805,6 +809,50 @@ fn separator_element(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn trail_focus_reveals_links_and_overflow_once(cx: &mut gpui::TestAppContext) {
+        struct Panel(gpui::ScrollHandle);
+
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                crate::ScrollContainer::new("panel")
+                    .height(px(100.0))
+                    .with_scroll_handle(self.0.clone())
+                    .child(div().flex_none().h(px(200.0)))
+                    .child(
+                        Breadcrumbs::new("trail")
+                            .items(["Root", "Folder", "Child", "Page"].map(BreadcrumbItem::new))
+                            .show_root(true)
+                            .max_items(3),
+                    )
+                    .child(div().flex_none().h(px(200.0)))
+            }
+        }
+
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Panel(scroll.clone()));
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.focus_next());
+            cx.run_until_parked();
+        };
+        tab(cx);
+        for target in ["root", "overflow", "page"] {
+            tab(cx);
+            assert!(
+                scroll.offset().y <= px(-124.0),
+                "{target} {:?}",
+                scroll.offset()
+            );
+            cx.update(|window, _| {
+                scroll.set_offset(point(px(0.0), px(0.0)));
+                window.refresh();
+            });
+            cx.run_until_parked();
+            assert_eq!(scroll.offset().y, px(0.0));
+        }
+    }
 
     #[test]
     fn default_separator_is_a_slash() {
