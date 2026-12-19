@@ -680,6 +680,16 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.preview_full_screen
+            && key.key == "escape"
+            && !key.modifiers.modified()
+            && window.focused(cx).is_none()
+            && !self.theme_editor.open
+            && self.rust_example_dialog.is_none()
+        {
+            self.toggle_preview_full_screen(cx);
+            return true;
+        }
         if key.modifiers
             == (Modifiers {
                 alt: true,
@@ -698,7 +708,9 @@ impl Gallery {
                 .any(|context| context.contains("TextInput"))
         {
             match key.key.as_str() {
-                "f" if self.options.section.is_none() && !self.compact(window) => {
+                "f" if self.options.section.is_none()
+                    && (self.preview_full_screen || !self.compact(window)) =>
+                {
                     self.toggle_preview_full_screen(cx);
                     return true;
                 }

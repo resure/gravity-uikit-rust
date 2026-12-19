@@ -910,3 +910,36 @@ fn main() {
         }
     });
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn full_screen_resize_keeps_preview_visible_and_shortcut_reversible(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (gallery, cx) =
+        cx.add_window_view(|window, cx| Gallery::new(Options::default(), window, cx));
+    let scroll = cx.update(|_, cx| gallery.read(cx).content_scroll.clone());
+    cx.simulate_resize(gpui::size(px(900.0), px(500.0)));
+    cx.run_until_parked();
+    assert!(scroll.bounds().size.width < px(900.0));
+    for exit in ["alt-f", "escape"] {
+        cx.simulate_keystrokes("alt-f");
+        cx.run_until_parked();
+        assert_eq!(scroll.bounds().size.width, px(900.0));
+        cx.simulate_resize(gpui::size(px(540.0), px(500.0)));
+        cx.run_until_parked();
+        assert_eq!(
+            scroll.bounds().size,
+            gpui::size(px(540.0), px(500.0 - TITLEBAR_HEIGHT))
+        );
+        cx.simulate_keystrokes(exit);
+        cx.update(|_, cx| assert!(!gallery.read(cx).preview_full_screen, "{exit}"));
+        cx.run_until_parked();
+        assert_eq!(
+            scroll.bounds().size.height,
+            px(500.0 - TITLEBAR_HEIGHT - COMPACT_TOOLBAR_HEIGHT)
+        );
+        cx.simulate_resize(gpui::size(px(900.0), px(500.0)));
+        cx.run_until_parked();
+        assert!(scroll.bounds().size.width < px(900.0));
+    }
+}
