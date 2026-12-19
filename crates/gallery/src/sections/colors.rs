@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -684,7 +685,7 @@ const PALETTE_TONES: &[&str] = &[
 const PALETTE_STEPS: std::ops::RangeInclusive<usize> = 1..=20;
 
 fn private_palette(theme: &Theme, colors: &TokenColors, rtl: bool) -> impl IntoElement {
-    let available = palette_tokens(theme.mode);
+    let rows = palette_rows(theme.mode);
     let names_width = px(140.0);
     let palette_row = || h_flex().when(rtl, Styled::flex_row_reverse);
 
@@ -705,62 +706,97 @@ fn private_palette(theme: &Theme, colors: &TokenColors, rtl: bool) -> impl IntoE
                         )
                     })),
             )
-            .children(PALETTE_TONES.iter().flat_map(|&tone| {
-                [false, true].map(|solid| {
-                    let (surface, text, hint) = match (tone, theme.mode.is_dark()) {
-                        ("white", false) => (
-                            Some(theme.color.private_black_650_solid),
-                            TextColor::LightSecondary,
-                            theme.color.text_light_hint,
-                        ),
-                        ("black", true) => (
-                            Some(theme.color.base_contrast_light),
-                            TextColor::DarkSecondary,
-                            theme.color.text_dark_hint,
-                        ),
-                        _ => (None, TextColor::Secondary, theme.color.text_hint),
-                    };
-                    let suffix = if solid { "-solid" } else { "" };
+            .children(rows.iter().map(|row| {
+                let (surface, text, hint) = match (row.tone, theme.mode.is_dark()) {
+                    ("white", false) => (
+                        Some(rgb(0x5c5c5c)),
+                        TextColor::LightSecondary,
+                        theme.color.text_light_hint,
+                    ),
+                    ("black", true) => (
+                        Some(theme.color.base_contrast_light),
+                        TextColor::DarkSecondary,
+                        theme.color.text_dark_hint,
+                    ),
+                    _ => (None, TextColor::Secondary, theme.color.text_hint),
+                };
 
-                    palette_row()
-                        .items_center()
-                        .when_some(surface, |row, surface| row.bg(surface))
-                        .child(
-                            div()
-                                .w(names_width)
-                                .when_else(
-                                    rtl,
-                                    |name| name.pl(spacing::X5).text_left(),
-                                    |name| name.pr(spacing::X5).text_right(),
-                                )
-                                .child(
-                                    Text::new(format!("{tone}{suffix}"))
-                                        .variant(TextVariant::Body2)
-                                        .color(text),
-                                ),
-                        )
-                        .children(PALETTE_STEPS.map(|step| {
-                            let name = format!("--g-color-private-{tone}-{}{suffix}", step * 50);
-                            let cell = h_flex().items_center().justify_center().size(spacing::X10);
-                            if let Some(&name) = available.get(name.as_str()) {
-                                let color = colors[name];
-                                cell.id(name)
-                                    .bg(color)
-                                    .cursor(CursorStyle::DragCopy)
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                            "var({name})"
-                                        )));
-                                    })
-                                    .into_any_element()
-                            } else {
-                                cell.child(Icon::new(IconName::Ban).size(spacing::X5).color(hint))
-                                    .into_any_element()
-                            }
-                        }))
-                })
+                palette_row()
+                    .items_center()
+                    .when_some(surface, |row, surface| row.bg(surface))
+                    .child(
+                        div()
+                            .w(names_width)
+                            .when_else(
+                                rtl,
+                                |name| name.pl(spacing::X5).text_left(),
+                                |name| name.pr(spacing::X5).text_right(),
+                            )
+                            .child(
+                                Text::new(row.label.as_str())
+                                    .variant(TextVariant::Body2)
+                                    .color(text),
+                            ),
+                    )
+                    .children(row.cells.iter().map(|&token| {
+                        let cell = h_flex().items_center().justify_center().size(spacing::X10);
+                        if let Some(name) = token {
+                            let color = colors[name];
+                            cell.id(name)
+                                .bg(color)
+                                .cursor(CursorStyle::DragCopy)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                        "var({name})"
+                                    )));
+                                })
+                                .into_any_element()
+                        } else {
+                            cell.child(Icon::new(IconName::Ban).size(spacing::X5).color(hint))
+                                .into_any_element()
+                        }
+                    }))
             })),
     )
+}
+
+struct PaletteRow {
+    tone: &'static str,
+    label: String,
+    cells: Vec<Option<&'static str>>,
+}
+
+fn palette_rows(mode: ThemeMode) -> &'static [PaletteRow] {
+    static LIGHT: OnceLock<Vec<PaletteRow>> = OnceLock::new();
+    static DARK: OnceLock<Vec<PaletteRow>> = OnceLock::new();
+    static LIGHT_HC: OnceLock<Vec<PaletteRow>> = OnceLock::new();
+    static DARK_HC: OnceLock<Vec<PaletteRow>> = OnceLock::new();
+    let rows = match mode {
+        ThemeMode::Light => &LIGHT,
+        ThemeMode::Dark => &DARK,
+        ThemeMode::LightHighContrast => &LIGHT_HC,
+        ThemeMode::DarkHighContrast => &DARK_HC,
+    };
+    rows.get_or_init(|| {
+        let available = palette_tokens(mode);
+        let mut rows = Vec::with_capacity(PALETTE_TONES.len() * 2);
+        for &tone in PALETTE_TONES {
+            for suffix in ["", "-solid"] {
+                let cells = PALETTE_STEPS
+                    .map(|step| {
+                        let name = format!("--g-color-private-{tone}-{}{suffix}", step * 50);
+                        available.get(name.as_str()).copied()
+                    })
+                    .collect();
+                rows.push(PaletteRow {
+                    tone,
+                    label: format!("{tone}{suffix}"),
+                    cells,
+                });
+            }
+        }
+        rows
+    })
 }
 
 fn palette_tokens(mode: ThemeMode) -> HashSet<&'static str> {
@@ -804,4 +840,41 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
         story_index,
         ..ColorsDemo::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_cells_follow_each_themes_declarations() {
+        for mode in [
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            ThemeMode::LightHighContrast,
+            ThemeMode::DarkHighContrast,
+        ] {
+            let rows = palette_rows(mode);
+            let tokens = palette_tokens(mode);
+            let colors: TokenColors = Theme::mode(mode).color.all().into_iter().collect();
+            assert_eq!(rows.len(), 18);
+            assert_eq!(rows[0].label, "white");
+            assert_eq!(rows[17].label, "cool-grey-solid");
+            for row in rows {
+                assert_eq!(row.cells.len(), 20);
+                for (step, &cell) in PALETTE_STEPS.zip(&row.cells) {
+                    let suffix = if row.label.ends_with("-solid") {
+                        "-solid"
+                    } else {
+                        ""
+                    };
+                    let expected = format!("--g-color-private-{}-{}{suffix}", row.tone, step * 50);
+                    assert_eq!(cell, tokens.get(expected.as_str()).copied());
+                    if let Some(token) = cell {
+                        assert!(colors.contains_key(token));
+                    }
+                }
+            }
+        }
+    }
 }
