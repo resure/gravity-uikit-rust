@@ -626,6 +626,25 @@ pub fn focused_scroll_panel_on_key(
     vertical_scroll_on_key(scroll, event, focus.is_focused(window), window, cx);
 }
 
+pub(super) fn focused_two_axis_scroll_on_key(
+    scroll: &ScrollHandle,
+    focus: &gpui::FocusHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.default_prevented() {
+        return;
+    }
+    if matches!(event.keystroke.key.as_str(), "left" | "right") {
+        if focus.is_focused(window) {
+            scroll_horizontal_on_key(scroll, event, window, cx);
+        }
+    } else {
+        focused_scroll_panel_on_key(scroll, focus, event, window, cx);
+    }
+}
+
 fn vertical_target(
     key: &str,
     modifiers: gpui::Modifiers,

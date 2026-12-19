@@ -37,8 +37,8 @@ use std::{
 use gpui::{
     AnyElement, App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, Entity,
     FocusHandle, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce,
-    ScrollHandle, Size, Style, Window, canvas, div, point, prelude::*, px,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, Size,
+    Style, Window, canvas, div, prelude::*, px,
 };
 
 use crate::components::overlay::{
@@ -47,7 +47,8 @@ use crate::components::overlay::{
     window_layer, with_hidden_overlay,
 };
 use crate::components::scrollbar::{
-    horizontal_scroll_origin, overlay_scroll, scroll_panel_on_key, two_axis_scroll_region,
+    focused_two_axis_scroll_on_key, horizontal_scroll_origin, overlay_scroll,
+    two_axis_scroll_region,
 };
 use crate::theme::{ActiveTheme, Direction, direction};
 
@@ -749,10 +750,7 @@ impl RenderOnce for Drawer {
             content.style().allow_concurrent_scroll = Some(true);
             panel = panel
                 .on_key_down(move |event, window, cx| {
-                    scroll_panel_on_key(&key_scroll, event, window, cx);
-                    if key_focus.is_focused(window) {
-                        scroll_drawer_horizontally(&key_scroll, event, window, cx);
-                    }
+                    focused_two_axis_scroll_on_key(&key_scroll, &key_focus, event, window, cx);
                 })
                 .child(
                     two_axis_scroll_region(
@@ -908,32 +906,6 @@ impl Element for ContainedDrawer {
                 },
             );
         }
-    }
-}
-
-fn scroll_drawer_horizontally(
-    scroll: &ScrollHandle,
-    event: &KeyDownEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let key = &event.keystroke;
-    let max = scroll.max_offset().width;
-    if key.modifiers.modified() || max == Pixels::ZERO {
-        return;
-    }
-    let step = match key.key.as_str() {
-        "left" => px(40.0),
-        "right" => px(-40.0),
-        _ => return,
-    };
-    let current = scroll.offset();
-    let target = (current.x + step).clamp(-max, Pixels::ZERO);
-    if target != current.x {
-        scroll.set_offset(point(target, current.y));
-        window.refresh();
-        window.prevent_default();
-        cx.stop_propagation();
     }
 }
 

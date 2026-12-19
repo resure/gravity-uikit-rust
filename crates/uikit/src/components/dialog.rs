@@ -39,8 +39,8 @@
 use std::{fmt, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    RenderOnce, ScrollHandle, SharedString, TextAlign, Window, div, point, prelude::*, px,
+    AnyElement, App, ElementId, FocusHandle, IntoElement, ParentElement, Pixels, RenderOnce,
+    ScrollHandle, SharedString, TextAlign, Window, div, prelude::*, px,
 };
 
 use crate::components::button::{Button, ButtonSize, ButtonView, ButtonWidth};
@@ -48,7 +48,8 @@ use crate::components::modal::{Modal, ModalCloseReason};
 use crate::components::overlay::{OverlayFocusReturn, OverlayTransition, TransitionHandler};
 use crate::components::popup::{Popup, PopupPlacement};
 use crate::components::scrollbar::{
-    horizontal_scroll_origin, overlay_scroll, scroll_panel_on_key, two_axis_scroll_region,
+    focused_two_axis_scroll_on_key, horizontal_scroll_origin, overlay_scroll,
+    two_axis_scroll_region,
 };
 use crate::icons::{Icon, IconName};
 use crate::styling::{h_flex, keyboard_focus_visible, keyed_focus_handle, pointer_focus};
@@ -618,24 +619,18 @@ impl RenderOnce for Dialog {
             content = if let Some(((scroll, bar), focus)) = body_scroll.zip(body_focus) {
                 let key_scroll = scroll.clone();
                 let focus_visible = keyboard_focus_visible(&focus, window, cx);
-                let focus_scroll = scroll.clone();
                 let mut viewport = region
                     .block()
                     .overflow_scroll()
                     .track_scroll(&scroll)
                     .children(body)
                     .track_focus(&focus)
-                    .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
-                    .on_key_down(move |event, window, cx| {
-                        if focus.is_focused(window) {
-                            scroll_body_on_arrow(&focus_scroll, event, window, cx);
-                        }
-                    });
+                    .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx));
                 viewport.style().allow_concurrent_scroll = Some(true);
                 let origin = horizontal_scroll_origin(&scroll, previous_direction, direction);
                 content
                     .on_key_down(move |event, window, cx| {
-                        scroll_panel_on_key(&key_scroll, event, window, cx)
+                        focused_two_axis_scroll_on_key(&key_scroll, &focus, event, window, cx)
                     })
                     .child(
                         two_axis_scroll_region(
@@ -798,39 +793,6 @@ impl RenderOnce for Dialog {
             }
         }
         modal
-    }
-}
-
-fn scroll_body_on_arrow(
-    scroll: &ScrollHandle,
-    event: &KeyDownEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let key = &event.keystroke;
-    if key.modifiers.modified() {
-        return;
-    }
-
-    let step = px(40.0);
-    let delta = match key.key.as_str() {
-        "left" => point(step, Pixels::ZERO),
-        "right" => point(-step, Pixels::ZERO),
-        "up" => point(Pixels::ZERO, step),
-        "down" => point(Pixels::ZERO, -step),
-        _ => return,
-    };
-    let max = scroll.max_offset();
-    let previous = scroll.offset();
-    let next = point(
-        (previous.x + delta.x).clamp(-max.width, Pixels::ZERO),
-        (previous.y + delta.y).clamp(-max.height, Pixels::ZERO),
-    );
-    if previous != next {
-        scroll.set_offset(next);
-        window.prevent_default();
-        cx.stop_propagation();
-        window.refresh();
     }
 }
 

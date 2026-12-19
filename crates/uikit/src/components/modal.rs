@@ -46,7 +46,7 @@ use std::{
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, ElementId, FocusHandle, Global, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, RenderOnce, ScrollHandle, Window, div, point, prelude::*, px,
+    ParentElement, Pixels, RenderOnce, Window, div, prelude::*, px,
 };
 
 use crate::components::button::{Button, ButtonSize, ButtonView};
@@ -56,8 +56,8 @@ use crate::components::overlay::{
     prefers_reduced_motion, sync_overlay_focus_when, window_layer,
 };
 use crate::components::scrollbar::{
-    horizontal_scroll_origin, overlay_scroll, scroll_handle_on_wheel, scroll_panel_on_key,
-    two_axis_scroll_region,
+    focused_two_axis_scroll_on_key, horizontal_scroll_origin, overlay_scroll,
+    scroll_handle_on_wheel, two_axis_scroll_region,
 };
 use crate::icons::IconName;
 use crate::theme::{
@@ -565,7 +565,7 @@ impl RenderOnce for Modal {
                 .id(ElementId::Name(format!("{id}-surface").into()))
                 .max_w_full()
                 .on_key_down(move |event, window, cx| {
-                    scroll_modal_on_key(&key_scroll, &key_focus, event, window, cx)
+                    focused_two_axis_scroll_on_key(&key_scroll, &key_focus, event, window, cx)
                 })
                 .child(origin)
         } else {
@@ -673,7 +673,7 @@ impl RenderOnce for Modal {
                     .overflow_scroll()
                     .track_scroll(&outer_scroll)
                     .on_key_down(move |event, window, cx| {
-                        scroll_modal_on_key(&key_scroll, &key_focus, event, window, cx)
+                        focused_two_axis_scroll_on_key(&key_scroll, &key_focus, event, window, cx)
                     });
                 content.style().allow_concurrent_scroll = Some(true);
                 content
@@ -704,38 +704,6 @@ impl RenderOnce for Modal {
             .hide(!visible)
             .into_any_element()
     }
-}
-
-fn scroll_modal_on_key(
-    scroll: &ScrollHandle,
-    focus: &FocusHandle,
-    event: &KeyDownEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    scroll_panel_on_key(scroll, event, window, cx);
-    if !focus.is_focused(window) {
-        return;
-    }
-    let key = &event.keystroke;
-    let maximum = scroll.max_offset().width;
-    if maximum <= Pixels::ZERO || key.modifiers.modified() {
-        return;
-    }
-    let step = match key.key.as_str() {
-        "left" => px(40.0),
-        "right" => px(-40.0),
-        _ => return,
-    };
-    let current = scroll.offset();
-    let target = (current.x + step).clamp(-maximum, Pixels::ZERO);
-    if target == current.x {
-        return;
-    }
-    scroll.set_offset(point(target, current.y));
-    window.prevent_default();
-    window.refresh();
-    cx.stop_propagation();
 }
 
 #[cfg(test)]

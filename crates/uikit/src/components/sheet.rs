@@ -45,7 +45,7 @@ use crate::components::overlay::{
     layer, overlay_is_hidden, prefers_reduced_motion, sync_overlay_focus, window_layer,
 };
 use crate::components::scrollbar::{
-    overlay_scroll, scroll_panel_on_key, vertical_scrollbar_with_direction,
+    focused_scroll_panel_on_key, overlay_scroll, vertical_scrollbar_with_direction,
 };
 use crate::styling::h_flex;
 use crate::theme::{ActiveTheme, direction};
@@ -349,6 +349,7 @@ impl RenderOnce for Sheet {
         if open {
             let dismiss = on_close.clone();
             let scroll = scroll.clone();
+            let key_focus = focus.surface.clone();
             panel = panel.on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if close_on_escape
                     && is_escape(event)
@@ -358,7 +359,9 @@ impl RenderOnce for Sheet {
                     handler(window, cx);
                     return;
                 }
-                scroll_panel_on_key(&scroll, event, window, cx);
+                if !window.default_prevented() {
+                    focused_scroll_panel_on_key(&scroll, &key_focus, event, window, cx);
+                }
             });
         }
 
