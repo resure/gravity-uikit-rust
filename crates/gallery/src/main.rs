@@ -719,6 +719,98 @@ impl RenderOnce for StoryPreview {
     }
 }
 
+struct PreviewPane(gpui::WeakEntity<Gallery>);
+
+impl Render for PreviewPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |gallery, cx| gallery.preview_pane(window, cx))
+            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+    }
+}
+
+impl Gallery {
+    fn current_story(
+        &self,
+    ) -> (
+        &'static sections::SectionInfo,
+        Option<sections::ExampleInfo>,
+    ) {
+        let id = self.options.section.as_deref().unwrap_or(self.selected);
+        let section = sections::all()
+            .iter()
+            .find(|section| section.id == id)
+            .unwrap_or_else(|| {
+                eprintln!("unknown section: {id:?}");
+                std::process::exit(2)
+            });
+        let example = self
+            .options
+            .example
+            .as_deref()
+            .or(self.selected_example)
+            .map(|example| {
+                section
+                    .examples()
+                    .iter()
+                    .find(|candidate| candidate.id == example)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        eprintln!("unknown example {example:?} for section {:?}", section.id);
+                        std::process::exit(2);
+                    })
+            });
+        (section, example)
+    }
+
+    fn cache_preview(&self, window: &Window, cx: &App) -> bool {
+        !self.compact(window) && self.search.read(cx).is_focused(window)
+    }
+
+    fn preview_pane(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = cx.theme().clone();
+        let (section, example) = self.current_story();
+        let mut content = v_flex()
+            .id("gallery-scroll")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.content_scroll)
+            .child(self.story(section, example, window, cx))
+            .child(viewport::focus_scroll_marker(
+                &self.content_scroll,
+                gpui::Axis::Vertical,
+            ));
+        content.style().restrict_scroll_to_axis = Some(true);
+        if self.options.bare {
+            content.into_any_element()
+        } else {
+            let scroll = self.content_scroll.clone();
+            let overflow = scroll.max_offset().height > Pixels::ZERO;
+            let focus = self.content_focus.clone().tab_stop(overflow);
+            let key_focus = focus.clone();
+            viewport::scroll_pane(content, &scroll, &self.content_scrollbar, cx)
+                .when(self.cache_preview(window, cx), Styled::size_full)
+                .id("gallery-preview-pane")
+                .track_focus(&focus)
+                .when(overflow, |pane| {
+                    keyboard_focus_ring(
+                        pane.on_key_down(move |event, window, cx| {
+                            focused_scroll_panel_on_key(&scroll, &key_focus, event, window, cx)
+                        }),
+                        &focus,
+                        theme.color.line_focus,
+                        px(-2.0),
+                        window,
+                        cx,
+                    )
+                })
+                .into_any_element()
+        }
+    }
+}
+
 struct DesktopSidebar(gpui::WeakEntity<Gallery>);
 
 impl Render for DesktopSidebar {
@@ -761,66 +853,14 @@ impl Render for Gallery {
             }
         }
         self.was_compact = compact;
-        let id = self.options.section.as_deref().unwrap_or(self.selected);
-        let section = sections::all()
-            .iter()
-            .find(|section| section.id == id)
-            .unwrap_or_else(|| {
-                eprintln!("unknown section: {id:?}");
-                std::process::exit(2)
-            });
-        let example = self
-            .options
-            .example
-            .as_deref()
-            .or(self.selected_example)
-            .map(|example| {
-                section
-                    .examples()
-                    .iter()
-                    .find(|candidate| candidate.id == example)
-                    .copied()
-                    .unwrap_or_else(|| {
-                        eprintln!("unknown example {example:?} for section {:?}", section.id);
-                        std::process::exit(2);
-                    })
-            });
-        let mut content = v_flex()
-            .id("gallery-scroll")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.content_scroll)
-            .child(self.story(section, example, window, cx))
-            .child(viewport::focus_scroll_marker(
-                &self.content_scroll,
-                gpui::Axis::Vertical,
-            ));
-        content.style().restrict_scroll_to_axis = Some(true);
-        let content = if self.options.bare {
-            content.into_any_element()
+        let owner = cx.weak_entity();
+        let pane = window.use_keyed_state("preview-pane", cx, |_, _| PreviewPane(owner));
+        let content = gpui::AnyView::from(pane);
+        let content = if self.cache_preview(window, cx) {
+            let mut frame = gpui::div().flex_1().min_w_0().min_h_0();
+            content.cached(frame.style().clone())
         } else {
-            let scroll = self.content_scroll.clone();
-            let overflow = scroll.max_offset().height > Pixels::ZERO;
-            let focus = self.content_focus.clone().tab_stop(overflow);
-            let key_focus = focus.clone();
-            viewport::scroll_pane(content, &scroll, &self.content_scrollbar, cx)
-                .id("gallery-preview-pane")
-                .track_focus(&focus)
-                .when(overflow, |pane| {
-                    keyboard_focus_ring(
-                        pane.on_key_down(move |event, window, cx| {
-                            focused_scroll_panel_on_key(&scroll, &key_focus, event, window, cx)
-                        }),
-                        &focus,
-                        theme.color.line_focus,
-                        px(-2.0),
-                        window,
-                        cx,
-                    )
-                })
-                .into_any_element()
+            content
         };
         let desktop = self.options.section.is_none() && !compact;
         let desktop_navigation = desktop && !self.preview_full_screen;
@@ -883,6 +923,7 @@ impl Render for Gallery {
                     }),
             )
             .when(compact && !self.preview_full_screen, |gallery| {
+                let (section, example) = self.current_story();
                 gallery.child(self.compact_toolbar(section, example, cx))
             })
             .when(self.options.section.is_none(), |gallery| {
@@ -1104,4 +1145,82 @@ fn desktop_sidebar_updates_after_preview_edits(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(tree.max_offset().height, collapsed);
+}
+
+#[cfg(test)]
+#[gpui::test]
+#[ignore]
+fn gallery_search_redraw(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (gallery, cx) = cx.add_window_view(|window, cx| {
+        let mut gallery = Gallery::new(Options::default(), window, cx);
+        gallery.selected = "colors";
+        gallery.selected_example = Some("backgrounds");
+        gallery
+    });
+    cx.simulate_resize(gpui::size(px(1280.0), px(860.0)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    let mut samples = Vec::new();
+    for i in 0..11 {
+        cx.simulate_keystrokes("cmd-a");
+        for key in "textinput".chars() {
+            let start = std::time::Instant::now();
+            cx.simulate_keystrokes(&key.to_string());
+            cx.run_until_parked();
+            if i > 0 {
+                samples.push(start.elapsed());
+            }
+        }
+        cx.update(|_, cx| assert_eq!(gallery.read(cx).search.read(cx).value(), "textinput"));
+    }
+    samples.sort();
+    eprintln!("search median {:?}, p95 {:?}", samples[45], samples[85]);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn search_preserves_preview_until_selection(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (gallery, cx) = cx.add_window_view(|window, cx| {
+        let mut gallery = Gallery::new(Options::default(), window, cx);
+        gallery.selected = "colors";
+        gallery.selected_example = Some("backgrounds");
+        gallery
+    });
+    cx.simulate_resize(gpui::size(px(1080.0), px(650.0)));
+    cx.run_until_parked();
+    let scroll = cx.update(|window, cx| {
+        let scroll = gallery.read(cx).content_scroll.clone();
+        scroll.set_offset(gpui::point(px(0.0), px(-300.0)));
+        window.refresh();
+        scroll
+    });
+    cx.run_until_parked();
+    let bounds = scroll.bounds();
+    let max = scroll.max_offset();
+    assert!(max.height > px(300.0));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    for keys in ["b", "u t t o n", "home"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(scroll.bounds(), bounds);
+        assert_eq!(scroll.max_offset(), max);
+        assert_eq!(scroll.offset().y, px(-300.0));
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(gallery.read(cx).selected, "button"));
+    assert_eq!(scroll.offset().y, px(0.0));
+    assert_ne!(scroll.max_offset(), max);
 }
