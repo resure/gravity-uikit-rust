@@ -1176,7 +1176,7 @@ impl Select {
         filter: &str,
         custom_filter: Option<&OptionFilter>,
     ) -> Vec<SelectRow> {
-        let needle = filter.trim().to_lowercase();
+        let needle = filter.to_lowercase();
         let matches = |option: &SelectOption| {
             if let Some(custom_filter) = custom_filter {
                 return filter.is_empty() || custom_filter(option, filter);
@@ -3470,6 +3470,17 @@ mod tests {
             SelectGroup::new("Citrus").option(SelectOption::new("b", "Lemon")),
         )];
         assert!(Select::build_rows(entries, "zzz", None).is_empty());
+    }
+
+    #[test]
+    fn filter_preserves_spaces_between_words() {
+        let entries = vec![
+            SelectEntry::Option(SelectOption::new("a", "Value")),
+            SelectEntry::Option(SelectOption::new("b", "Value 1")),
+        ];
+        let rows = Select::build_rows(entries, "value ", None);
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(&rows[0], SelectRow::Option(option) if option.value == "b"));
     }
 
     #[test]

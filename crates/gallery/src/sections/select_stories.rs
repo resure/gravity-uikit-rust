@@ -222,7 +222,7 @@ fn use_select_options(window: &mut Window, cx: &mut App) -> Select {
     let entries = (1..=8)
         .map(|i| format!("val{i}").into())
         .collect::<Vec<SharedString>>();
-    let needle = query.read(cx).trim().to_lowercase();
+    let needle = query.read(cx).to_lowercase();
     let visible = entries
         .iter()
         .enumerate()
@@ -598,10 +598,67 @@ fn custom_placement() -> Select {
 struct MatchOptions {
     case_sensitive: bool,
     whole_word: bool,
+    matcher: std::rc::Rc<std::cell::RefCell<OptionMatcher>>,
+}
+
+#[derive(Default)]
+struct OptionMatcher {
+    query: String,
+    case_sensitive: bool,
+    whole_word: bool,
+    regex: Option<regex::Regex>,
+}
+
+impl OptionMatcher {
+    fn matches(
+        &mut self,
+        label: &str,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        if self.query != query
+            || self.case_sensitive != case_sensitive
+            || self.whole_word != whole_word
+        {
+            query.clone_into(&mut self.query);
+            self.case_sensitive = case_sensitive;
+            self.whole_word = whole_word;
+            let literal = regex::escape(query);
+            let pattern = if whole_word {
+                format!(r"\b{literal}\b")
+            } else {
+                literal
+            };
+            self.regex = regex::RegexBuilder::new(&pattern)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .ok();
+        }
+        self.regex
+            .as_ref()
+            .is_some_and(|regex| regex.is_match(label))
+    }
+}
+
+#[test]
+fn custom_matcher_tracks_query_case_and_word_boundaries() {
+    let mut matcher = OptionMatcher::default();
+    assert!(matcher.matches("Value 1", "val", false, false));
+    assert!(!matcher.matches("Value 1", "val", true, false));
+    assert!(matcher.matches("value", "val", true, false));
+    assert!(!matcher.matches("value", "val", true, true));
+    assert!(matcher.matches("val 1", "val", true, true));
+    assert!(!matcher.matches("val", "v.l", true, true));
+    assert!(matcher.matches("val", "", true, true));
 }
 
 fn custom_filter(window: &mut Window, cx: &mut App) -> Select {
     let config = local::<MatchOptions>("select-match-options", window, cx);
+    let matcher = config.read(cx).matcher.clone();
     let case_sensitive = config.read(cx).case_sensitive;
     let whole_word = config.read(cx).whole_word;
     Select::new("select-custom-filter")
@@ -615,16 +672,9 @@ fn custom_filter(window: &mut Window, cx: &mut App) -> Select {
             SelectOption::new("val4", "value"),
         ])
         .filter_option(move |option, filter| {
-            let filter = regex::escape(filter);
-            let pattern = if whole_word {
-                format!(r"\b{filter}\b")
-            } else {
-                filter
-            };
-            regex::RegexBuilder::new(&pattern)
-                .case_insensitive(!case_sensitive)
-                .build()
-                .is_ok_and(|filter| filter.is_match(option.label()))
+            matcher
+                .borrow_mut()
+                .matches(option.label(), filter, case_sensitive, whole_word)
         })
         .render_popup(move |parts, cx| {
             let match_case = Button::new("select-match-case")
