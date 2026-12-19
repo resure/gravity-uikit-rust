@@ -266,19 +266,38 @@ pub fn section(_window: &mut Window, cx: &mut App) -> impl IntoElement {
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
-    let animation = match id {
-        "default" | "animations-gradient" => SkeletonAnimation::Gradient,
-        "animations-pulse" => SkeletonAnimation::Pulse,
-        "animations-none" => SkeletonAnimation::None,
-        "sizes" => return sizes_story(rtl).into_any_element(),
-        "text-shape" => return text_story(cx.theme(), rtl).into_any_element(),
-        "skeleton-showcase-story" => return person_list_story(window, cx, rtl).into_any_element(),
+    match id {
+        "default" => default_skeleton().into_any_element(),
+        "animations-gradient" => gradient_skeleton().into_any_element(),
+        "animations-pulse" => pulse_skeleton().into_any_element(),
+        "animations-none" => none_skeleton().into_any_element(),
+        "sizes" => sizes_story(rtl).into_any_element(),
+        "text-shape" => text_story(cx.theme(), rtl).into_any_element(),
+        "skeleton-showcase-story" => person_list_story(window, cx, rtl).into_any_element(),
         _ => unreachable!(),
-    };
-    Skeleton::new(id)
+    }
+}
+
+fn default_skeleton() -> Skeleton {
+    Skeleton::new("default").height(30.0)
+}
+
+fn gradient_skeleton() -> Skeleton {
+    Skeleton::new("animations-gradient")
         .height(30.0)
-        .animation(animation)
-        .into_any_element()
+        .animation(SkeletonAnimation::Gradient)
+}
+
+fn pulse_skeleton() -> Skeleton {
+    Skeleton::new("animations-pulse")
+        .height(30.0)
+        .animation(SkeletonAnimation::Pulse)
+}
+
+fn none_skeleton() -> Skeleton {
+    Skeleton::new("animations-none")
+        .height(30.0)
+        .animation(SkeletonAnimation::None)
 }
 
 fn rtl_row(rtl: bool) -> Div {

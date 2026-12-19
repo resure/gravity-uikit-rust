@@ -356,7 +356,9 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             }
         ),
         ("list_virtualizer", _) => example_file!("list_virtualizer", function),
-        ("loader", _) => example_file!("loader", function),
+        ("loader", Some("default")) => example_file!("loader", "default_loader"),
+        ("loader", Some("size")) => example_file!("loader", "size_story"),
+        ("loader", None) => example_file!("loader", "section"),
         ("menu", Some("context")) => render_example!("menu", ContextStory),
         ("menu", Some(story)) => {
             let function = match story {
@@ -469,11 +471,23 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             }
         ),
         ("sheet", None) => render_example!("sheet", SheetDemo),
-        ("skeleton", _) => example_file!("skeleton", function),
+        ("skeleton", Some("default")) => example_file!("skeleton", "default_skeleton"),
+        ("skeleton", Some("animations-gradient")) => example_file!("skeleton", "gradient_skeleton"),
+        ("skeleton", Some("animations-pulse")) => example_file!("skeleton", "pulse_skeleton"),
+        ("skeleton", Some("animations-none")) => example_file!("skeleton", "none_skeleton"),
+        ("skeleton", Some("sizes")) => example_file!("skeleton", "sizes_story"),
+        ("skeleton", Some("text-shape")) => example_file!("skeleton", "text_story"),
+        ("skeleton", Some("skeleton-showcase-story")) => {
+            example_file!("skeleton", "person_list_story")
+        }
+        ("skeleton", None) => example_file!("skeleton", "section"),
         ("slider", Some("default")) => example_file!("slider", "default_slider"),
         ("slider", Some("showcase")) => example_file!("slider", "showcase_slider"),
         ("slider", None) => render_example!("slider", SliderDemo),
-        ("spin", _) => example_file!("spin", function),
+        ("spin", Some("default")) => example_file!("spin", "default_spin"),
+        ("spin", Some("size")) => example_file!("spin", "size_story"),
+        ("spin", Some("custom")) => example_file!("spin", "custom_spin"),
+        ("spin", None) => example_file!("spin", "section"),
         ("stepper", _) => example_file!("stepper", function),
         ("suggest", Some(id)) => example_file!(
             "suggest",
@@ -785,6 +799,46 @@ mod tests {
             assert!(entry.contains("Popup::new(") && entry.contains(setting));
             assert!(!entry.contains("match id"));
         }
+    }
+
+    #[test]
+    fn loading_stories_show_the_selected_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (section, id, setting) in [
+            ("loader", "default", "Loader::new("),
+            ("loader", "size", "LoaderSize::ALL"),
+            ("spin", "default", "Spin::new("),
+            ("spin", "size", "SpinSize::ALL"),
+            ("spin", "custom", ".color("),
+            ("skeleton", "default", ".height(30.0)"),
+            (
+                "skeleton",
+                "animations-gradient",
+                ".animation(SkeletonAnimation::Gradient)",
+            ),
+            (
+                "skeleton",
+                "animations-pulse",
+                ".animation(SkeletonAnimation::Pulse)",
+            ),
+            (
+                "skeleton",
+                "animations-none",
+                ".animation(SkeletonAnimation::None)",
+            ),
+            ("skeleton", "sizes", "SkeletonSize::ALL"),
+            ("skeleton", "text-shape", "TEXT_VARIANTS"),
+            ("skeleton", "skeleton-showcase-story", "person_card("),
+        ] {
+            let entry = source(section, Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            assert!(entry.contains(setting), "{section}/{id}");
+        }
+        let total: usize = ["loader", "spin", "skeleton"]
+            .iter()
+            .map(|section| sections::examples(section).len())
+            .sum();
+        assert_eq!(entries.len(), total);
     }
 
     #[test]

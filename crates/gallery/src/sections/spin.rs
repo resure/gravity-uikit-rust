@@ -29,14 +29,8 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
     match id {
-        "default" => indicator_story_row(rtl).child(Spin::new("spin-story-default")),
-        "size" => indicator_story_row(rtl).children(SpinSize::ALL.map(|size| {
-            indicator_story_item(
-                format!("Size {}", size.name()),
-                Spin::new(size.name()).size(size),
-                rtl,
-            )
-        })),
+        "default" => indicator_story_row(rtl).child(default_spin()),
+        "size" => size_story(rtl),
         "custom" => indicator_story_row(rtl).child(indicator_story_item(
             "Custom color",
             custom_spin(window, cx),
@@ -44,6 +38,20 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
         )),
         _ => unreachable!(),
     }
+}
+
+fn default_spin() -> Spin {
+    Spin::new("spin-story-default")
+}
+
+fn size_story(rtl: bool) -> gpui::Div {
+    indicator_story_row(rtl).children(SpinSize::ALL.map(|size| {
+        indicator_story_item(
+            format!("Size {}", size.name()),
+            Spin::new(size.name()).size(size),
+            rtl,
+        )
+    }))
 }
 
 fn custom_spin(window: &mut Window, cx: &mut App) -> Spin {

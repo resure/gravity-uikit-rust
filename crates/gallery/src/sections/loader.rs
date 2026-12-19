@@ -24,16 +24,24 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
 pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
     match id {
-        "default" => indicator_story_row(rtl).child(Loader::new("loader-story-default")),
-        "size" => indicator_story_row(rtl).children(LoaderSize::ALL.map(|size| {
-            indicator_story_item(
-                format!("Size {}", size.name()),
-                Loader::new(size.name()).size(size),
-                rtl,
-            )
-        })),
+        "default" => indicator_story_row(rtl).child(default_loader()),
+        "size" => size_story(rtl),
         _ => unreachable!(),
     }
+}
+
+fn default_loader() -> Loader {
+    Loader::new("loader-story-default")
+}
+
+fn size_story(rtl: bool) -> gpui::Div {
+    indicator_story_row(rtl).children(LoaderSize::ALL.map(|size| {
+        indicator_story_item(
+            format!("Size {}", size.name()),
+            Loader::new(size.name()).size(size),
+            rtl,
+        )
+    }))
 }
 
 fn group(title: &'static str, body: impl IntoElement) -> impl IntoElement {
