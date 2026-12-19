@@ -43,7 +43,7 @@ use gpui::{
 
 use crate::components::clipboard_button::ClipboardIcon;
 use crate::components::copy_to_clipboard::CopyToClipboardState;
-use crate::components::loading::visible_phase;
+use crate::components::loading::{animation_start, visible_phase};
 use crate::components::overlay::{OverlayEasing, OverlayMotion, prefers_reduced_motion};
 use crate::icons::{Icon, IconName};
 use crate::selectable_text::without_text_selection;
@@ -326,11 +326,9 @@ impl RenderOnce for LabelShimmer {
         let color = self.color;
         let radius = self.radius;
         let rtl = self.rtl;
-        let start = *window
-            .use_keyed_state(self.id, cx, |_, _| Instant::now())
-            .read(cx);
+        let start = animation_start(self.id, window, cx);
         canvas(
-            move |bounds, window, _| visible_phase(bounds, window, Some(start), 2.0),
+            move |bounds, window, cx| visible_phase(bounds, window, cx, Some(start), 2000),
             move |bounds, progress, window, _| {
                 let Some(progress) = progress else { return };
                 let width = bounds.size.width;

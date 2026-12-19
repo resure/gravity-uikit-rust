@@ -18,7 +18,7 @@
 //!   untouched.
 //! * `style`/`className`/`data-qa` DOM passthroughs have no GPUI equivalent.
 
-use std::time::Instant;
+use super::loading::{animation_start, visible_phase};
 
 use gpui::{
     App, ElementId, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce, SharedString, Styled,
@@ -129,23 +129,13 @@ impl RenderOnce for Spin {
         let color = self
             .color
             .unwrap_or_else(|| cx.theme().color.base_brand.into());
-        let start = (!crate::prefers_reduced_motion(cx)).then(|| {
-            *window
-                .use_keyed_state(ElementId::Name(self.id), cx, |_, _| Instant::now())
-                .read(cx)
-        });
+        let start = (!crate::prefers_reduced_motion(cx))
+            .then(|| animation_start(ElementId::Name(self.id), window, cx));
         let size = self.size.size();
         canvas(
-            move |bounds, window, _| {
-                let visible = bounds.intersects(&window.content_mask().bounds);
-                if visible && start.is_some() {
-                    window.request_animation_frame();
-                }
-                visible
-            },
-            move |bounds, visible, window, _| {
-                if visible {
-                    let progress = start.map_or(0.0, |start| start.elapsed().as_secs_f32().fract());
+            move |bounds, window, cx| visible_phase(bounds, window, cx, start, 1000),
+            move |bounds, progress, window, _| {
+                if let Some(progress) = progress {
                     paint_ring(bounds, size, color, progress, rtl, window);
                 }
             },

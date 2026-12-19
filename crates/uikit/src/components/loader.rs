@@ -8,7 +8,8 @@
 //!
 //! Sizes (`$base-height-*`): `s` 20, `m` 28, `l` 36 px (default `s`).
 //!
-use std::time::Instant;
+use super::loading::{animation_start, cycle_phase, visible_elapsed};
+use std::time::Duration;
 
 use gpui::{
     App, Bounds, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window,
@@ -54,7 +55,7 @@ impl LoaderSize {
 }
 
 /// The animation length of one pulse cycle (`$pulse-duration: 800ms`).
-const PULSE_DURATION: f32 = 0.8;
+const PULSE_DURATION_MS: u64 = 800;
 /// The keyframe opacity (`50% { opacity: 15% }`).
 const PULSE_MIN_OPACITY: f32 = 0.15;
 
@@ -103,29 +104,17 @@ impl RenderOnce for Loader {
             .rtl
             .unwrap_or_else(|| crate::theme::direction(cx).is_rtl());
         let id = ElementId::Name(self.id);
-        let start = window.use_keyed_state(id, cx, |_, _| Instant::now());
-        let start = *start.read(cx);
+        let start = animation_start(id, window, cx);
         let color: Hsla = cx.theme().color.base_brand.into();
         let height = self.size.base_height();
         let bar_width = height * 0.25;
         let side_height = height / 1.5;
         canvas(
-            |bounds, window, _| {
-                let visible = bounds.intersects(&window.content_mask().bounds);
-                if visible {
-                    window.request_animation_frame();
-                }
-                visible
-            },
-            move |bounds, visible, window, _| {
-                if !visible {
-                    return;
-                }
-                let elapsed = start.elapsed().as_secs_f32();
-                for (index, (bar_height, delay)) in
-                    [(side_height, 0.2), (height, 0.4), (side_height, 0.6)]
-                        .into_iter()
-                        .enumerate()
+            move |bounds, window, cx| visible_elapsed(bounds, window, cx, Some(start)),
+            move |bounds, elapsed, window, _| {
+                let Some(elapsed) = elapsed else { return };
+                for (index, bar_height) in
+                    [side_height, height, side_height].into_iter().enumerate()
                 {
                     let offset = if rtl { 2 - index } else { index };
                     let bar = Bounds::new(
@@ -135,7 +124,7 @@ impl RenderOnce for Loader {
                         ),
                         size(bar_width, bar_height),
                     );
-                    let opacity = pulse_opacity((elapsed - delay).max(0.0) / PULSE_DURATION);
+                    let opacity = bar_opacity(elapsed, index);
                     window.paint_quad(fill(bar, color.opacity(opacity)));
                 }
             },
@@ -144,6 +133,14 @@ impl RenderOnce for Loader {
         .h(height)
         .flex_shrink_0()
     }
+}
+
+fn bar_opacity(elapsed: Duration, index: usize) -> f32 {
+    let delay = Duration::from_millis((index as u64 + 1) * PULSE_DURATION_MS / 4);
+    pulse_opacity(cycle_phase(
+        elapsed.saturating_sub(delay),
+        PULSE_DURATION_MS,
+    ))
 }
 
 fn pulse_opacity(t: f32) -> f32 {
@@ -167,6 +164,21 @@ mod tests {
         assert_eq!(LoaderSize::default(), LoaderSize::S);
         assert_eq!(LoaderSize::M.name(), "m");
         assert_eq!(LoaderSize::ALL.len(), 3);
+    }
+
+    #[test]
+    fn bars_stagger_by_a_quarter_cycle_even_after_days() {
+        for index in 0..3 {
+            let delay = Duration::from_millis(200 * (index as u64 + 1));
+            assert_eq!(bar_opacity(delay, index), 1.);
+            let trough = delay + Duration::from_millis(400);
+            assert_eq!(bar_opacity(trough, index), PULSE_MIN_OPACITY);
+            let week = Duration::from_secs(7 * 24 * 60 * 60);
+            assert_eq!(bar_opacity(week + trough, index), PULSE_MIN_OPACITY);
+            assert!(
+                bar_opacity(week + trough + Duration::from_millis(16), index) > PULSE_MIN_OPACITY
+            );
+        }
     }
 
     #[test]

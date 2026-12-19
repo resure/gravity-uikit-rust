@@ -6,7 +6,11 @@
 //!
 //! [`Spinner`] is the rotating ring used by `Spin`/`Loader`/`Progress`.
 
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, Bounds, ContentMask, Edges, ElementId, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce,
@@ -110,17 +114,15 @@ impl LoadingStripes {
 
 impl RenderOnce for LoadingStripes {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let start = self.animated.then(|| {
-            *window
-                .use_keyed_state(self.id.clone(), cx, |_, _| Instant::now())
-                .read(cx)
-        });
+        let start = self
+            .animated
+            .then(|| animation_start(self.id.clone(), window, cx));
         let outset = match &self.clip {
             StripeClip::Rounded(rounded) => rounded.layout_border,
             _ => Edges::default(),
         };
         canvas(
-            move |bounds, window, _| visible_phase(bounds, window, start, 0.5),
+            move |bounds, window, cx| visible_phase(bounds, window, cx, start, 500),
             move |bounds, phase, window, _| {
                 let Some(phase) = phase else { return };
                 let translation = if self.animated {
@@ -178,19 +180,42 @@ impl RenderOnce for LoadingStripes {
     }
 }
 
+pub(super) fn animation_start(id: ElementId, window: &mut Window, cx: &mut App) -> Instant {
+    *window
+        .use_keyed_state(id, cx, |_, cx| cx.background_executor().now())
+        .read(cx)
+}
+
+pub(super) fn cycle_phase(elapsed: Duration, period_ms: u64) -> f32 {
+    let period = Duration::from_millis(period_ms).as_nanos();
+    (elapsed.as_nanos() % period) as f32 / period as f32
+}
+
 pub(super) fn visible_phase(
     bounds: Bounds<Pixels>,
     window: &mut Window,
+    cx: &App,
     start: Option<Instant>,
-    period: f32,
+    period_ms: u64,
 ) -> Option<f32> {
+    visible_elapsed(bounds, window, cx, start).map(|elapsed| cycle_phase(elapsed, period_ms))
+}
+
+pub(super) fn visible_elapsed(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &App,
+    start: Option<Instant>,
+) -> Option<Duration> {
     (bounds.size.width > Pixels::ZERO
         && bounds.size.height > Pixels::ZERO
         && bounds.intersects(&window.content_mask().bounds))
     .then(|| {
-        start.map_or(0.0, |start| {
+        start.map_or(Duration::ZERO, |start| {
             window.request_animation_frame();
-            (start.elapsed().as_secs_f32() / period).fract()
+            cx.background_executor()
+                .now()
+                .saturating_duration_since(start)
         })
     })
 }
@@ -394,13 +419,9 @@ impl Spinner {
 
 impl RenderOnce for Spinner {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let start = self.animated.then(|| {
-            *window
-                .use_keyed_state(self.id, cx, |_, _| Instant::now())
-                .read(cx)
-        });
+        let start = self.animated.then(|| animation_start(self.id, window, cx));
         canvas(
-            move |bounds, window, _| visible_phase(bounds, window, start, 1.0),
+            move |bounds, window, cx| visible_phase(bounds, window, cx, start, 1000),
             move |bounds, phase, window, _| {
                 if let Some(phase) = phase {
                     paint_spinner(bounds, self.color, phase, window);

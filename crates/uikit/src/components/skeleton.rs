@@ -14,7 +14,7 @@
 //! * `--g-skeleton-background-color` is exposed as [`Skeleton::background`].
 //! * `className`/`style`/`data-qa` DOM passthroughs have no GPUI equivalent.
 
-use std::time::Instant;
+use super::loading::{animation_start, visible_phase};
 
 use gpui::{
     App, Background, BorderStyle, Bounds, ContentMask, DefiniteLength, ElementId, Hsla,
@@ -275,33 +275,33 @@ impl RenderOnce for Skeleton {
             || (self.animation == SkeletonAnimation::Gradient && !reduced_motion);
         let start = if animated {
             let id = ElementId::Name(format!("{}-{}", self.id, self.animation.name()).into());
-            let start = window.use_keyed_state(id, cx, |_, _| Instant::now());
-            Some(*start.read(cx))
+            Some(animation_start(id, window, cx))
         } else {
             None
         };
         let animation = self.animation;
         let mut root = div().relative().mt(margin_y).mb(margin_y).child(
             canvas(
-                move |bounds, window, _| {
-                    let visible = bounds.size.width > Pixels::ZERO
-                        && bounds.size.height > Pixels::ZERO
-                        && bounds.intersects(&window.content_mask().bounds);
-                    if visible && animated {
-                        window.request_animation_frame();
-                    }
-                    visible
+                move |bounds, window, cx| {
+                    visible_phase(
+                        bounds,
+                        window,
+                        cx,
+                        start,
+                        if animation == SkeletonAnimation::Pulse {
+                            1500
+                        } else {
+                            1200
+                        },
+                    )
                 },
-                move |bounds, visible, window, _| {
-                    if !visible {
-                        return;
-                    }
+                move |bounds, phase, window, _| {
+                    let Some(phase) = phase else { return };
                     let Some(shape) = SkeletonShape::new(bounds, circle, radius) else {
                         return;
                     };
-                    let elapsed = start.map_or(0.0, |start| start.elapsed().as_secs_f32());
                     let opacity = if animation == SkeletonAnimation::Pulse {
-                        pulse_opacity(elapsed / 1.5)
+                        pulse_opacity(phase)
                     } else {
                         1.0
                     };
@@ -310,7 +310,7 @@ impl RenderOnce for Skeleton {
                         let progress = if reduced_motion {
                             0.5
                         } else {
-                            OverlayEasing::EaseOut.at((elapsed / 1.2).fract())
+                            OverlayEasing::EaseOut.at(phase)
                         };
                         paint_shimmer(bounds, &shape, background, progress, rtl, window);
                     }

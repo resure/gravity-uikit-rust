@@ -495,7 +495,7 @@ impl RenderOnce for Progress {
         }
         let id = ElementId::NamedInteger(self.id.clone(), u64::from(stacked));
         let motion = window.use_keyed_state(id.clone(), cx, |_, _| ProgressMotion::default());
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let (extent, moving) = motion.update(cx, |motion, _| {
             let animate = stacked || (!segments.is_empty() && !motion.segments.is_empty());
             let (extent, mut moving) = motion
@@ -628,6 +628,7 @@ impl RenderOnce for Progress {
                     .when(!rtl, Styled::left_0)
                     .h_full()
                     .w(relative(extent))
+                    .debug_selector(|| format!("progress-fill-{}", self.id))
                     .overflow_hidden()
                     .child(segment_fill(&track_bounds, radius, segment.color))
                     .when(segment.loading, |element| {
@@ -708,6 +709,34 @@ mod tests {
             item.content.as_ref().map(|value| value.as_str()),
             Some("25%")
         );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn progress_fill_follows_the_executor_clock(cx: &mut gpui::TestAppContext) {
+        struct Download(f32);
+        impl gpui::Render for Download {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(200.))
+                    .child(Progress::new("download").value(self.0))
+            }
+        }
+        cx.update(crate::init);
+        let (download, cx) = cx.add_window_view(|_, _| Download(20.));
+        cx.run_until_parked();
+        download.update(cx, |download, cx| {
+            download.0 = 80.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (ms, width) in [(0, 40.), (300, 136.3), (300, 160.)] {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let fill = cx.debug_bounds("progress-fill-download").unwrap();
+            assert!((fill.size.width - px(width)).abs() <= px(1.), "{fill:?}");
+        }
     }
 
     #[test]

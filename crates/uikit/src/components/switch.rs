@@ -278,9 +278,7 @@ impl RenderOnce for Switch {
         let start =
             (loading && !cx.reduce_motion() && !crate::prefers_reduced_motion(cx)).then(|| {
                 let spinner_id = ElementId::Name(format!("{id}-spinner").into());
-                *window
-                    .use_keyed_state(spinner_id, cx, |_, _| Instant::now())
-                    .read(cx)
+                super::loading::animation_start(spinner_id, window, cx)
             });
         let theme = cx.theme();
 
@@ -319,8 +317,8 @@ impl RenderOnce for Switch {
             };
             thumb = thumb.child(
                 canvas(
-                    move |bounds, window, _| {
-                        super::loading::visible_phase(bounds, window, start, 1.0)
+                    move |bounds, window, cx| {
+                        super::loading::visible_phase(bounds, window, cx, start, 1000)
                     },
                     move |bounds, phase, window, _| {
                         if let Some(phase) = phase {
