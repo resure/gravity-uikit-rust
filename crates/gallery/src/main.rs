@@ -265,6 +265,7 @@ struct Gallery {
     sidebar_scrollbar: ScrollContainerState,
     sidebar_size: viewport::SidebarSize,
     sidebar_focus: FocusHandle,
+    desktop_sidebar: Entity<DesktopSidebar>,
     show_sidebar_focus: FocusHandle,
     focused_row: Option<navigation::TreeRow>,
     content_scroll: ScrollHandle,
@@ -284,6 +285,12 @@ impl Gallery {
         let appearance = theme_control::apply(options.theme, window, cx);
         let search = cx.new(|cx| TextInputState::new(cx, ""));
         let keyboard = Self::bind_window(window, cx);
+        let gallery = cx.entity();
+        let desktop_sidebar = cx.new(|cx| {
+            cx.observe(&gallery, |_, _, cx| cx.notify()).detach();
+            cx.observe(&search, |_, _, cx| cx.notify()).detach();
+            DesktopSidebar(gallery.downgrade())
+        });
         let mut gallery = Self {
             selected: "overview",
             selected_example: None,
@@ -306,6 +313,7 @@ impl Gallery {
             sidebar_scrollbar: ScrollContainerState::default(),
             sidebar_size: viewport::SidebarSize::default(),
             sidebar_focus: cx.focus_handle(),
+            desktop_sidebar,
             show_sidebar_focus: cx.focus_handle(),
             focused_row: None,
             content_scroll: ScrollHandle::new(),
@@ -711,6 +719,18 @@ impl RenderOnce for StoryPreview {
     }
 }
 
+struct DesktopSidebar(gpui::WeakEntity<Gallery>);
+
+impl Render for DesktopSidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |gallery, cx| {
+                gallery.sidebar(false, window, cx).into_any_element()
+            })
+            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+    }
+}
+
 #[derive(IntoElement)]
 struct CompactSidebar(gpui::WeakEntity<Gallery>);
 
@@ -841,7 +861,11 @@ impl Render for Gallery {
                     .flex_1()
                     .min_h_0()
                     .when(desktop_navigation && sidebar_width > px(0.0), |layout| {
-                        layout.child(self.sidebar(false, window, cx))
+                        let mut frame = gpui::div().w(sidebar_width).h_full().flex_shrink_0();
+                        layout.child(
+                            gpui::AnyView::from(self.desktop_sidebar.clone())
+                                .cached(frame.style().clone()),
+                        )
                     })
                     .child(content)
                     .when(
@@ -1032,4 +1056,52 @@ fn compact_search_opens_and_accepts_typing(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("escape escape");
     cx.run_until_parked();
     cx.update(|_, cx| assert!(!gallery.read(cx).navigation_open));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn desktop_sidebar_updates_after_preview_edits(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (gallery, cx) = cx.add_window_view(|window, cx| {
+        let mut gallery = Gallery::new(Options::default(), window, cx);
+        gallery.selected = "text_input";
+        gallery.selected_example = Some("default");
+        gallery
+    });
+    cx.simulate_resize(gpui::size(px(1024.0), px(480.0)));
+    cx.run_until_parked();
+    let (tree, results) = cx.update(|_, cx| {
+        let gallery = gallery.read(cx);
+        (
+            gallery.sidebar_scroll.clone(),
+            gallery.search_scroll.clone(),
+        )
+    });
+    let collapsed = tree.max_offset().height;
+    cx.simulate_click(gpui::point(px(420.0), px(74.0)), gpui::Modifiers::default());
+    cx.simulate_keystrokes("a b c");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    cx.simulate_keystrokes("b");
+    cx.run_until_parked();
+    assert!(results.max_offset().height > px(0.0));
+    cx.simulate_keystrokes("u t t o n");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(gallery.read(cx).search.read(cx).value(), "button"));
+    cx.simulate_keystrokes("home enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(gallery.read(cx).selected, "button"));
+    assert!(tree.max_offset().height > collapsed);
+    cx.update(|_, cx| {
+        gallery.update(cx, |gallery, cx| {
+            gallery.open_groups.remove("Inputs");
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(tree.max_offset().height, collapsed);
 }
