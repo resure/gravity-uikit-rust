@@ -2,7 +2,7 @@
 //!
 //! Gravity's six toast themes, update and clear actions, and mobile placement.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use gpui::{
     App, Context, Div, Entity, FontWeight, IntoElement, Render, Window, div, prelude::*, px,
@@ -264,11 +264,31 @@ const DYNAMIC_CONTENT: [&str; 4] = [
 ];
 
 struct ToasterStory {
+    updates: HashMap<ToastId, gpui::Task<()>>,
     host: Entity<ToasterHost>,
     last: Option<ToastId>,
 }
 
 impl ToasterStory {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let host = Toaster::host(cx);
+        host.update(cx, ToasterHost::clear);
+        cx.observe(&host, |story, host, cx| {
+            let host = host.read(cx);
+            story.updates.retain(|id, _| host.has(id));
+            if story.last.as_ref().is_some_and(|id| !host.has(id)) {
+                story.last = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            host,
+            last: None,
+            updates: HashMap::new(),
+        }
+    }
+
     fn push(&mut self, toast: Toast, cx: &mut Context<Self>) -> ToastId {
         let id = self.host.update(cx, |host, cx| host.push(toast, cx));
         self.last = Some(id.clone());
@@ -394,7 +414,8 @@ impl Render for ToasterStory {
                     .on_click(cx.listener(|demo, _, window, cx| {
                         let id = demo.push(Toast::normal("Updating Toast").description(DYNAMIC_CONTENT[0]), cx);
                         let host = demo.host.downgrade();
-                        window.spawn(cx, async move |cx| {
+                        let key = id.clone();
+                        let task = window.spawn(cx, async move |cx| {
                             for content in DYNAMIC_CONTENT.into_iter().cycle().skip(1) {
                                 cx.background_executor().timer(Duration::from_millis(75)).await;
                                 let active = host.update(cx, |host, cx| {
@@ -408,7 +429,8 @@ impl Render for ToasterStory {
                                     break;
                                 }
                             }
-                        }).detach();
+                        });
+                        demo.updates.insert(key, task);
                     })),
             )
             .child(
@@ -419,6 +441,7 @@ impl Render for ToasterStory {
                     .disabled(self.last.is_none())
                     .on_click(cx.listener(|demo, _, _, cx| {
                         if let Some(id) = &demo.last {
+                            demo.updates.remove(id);
                             demo.host.update(cx, |host, cx| {
                                 host.update(id, |toast| {
                                     toast
@@ -448,6 +471,7 @@ impl Render for ToasterStory {
                     .view(ButtonView::OutlinedDanger)
                     .on_click(cx.listener(|demo, _, _, cx| {
                         demo.host.update(cx, ToasterHost::clear);
+                        demo.updates.clear();
                         demo.last = None;
                         cx.notify();
                     })),
@@ -459,11 +483,7 @@ impl Render for ToasterStory {
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
     match id {
         "default" => div().child(
-            window.use_keyed_state("toaster-default-example", cx, |_, cx| {
-                let host = Toaster::host(cx);
-                host.update(cx, ToasterHost::clear);
-                ToasterStory { host, last: None }
-            }),
+            window.use_keyed_state("toaster-default-example", cx, |_, cx| ToasterStory::new(cx)),
         ),
         "toast-playground" => {
             div().child(
@@ -499,10 +519,7 @@ fn playground(cx: &mut Context<ToasterHost>) -> ToasterHost {
 #[gpui::test]
 fn custom_toast_fits_narrow_and_wide_windows(cx: &mut gpui::TestAppContext) {
     cx.update(gravity_uikit::init);
-    let (_, cx) = cx.add_window_view(|_, cx| ToasterStory {
-        host: Toaster::host(cx),
-        last: None,
-    });
+    let (_, cx) = cx.add_window_view(|_, cx| ToasterStory::new(cx));
     cx.simulate_resize(gpui::size(px(220.), px(740.)));
     cx.run_until_parked();
     let button = cx.debug_bounds("button-toast-create-updating").unwrap();
@@ -527,4 +544,47 @@ fn custom_toast_fits_narrow_and_wide_windows(cx: &mut gpui::TestAppContext) {
             assert!(text.top() < toast.top() + px(86.));
         }
     }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn overriding_a_live_toast_stops_only_its_updates(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (story, cx) = cx.add_window_view(|_, cx| ToasterStory::new(cx));
+    cx.simulate_resize(gpui::size(px(900.), px(740.)));
+    cx.run_until_parked();
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let button = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+    };
+    click(cx, "button-toast-create-updating");
+    click(cx, "button-toast-create-updating");
+    cx.update(|_, cx| assert_eq!(story.read(cx).updates.len(), 2));
+    click(cx, "button-toast-story-override");
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let story = story.read(cx);
+        assert_eq!(story.updates.len(), 1);
+        assert!(!story.updates.contains_key(story.last.as_ref().unwrap()));
+        assert_eq!(story.host.read(cx).len(), 2);
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let story = story.read(cx);
+        assert!(story.last.is_none());
+        assert!(story.updates.is_empty());
+    });
+    click(cx, "button-toast-create-updating");
+    cx.executor().advance_clock(Duration::from_millis(650));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    click(cx, "toast-close-area-2");
+    cx.update(|_, cx| {
+        let story = story.read(cx);
+        assert!(story.last.is_none());
+        assert!(story.updates.is_empty());
+    });
 }
