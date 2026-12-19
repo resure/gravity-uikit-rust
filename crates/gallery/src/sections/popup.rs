@@ -30,9 +30,25 @@ fn popup_content(text: &'static str) -> Div {
     div().p(px(10.0)).child(Text::new(text))
 }
 
-fn placement_board(open: bool, color: Hsla, toggle: Button) -> Div {
-    let width = px(304.0);
-    let height = px(204.0);
+fn board_color(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.mode.is_dark() {
+        theme.color.text_primary.into()
+    } else {
+        theme.color.private_black_1000_solid.into()
+    }
+}
+
+fn placement_board(open: bool, color: Hsla, toggle: Button, window: &Window, cx: &App) -> Div {
+    let viewport = window.viewport_size();
+    let width = (viewport.width - px(232.)).clamp(px(88.), px(304.));
+    let height = (viewport.height - px(200.)).clamp(px(136.), px(204.));
+    let spread = (px(304.) - width)
+        * if gravity_uikit::theme::direction(cx).is_rtl() {
+            -0.5
+        } else {
+            0.5
+        };
     h_flex()
         .relative()
         .w(width)
@@ -43,20 +59,30 @@ fn placement_board(open: bool, color: Hsla, toggle: Button) -> Div {
         .border_dashed()
         .border_color(color)
         .children(PopupPlacement::ALL.map(|placement| {
+            let shift = match placement {
+                PopupPlacement::TopStart | PopupPlacement::BottomStart => -spread,
+                PopupPlacement::TopEnd | PopupPlacement::BottomEnd => spread,
+                _ => Pixels::ZERO,
+            };
             div().absolute().top(px(-2.0)).left(px(-2.0)).child(
                 Popup::new(placement.name())
                     .open(open)
                     .focus_on_open(false)
                     .placement(placement)
+                    .offset(gpui::point(shift, Pixels::ZERO))
                     .trigger(div().w(width).h(height))
-                    .child(popup_content(placement.name())),
+                    .child(
+                        popup_content(placement.name())
+                            .when(width < px(304.), |label| label.px(px(5.)))
+                            .debug_selector(move || placement.name().into()),
+                    ),
             )
         }))
-        .child(toggle)
+        .child(toggle.when(width < px(116.), |button| button.label("Toggle")))
 }
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let color = cx.theme().color.private_black_1000_solid.into();
+    let color = board_color(cx);
     match id {
         "default" => {
             let open = window.use_keyed_state("popup-default-open", cx, |_, _| false);
@@ -102,6 +128,8 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
                             cx.notify();
                         });
                     }),
+                window,
+                cx,
             )
         }
         "position" => {
@@ -111,8 +139,10 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
             let moved = position.clone();
             h_flex()
                 .relative()
-                .w(px(404.0))
-                .h(px(404.0))
+                .w((window.viewport_size().width - px(56.)).clamp(px(100.), px(404.)))
+                .max_w_full()
+                .h((window.viewport_size().height - px(140.)).clamp(px(140.), px(404.)))
+                .debug_selector(|| "popup-position-board".into())
                 .items_center()
                 .justify_center()
                 .overflow_hidden()
@@ -164,9 +194,9 @@ struct PopupDemo {
 }
 
 impl Render for PopupDemo {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let anchor_color = theme.color.private_black_1000_solid.into();
+        let anchor_color = board_color(cx);
         let arrow_state = cx.entity();
         let auto_state = cx.entity();
         let draft_state = cx.entity();
@@ -181,6 +211,8 @@ impl Render for PopupDemo {
                     this.placements_open = !this.placements_open;
                     cx.notify();
                 })),
+            window,
+            cx,
         );
 
         v_flex()
@@ -343,4 +375,50 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         clip_open: false,
         clip_inline: true,
     })
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn popup_boards_fit_after_resize(cx: &mut gpui::TestAppContext) {
+    struct Page(&'static str);
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(example(self.0, window, cx))
+        }
+    }
+    cx.update(gravity_uikit::init);
+    for story in ["placement", "position"] {
+        let (_, cx) = cx.add_window_view(|_, _| Page(story));
+        for (width, height) in [(720., 600.), (320., 430.), (720., 600.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            if story == "position" {
+                let board = cx.debug_bounds("popup-position-board").unwrap();
+                assert!(board.left() >= px(0.) && board.right() <= px(width));
+                assert!(board.top() >= px(0.) && board.bottom() <= px(height));
+                if width > 500. {
+                    assert_eq!(board.size, size(px(404.), px(404.)));
+                }
+                continue;
+            }
+            let panels =
+                PopupPlacement::ALL.map(|placement| cx.debug_bounds(placement.name()).unwrap());
+            for (i, panel) in panels.iter().enumerate() {
+                assert!(
+                    panel.left() >= px(0.)
+                        && panel.right() <= px(width)
+                        && panel.top() >= px(0.)
+                        && panel.bottom() <= px(height),
+                    "{panel:?}"
+                );
+                for other in &panels[..i] {
+                    assert!(!panel.intersects(other), "{panel:?} overlaps {other:?}");
+                }
+            }
+        }
+    }
 }
