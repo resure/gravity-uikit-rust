@@ -215,7 +215,20 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             Some("impl Render for ActionsPanelDemo"),
             "render"
         ),
-        ("alert", _) => example_file!("alert", function),
+        ("alert", Some("default")) => example_file!("alert", "default_alert"),
+        ("alert", Some("title-only")) => example_file!("alert", "title_only"),
+        ("alert", Some("without-close-btn")) => example_file!("alert", "without_close"),
+        ("alert", Some("custom-icon")) => example_file!("alert", "custom_icon"),
+        ("alert", Some("theme")) => example_file!("alert", "themes"),
+        ("alert", Some("size")) => example_file!("alert", "sizes"),
+        ("alert", Some("corners")) => example_file!("alert", "corners"),
+        ("alert", Some("view")) => example_file!("alert", "views"),
+        ("alert", Some("layout")) => example_file!("alert", "layouts"),
+        ("alert", Some("actions-layout")) => example_file!("alert", "actions_layout"),
+        ("alert", Some("actions")) => example_file!("alert", "actions"),
+        ("alert", Some("align")) => example_file!("alert", "alignment"),
+        ("alert", Some("content-width")) => render_example!("alert", Draft),
+        ("alert", None) => example_file!("alert", "section"),
         ("arrow_toggle", _) => example_file!("arrow_toggle", function),
         ("async_action", _) => render_example!("async_action", AsyncActionDemo),
         ("avatar", Some(story)) => {
@@ -596,6 +609,20 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn alert_examples_show_the_selected_configuration() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("alert") {
+            let snippet = source("alert", Some(story.id)).unwrap();
+            assert!(lines.insert(snippet.line), "{}", story.id);
+            assert_ne!(snippet.entry, snippet.text);
+            if story.id == "content-width" {
+                assert!(snippet.entry.contains("TextArea::new"));
+                assert!(snippet.entry.contains("set_value"));
+            }
+        }
     }
 
     #[test]
