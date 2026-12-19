@@ -19,7 +19,7 @@ use super::{
     sections, theme_control, viewport,
 };
 
-const COMPACT_WIDTH: f32 = 600.0;
+pub(super) const COMPACT_WIDTH: f32 = 600.0;
 const SEARCH_LAYOUT_THRESHOLD: usize = 64;
 const SEARCH_OVERSCAN: Pixels = px(96.0);
 
@@ -919,36 +919,34 @@ impl Gallery {
             .px(spacing::X2)
             .border_t_1()
             .border_color(cx.theme().color.line_generic)
-            .when(!self.preview_full_screen, |bar| {
-                bar.child(
-                    div()
-                        .min_w_0()
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                if !event.is_held {
+            .child(
+                div()
+                    .min_w_0()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            if !event.is_held {
+                                this.toggle_compact_navigation(cx);
+                            }
+                        }
+                    }))
+                    .child(
+                        Button::new("gallery-components")
+                            .label(path)
+                            .start_icon(IconName::LayoutSideContentLeft)
+                            .view(ButtonView::Flat)
+                            .size(ButtonSize::S)
+                            .width(ButtonWidth::Max)
+                            .selected(self.navigation_open)
+                            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                                if !matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) {
                                     this.toggle_compact_navigation(cx);
                                 }
-                            }
-                        }))
-                        .child(
-                            Button::new("gallery-components")
-                                .label(path)
-                                .start_icon(IconName::LayoutSideContentLeft)
-                                .view(ButtonView::Flat)
-                                .size(ButtonSize::S)
-                                .width(ButtonWidth::Max)
-                                .selected(self.navigation_open)
-                                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                                    if !matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) {
-                                        this.toggle_compact_navigation(cx);
-                                    }
-                                })),
-                        ),
-                )
-                .child(div().flex_shrink_0().child(self.rust_example_button(cx)))
-            })
+                            })),
+                    ),
+            )
+            .child(div().flex_shrink_0().child(self.rust_example_button(cx)))
     }
 
     fn search_results(

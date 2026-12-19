@@ -435,7 +435,7 @@ impl Gallery {
                 toolbar.child(
                     h_flex().pl(px(84.0)).child(
                         Button::new("gallery-show-sidebar")
-                            .when(desktop, |button| button.label("Show sidebar"))
+                            .when(desktop && !compact, |button| button.label("Show sidebar"))
                             .with_focus_handle(if desktop {
                                 self.show_sidebar_focus.clone()
                             } else {
@@ -664,7 +664,7 @@ impl Gallery {
             });
         if centered {
             let chrome = TITLEBAR_HEIGHT
-                + if self.compact(window) {
+                + if self.compact(window) && !self.preview_full_screen {
                     COMPACT_TOOLBAR_HEIGHT
                 } else {
                     0.0
@@ -793,6 +793,15 @@ impl Render for Gallery {
         let desktop_navigation = desktop && !self.preview_full_screen;
         let sidebar_width = self.sidebar_size.width(window);
         let show_sidebar_button = self.preview_full_screen || (desktop && sidebar_width == px(0.0));
+        let mut toolbar_width = window.viewport_size().width;
+        if desktop {
+            toolbar_width -= px(120.0);
+        }
+        if show_sidebar_button {
+            toolbar_width -= px(120.0);
+        }
+        let compact_controls =
+            compact || (!self.options.bare && toolbar_width < px(navigation::COMPACT_WIDTH));
 
         v_flex()
             .id("gallery")
@@ -809,7 +818,7 @@ impl Render for Gallery {
                     cx.notify();
                 }
             }))
-            .child(self.titlebar(desktop, compact, show_sidebar_button, cx))
+            .child(self.titlebar(desktop, compact_controls, show_sidebar_button, cx))
             .when(!self.options.bare, |gallery| {
                 gallery.child(self.theme_editor_dialog(window, cx))
             })
@@ -836,7 +845,7 @@ impl Render for Gallery {
                         )
                     }),
             )
-            .when(compact, |gallery| {
+            .when(compact && !self.preview_full_screen, |gallery| {
                 gallery.child(self.compact_toolbar(&section, example, cx))
             })
             .when(self.options.section.is_none(), |gallery| {
