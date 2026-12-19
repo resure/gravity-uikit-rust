@@ -519,6 +519,59 @@ fn loading_row(
         })
 }
 
+#[derive(IntoElement)]
+struct SuggestList {
+    list: List,
+    options: Vec<SuggestOption>,
+    events: Rc<SuggestEvents>,
+    loader: Option<ListItemView>,
+}
+
+impl RenderOnce for SuggestList {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let events = self.events;
+        let rows = self.options.into_iter().map(|option| {
+            let SuggestOption {
+                value,
+                label,
+                content,
+                disabled,
+                height,
+            } = option;
+            let row = ListItemView::new(format!("option-{value}"))
+                .title(collapse_html_whitespace(label))
+                .wrap_title(true)
+                .focusable(false)
+                .disabled(disabled);
+            let row = match content {
+                Some(content) => row.content(content),
+                None => row,
+            };
+            let row = match height {
+                Some(height) => row.fixed_height(height),
+                None => row,
+            };
+            if disabled {
+                return row;
+            }
+            let move_events = events.clone();
+            let move_value = value.clone();
+            let action_events = events.clone();
+            row.on_pointer_move(move |window, cx| {
+                if move_events.state.read(cx).visible {
+                    move_events.request_active(Some(move_value.clone()), window, cx);
+                }
+            })
+            .on_click(move |event, window, cx| {
+                if matches!(event, ClickEvent::Mouse(_)) {
+                    action_events.activate(value.clone(), SuggestAction::Pointer, window, cx);
+                }
+            })
+        });
+        self.list.items(rows.chain(self.loader))
+    }
+}
+
 impl RenderOnce for Suggest {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(
@@ -641,44 +694,6 @@ impl RenderOnce for Suggest {
                     .and_then(|render| render(self.input.read(cx).value()))
             }
         } else {
-            let rows = self.options.into_iter().map(|option| {
-                let SuggestOption {
-                    value,
-                    label,
-                    content,
-                    disabled,
-                    height,
-                } = option;
-                let row = ListItemView::new(format!("option-{value}"))
-                    .title(collapse_html_whitespace(label))
-                    .wrap_title(true)
-                    .focusable(false)
-                    .disabled(disabled);
-                let row = match content {
-                    Some(content) => row.content(content),
-                    None => row,
-                };
-                let row = match height {
-                    Some(height) => row.fixed_height(height),
-                    None => row,
-                };
-                if disabled {
-                    return row;
-                }
-                let move_events = events.clone();
-                let move_value = value.clone();
-                let action_events = events.clone();
-                row.on_pointer_move(move |window, cx| {
-                    if move_events.state.read(cx).visible {
-                        move_events.request_active(Some(move_value.clone()), window, cx);
-                    }
-                })
-                .on_click(move |event, window, cx| {
-                    if matches!(event, ClickEvent::Mouse(_)) {
-                        action_events.activate(value.clone(), SuggestAction::Pointer, window, cx);
-                    }
-                })
-            });
             let display = active
                 .filter(|value| events.options.contains(value))
                 .map(|value| format!("option-{value}").into());
@@ -693,29 +708,34 @@ impl RenderOnce for Suggest {
                 .size(list_size)
                 .max_height(max_height)
                 .popup_options(px(4.0), width)
-                .active(display)
-                .items(rows);
+                .active(display);
             if let Some(settings) = self.virtualization {
                 list = list.virtualization(settings);
             }
-            if self.loading {
-                list = list.item(
-                    ListItemView::new("loading")
-                        .focusable(false)
-                        .content(
-                            loading_row(
-                                format!("{}-loader", self.id).into(),
-                                list_size.min_height() - list_size.padding_block() * 2.0,
-                                &state,
-                                frame,
-                                self.on_load_more,
-                            )
-                            .w_full(),
+            let loader = self.loading.then(|| {
+                ListItemView::new("loading")
+                    .focusable(false)
+                    .content(
+                        loading_row(
+                            format!("{}-loader", self.id).into(),
+                            list_size.min_height() - list_size.padding_block() * 2.0,
+                            &state,
+                            frame,
+                            self.on_load_more,
                         )
-                        .fixed_height(list_size.min_height()),
-                );
-            }
-            Some(list.into_any_element())
+                        .w_full(),
+                    )
+                    .fixed_height(list_size.min_height())
+            });
+            Some(
+                SuggestList {
+                    list,
+                    options: self.options,
+                    events: events.clone(),
+                    loader,
+                }
+                .into_any_element(),
+            )
         };
         let panel = if let Some(render) = self.render_popup {
             render(panel)
@@ -945,6 +965,39 @@ impl RenderOnce for Suggest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    #[ignore]
+    fn closed_suggest_redraw(cx: &mut gpui::TestAppContext) {
+        struct Page(Entity<TextInputState>, Vec<SharedString>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Suggest::new("many", self.0.clone())
+                    .virtualization(ListVirtualization::default())
+                    .options(self.1.iter().cloned().map(SuggestOption::new))
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            Page(
+                cx.new(TextInputState::empty),
+                (0..10_000).map(|i| format!("Option {i}").into()).collect(),
+            )
+        });
+        let mut samples = Vec::new();
+        for _ in 0..40 {
+            let start = std::time::Instant::now();
+            cx.update(|_, cx| page.update(cx, |_, cx| cx.notify()));
+            cx.run_until_parked();
+            samples.push(start.elapsed());
+        }
+        samples.sort();
+        eprintln!(
+            "closed Suggest median {:?}, p95 {:?}",
+            samples[20], samples[37]
+        );
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

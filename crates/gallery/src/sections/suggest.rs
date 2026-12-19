@@ -1,7 +1,7 @@
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 
-use gpui::Focusable as _;
 use gpui::{App, Context, Entity, IntoElement, Render, Styled, Task, Window, div, prelude::*, px};
+use gpui::{Focusable as _, SharedString};
 use gravity_uikit::{
     ListVirtualization, Suggest, SuggestOption, SuggestWidth, Text, TextArea, TextColor,
     TextInputSize, TextInputState, TextVariant, TextWhiteSpace, TextWordBreak, prelude::*,
@@ -310,7 +310,11 @@ impl Fixture {
     }
 
     fn options(self, value: &str, loaded: bool) -> Vec<SuggestOption> {
-        let query = value.trim().to_lowercase();
+        let query = match self {
+            Self::Virtual => value,
+            _ => value.trim(),
+        }
+        .to_lowercase();
         match self {
             Self::Disabled | Self::Loading { more: false } => Vec::new(),
             Self::Loading { more: true } => PLANETS[..3]
@@ -318,20 +322,27 @@ impl Fixture {
                 .map(|(name, _)| SuggestOption::new(*name))
                 .collect(),
             Self::Fetch if !loaded => Vec::new(),
-            Self::Virtual => {
-                let query = value.to_lowercase();
-                (0..10_000)
-                    .map(|index| format!("Option {index}"))
-                    .filter(|label| label.to_lowercase().contains(&query))
-                    .map(SuggestOption::new)
-                    .collect()
-            }
+            Self::Virtual => VIRTUAL_OPTIONS
+                .iter()
+                .filter(|(_, key)| query.is_empty() || key.contains(&query))
+                .map(|(label, _)| SuggestOption::new(label.clone()))
+                .collect(),
             Self::Long(layout) => reply_options("", layout),
             Self::CustomInput => reply_options(&query, ReplyLayout::Paragraphs),
             _ => planet_options(&query, matches!(self, Self::Default | Self::Fetch)),
         }
     }
 }
+
+static VIRTUAL_OPTIONS: LazyLock<Vec<(SharedString, String)>> = LazyLock::new(|| {
+    (0..10_000)
+        .map(|index| {
+            let label = format!("Option {index}");
+            let key = label.to_lowercase();
+            (label.into(), key)
+        })
+        .collect()
+});
 
 fn planet_options(query: &str, rich: bool) -> Vec<SuggestOption> {
     PLANETS
@@ -585,4 +596,13 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
             .child(field(id, Fixture::CustomInput, window, cx)),
         _ => unreachable!(),
     }
+}
+
+#[test]
+fn virtual_suggestions_match_case_insensitively_and_preserve_spaces() {
+    let matches = |query| Fixture::Virtual.options(query, false).len();
+    assert_eq!(matches(""), 10_000);
+    assert_eq!(matches("oPTioN 999"), 11);
+    assert_eq!(matches(" 0"), 1);
+    assert_eq!(matches("Option 0 "), 0);
 }
