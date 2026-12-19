@@ -271,6 +271,7 @@ pub struct ListItemView {
     focusable: bool,
     tab_stop: bool,
     managed_focus: Option<FocusHandle>,
+    option_position: Option<(usize, usize)>,
     managed_cells: bool,
     drag_disabled: bool,
     hide_disabled_grip: bool,
@@ -312,6 +313,7 @@ impl ListItemView {
             focusable: true,
             tab_stop: false,
             managed_focus: None,
+            option_position: None,
             managed_cells: false,
             drag_disabled: false,
             hide_disabled_grip: false,
@@ -612,6 +614,7 @@ impl RenderOnce for ListItemView {
             tab_stop,
             managed_focus,
             managed_cells,
+            option_position,
             drag_disabled: _,
             hide_disabled_grip,
             reorder,
@@ -679,6 +682,17 @@ impl RenderOnce for ListItemView {
         let mut row = h_flex()
             .when(rtl, Styled::flex_row_reverse)
             .id(element_id)
+            .when_some(option_position, |row, (position, count)| {
+                row.role(gpui::Role::ListBoxOption)
+                    .aria_position_in_set(position)
+                    .aria_size_of_set(count)
+                    .aria_selected(selected)
+                    .when_some(title.clone(), |row, title| row.aria_label(title))
+                    .when_some(description.clone(), |row, text| row.aria_description(text))
+                    .when(disabled, |row| {
+                        row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    })
+            })
             .items_center()
             .w_full()
             .when(!custom, |row| {
@@ -1171,6 +1185,7 @@ impl ListEntry {
 pub struct List {
     id: SharedString,
     entries: Vec<ListEntry>,
+    accessibility_label: Option<SharedString>,
     item_count: usize,
     size: Option<ListSize>,
     selectable: bool,
@@ -1207,6 +1222,7 @@ impl List {
         Self {
             id: id.into(),
             entries: Vec::new(),
+            accessibility_label: None,
             item_count: 0,
             size: None,
             selectable: false,
@@ -1230,6 +1246,11 @@ impl List {
             on_reorder: None,
             transfer_group: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// The default size of the rows (`m` when unset).
@@ -1713,8 +1734,8 @@ impl ListNavigation {
         let Some(current) = self.focused(window) else {
             if container_focused && !mods.modified() && !self.rows.is_empty() {
                 let target = match stroke.key.as_str() {
-                    "down" => 0,
-                    "up" => self.rows.len() - 1,
+                    "down" | "pagedown" | "home" => 0,
+                    "up" | "pageup" | "end" => self.rows.len() - 1,
                     _ => return,
                 };
                 window.prevent_default();
@@ -1970,7 +1991,8 @@ impl RenderOnce for List {
         let Self {
             id,
             entries,
-            item_count: _,
+            accessibility_label,
+            item_count,
             size,
             selectable,
             selection_style,
@@ -2243,8 +2265,22 @@ impl RenderOnce for List {
         }
 
         let padding = popup_layout.map_or(Pixels::ZERO, |layout| layout.padding);
+        let listbox = keyboard_navigation || selection.is_some() || selectable;
         let mut container = v_flex()
             .id(ElementId::Name(id.clone()))
+            .when(listbox, |list| {
+                list.role(gpui::Role::ListBox)
+                    .aria_size_of_set(item_count)
+                    .when_some(accessibility_label, |list, name| list.aria_label(name))
+                    .when(
+                        selection_mode == Some(ListSelectionMode::Multiple),
+                        |list| {
+                            list.a11y_synthetic_children(|tree| {
+                                tree.parent_node().set_multiselectable()
+                            })
+                        },
+                    )
+            })
             .w_full()
             .p(padding)
             .when_some(popup_layout, |list, layout| list.min_w(layout.min_width));
@@ -2410,6 +2446,7 @@ impl RenderOnce for List {
             if row.size.is_none() {
                 row.size = size;
             }
+            row.option_position = listbox.then_some((index + 1, item_count));
             row.managed_cells = cell_navigation && keyboard_navigation;
             row.selection_style = selection_style;
             if controls_selection {
@@ -2681,6 +2718,75 @@ mod tests {
         assert_eq!(heights, [px(28.0), px(28.0), px(36.0), px(46.0)]);
         assert!(matches!(list.entries[1], ListEntry::Item { index: 0, .. }));
         assert!(matches!(list.entries[3], ListEntry::Item { index: 1, .. }));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn listbox_entry_and_selection_across_sections(cx: &mut gpui::TestAppContext) {
+        struct Languages(FocusHandle);
+        impl gpui::Render for Languages {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    List::new("languages")
+                        .accessibility_label("Languages")
+                        .container_focus(self.0.clone())
+                        .selection_mode(ListSelectionMode::Multiple)
+                        .item(ListItemView::new("rust").title("Rust"))
+                        .section(
+                            "Other",
+                            [
+                                ListItemView::new("python").title("Python").disabled(true),
+                                ListItemView::new("ruby")
+                                    .title("Ruby")
+                                    .description("Dynamic"),
+                            ],
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, cx| Languages(cx.focus_handle()));
+        cx.simulate_accessibility_activation();
+        for (keys, label, position) in [
+            ("pageup space", "Ruby", 3),
+            ("pagedown space", "Rust", 1),
+            ("end space", "Ruby", 3),
+            ("home space", "Rust", 1),
+        ] {
+            cx.update(|window, cx| window.focus(&view.read(cx).0.clone(), cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            for property in [
+                r#""role": "ListBox""#,
+                "Languages",
+                "Dynamic",
+                "Python",
+                r#""size_of_set": 3"#,
+            ] {
+                assert!(tree.contains(property), "{property}: {tree}");
+            }
+            assert_eq!(tree.matches("ListBoxOption").count(), 3);
+            let option = tree
+                .split("ListBoxOption")
+                .find(|option| option.contains(label))
+                .unwrap();
+            assert!(
+                option.contains(&format!(r#""position_in_set": {position}"#)),
+                "{tree}"
+            );
+            assert!(option.contains(r#""selected": true"#), "{keys}: {tree}");
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+            assert!(
+                !cx.update(|window, _| window.debug_a11y_tree_json())
+                    .unwrap()
+                    .contains(r#""selected": true"#)
+            );
+        }
     }
 
     #[test]
