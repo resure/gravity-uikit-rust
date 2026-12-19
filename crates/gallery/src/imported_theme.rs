@@ -1153,6 +1153,11 @@ fn read_export(path: &Path) -> Result<String, String> {
 impl Gallery {
     pub(super) fn import_theme_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let imported = self.theme_editor.applied_theme().is_some();
+        let label = if imported {
+            "Edit imported theme"
+        } else {
+            "Import theme"
+        };
         Button::icon(
             "gallery-import-theme",
             theme_control::toolbar_icon(IconName::Palette, cx.theme().mode),
@@ -1164,14 +1169,8 @@ impl Gallery {
         } else {
             ButtonView::Flat
         })
-        .tooltip(move |window, cx| {
-            Tooltip::new(if imported {
-                "Edit imported theme"
-            } else {
-                "Import theme"
-            })
-            .build(window, cx)
-        })
+        .accessibility_label(label)
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         .on_click(cx.listener(|this, _, _, cx| this.theme_editor.open(cx)))
     }
 

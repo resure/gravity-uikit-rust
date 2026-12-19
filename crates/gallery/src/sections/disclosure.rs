@@ -57,6 +57,7 @@ fn empty_custom_button() -> Disclosure {
 
 fn label_summary() -> Disclosure {
     Disclosure::new("gallery-disclosure-summary-label")
+        .summary("Default node summary")
         .summary_element(Label::new("gallery-disclosure-label").content("Default node summary"))
         .child("Default content")
 }

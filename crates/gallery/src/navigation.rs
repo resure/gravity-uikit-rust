@@ -1114,14 +1114,16 @@ impl Gallery {
                 ),
             )
             .when(has_query, |search| {
+                let label = "Clear search";
                 search.end_content(
-                    Tooltip::new("Clear search")
+                    Tooltip::new(label)
                         .trigger(
                             "gallery-search-clear-tip",
                             Button::icon(
                                 "gallery-search-clear",
                                 Icon::new(IconName::CircleXmark).size(px(14.0)),
                             )
+                            .accessibility_label(label)
                             .view(ButtonView::FlatSecondary)
                             .size(ButtonSize::S)
                             .on_click(cx.listener(
@@ -1273,18 +1275,18 @@ impl Gallery {
                         .weight(gpui::FontWeight::BOLD),
                 );
             entries = entries.child(heading.when(!results.is_empty(), |heading| {
+                let label = "Clear recently opened items";
                 heading.child(
                     div()
                         .opacity(0.0)
                         .group_hover("gallery-recent-heading", |button| button.opacity(1.0))
                         .child(
                             Button::icon("gallery-clear-recent", IconName::TrashBin)
+                                .accessibility_label(label)
                                 .view(ButtonView::Flat)
                                 .size(ButtonSize::Xs)
                                 .focusable(false)
-                                .tooltip(|window, cx| {
-                                    Tooltip::new("Clear recently opened items").build(window, cx)
-                                })
+                                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.recent_sections.truncate(1);
                                     this.search_cursor = None;
@@ -1350,6 +1352,7 @@ impl Gallery {
                                 "gallery-expand-groups",
                                 Icon::new(icon).size_16().color(theme.color.text_secondary),
                             )
+                            .accessibility_label(label)
                             .view(ButtonView::Flat)
                             .size(ButtonSize::Xs)
                             .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))

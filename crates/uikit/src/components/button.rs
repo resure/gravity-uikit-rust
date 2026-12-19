@@ -18,6 +18,8 @@ use gpui::{
     Styled, Window, canvas, div, prelude::FluentBuilder, px, relative,
 };
 
+use gpui_base::A11yDisabledExt;
+
 use crate::components::loading::LoadingStripes;
 use crate::components::overlay::OverlayEasing;
 use crate::icons::{Icon, IconName};
@@ -532,7 +534,9 @@ pub struct Button {
     border_color: Option<Hsla>,
     style_overrides: Option<Box<ButtonStyleOverrides>>,
     shadow: bool,
-    selected: bool,
+    selected: Option<bool>,
+    accessibility_label: Option<SharedString>,
+    expanded: Option<bool>,
     disabled: bool,
     loading: bool,
     focusable: bool,
@@ -560,7 +564,9 @@ impl Button {
             border_color: None,
             style_overrides: None,
             shadow: true,
-            selected: false,
+            selected: None,
+            accessibility_label: None,
+            expanded: None,
             disabled: false,
             loading: false,
             focusable: true,
@@ -659,9 +665,19 @@ impl Button {
         self
     }
 
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
     /// Selected state (Gravity `selected`).
     pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
+        self.selected = Some(selected);
         self
     }
 
@@ -910,7 +926,7 @@ impl Button {
     fn resolved_style(&self, theme: &Theme) -> (ViewStyle, ButtonStyleOverrides) {
         let view = self.view;
         let mut style = Self::view_style(view, theme);
-        if self.selected {
+        if self.selected == Some(true) {
             Self::selected_style(view, &mut style, theme);
         }
         if self.disabled && !self.loading {
@@ -1105,6 +1121,9 @@ impl RenderOnce for Button {
         let Self {
             id,
             label,
+            accessibility_label,
+            expanded,
+            selected,
             label_variant,
             start_icon,
             end_icon,
@@ -1270,6 +1289,23 @@ impl RenderOnce for Button {
         });
         let mut root = div()
             .id(element_id)
+            .role(if href.is_some() {
+                gpui::Role::Link
+            } else {
+                gpui::Role::Button
+            })
+            .when_some(
+                accessibility_label.or_else(|| label.clone()),
+                |button, name| button.aria_label(name),
+            )
+            .when_some(expanded, |button, open| button.aria_expanded(open))
+            .when_some(selected.filter(|_| href.is_none()), |button, pressed| {
+                button.aria_toggled(if pressed {
+                    gpui::accesskit::Toggled::True
+                } else {
+                    gpui::accesskit::Toggled::False
+                })
+            })
             .flex()
             .flex_row()
             .when(rtl, |root| root.flex_row_reverse())
@@ -1485,7 +1521,8 @@ impl RenderOnce for Button {
         if standard_size {
             return content
                 .append(root, text_color, 1.0, false)
-                .children(outline);
+                .children(outline)
+                .a11y_disabled(!enabled);
         }
         root = content.measurement().append(root, text_color, 1.0, true);
         let shadows = if pressed && !style.shadow_active.is_empty() {
@@ -1562,13 +1599,53 @@ impl RenderOnce for Button {
         .bottom(-px(1.0))
         .left(-layout_border.left)
         .right(-layout_border.right);
-        root.child(face).children(outline)
+        root.child(face).children(outline).a11y_disabled(!enabled)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn accessibility_distinguishes_link_toggle_and_disclosure(cx: &mut gpui::TestAppContext) {
+        struct Actions;
+        impl gpui::Render for Actions {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .child(Button::new("link").label("Docs").href(""))
+                    .child(
+                        Button::new("toggle")
+                            .accessibility_label("Pin")
+                            .selected(false),
+                    )
+                    .child(
+                        crate::Disclosure::new("more")
+                            .summary_button(Button::new("details").label("Details"))
+                            .expanded(true)
+                            .child("Extra"),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Actions);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        for property in [
+            r#""role": "Link""#,
+            r#""label": "Docs""#,
+            r#""label": "Pin""#,
+            r#""toggled": "False""#,
+            r#""expanded": true"#,
+            r#""label": "Details""#,
+        ] {
+            assert!(tree.contains(property), "{tree}");
+        }
+        assert_eq!(tree.matches(r#""toggled":"#).count(), 1);
+    }
 
     #[gpui::test]
     fn button_keyboard_activation_follows_focus_and_link_semantics(cx: &mut gpui::TestAppContext) {

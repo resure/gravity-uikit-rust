@@ -460,6 +460,7 @@ impl Gallery {
                             } else {
                                 self.preview_full_screen_focus.clone()
                             })
+                            .accessibility_label("Show sidebar")
                             .start_icon(IconName::LayoutSideContentLeft)
                             .view(ButtonView::Flat)
                             .size(ButtonSize::S)
@@ -504,6 +505,7 @@ impl Gallery {
                     )
                     .view(ButtonView::Flat)
                     .size(ButtonSize::M)
+                    .accessibility_label("Reload story")
                     .tooltip(|window, cx| Tooltip::new("Reload story").build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reload_story(cx);
@@ -540,6 +542,7 @@ impl Gallery {
                     )
                     .view(ButtonView::Flat)
                     .size(ButtonSize::S)
+                    .accessibility_label("Open in Storybook isolation mode")
                     .tooltip(|window, cx| {
                         Tooltip::new("Open in Storybook isolation mode").build(window, cx)
                     })
@@ -565,6 +568,7 @@ impl Gallery {
                 };
                 toolbar.child(
                     Button::icon("gallery-preview-full-screen", icon)
+                        .accessibility_label(label)
                         .with_focus_handle(self.preview_full_screen_focus.clone())
                         .view(view)
                         .size(ButtonSize::S)

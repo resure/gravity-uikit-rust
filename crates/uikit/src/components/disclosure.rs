@@ -370,8 +370,10 @@ impl RenderOnce for Disclosure {
             mouse_toggle(window, cx);
         };
 
+        let accessible_name = summary.clone();
         let trigger = if let Some(button) = summary_button {
             button
+                .expanded(expanded)
                 .disabled(disabled)
                 .focusable(!disabled)
                 .with_focus_handle(focus_handle.clone())
@@ -391,8 +393,12 @@ impl RenderOnce for Disclosure {
             );
             let content =
                 summary_element.unwrap_or_else(|| summary.unwrap_or_default().into_any_element());
-            let trigger = div()
-                .id(element_id)
+            let trigger = gpui_base::AccordionTrigger::new(element_id)
+                .open(expanded)
+                .disabled(disabled)
+                .when_some(accessible_name.clone(), |trigger, name| {
+                    trigger.aria_label(name)
+                })
                 .flex()
                 .when(rtl, |trigger| {
                     trigger.flex_row_reverse().text_align(TextAlign::Center)
@@ -418,7 +424,7 @@ impl RenderOnce for Disclosure {
                     trigger
                         .cursor_pointer()
                         .track_focus(&focus_handle)
-                        .on_click(click),
+                        .on_change(move |_, event, window, cx| click(event, window, cx)),
                     &focus_handle,
                     theme.color.line_focus,
                     px(0.0),
@@ -465,6 +471,11 @@ impl RenderOnce for Disclosure {
         if keep_mounted || opacity.is_some() {
             let details = v_flex()
                 .id(details_id)
+                .when(expanded, |details| {
+                    details
+                        .role(gpui::Role::Region)
+                        .when_some(accessible_name, |details, name| details.aria_label(name))
+                })
                 .track_focus(&details_focus)
                 .when(rtl, |details| {
                     details.flex_wrap_reverse().text_align(TextAlign::Right)
@@ -562,6 +573,64 @@ impl RenderOnce for DisclosureSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn disclosure_keeps_the_editor_below_its_summary(cx: &mut gpui::TestAppContext) {
+        struct Form(gpui::Entity<crate::TextInputState>);
+        impl gpui::Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(260.)).child(
+                    Disclosure::new("textarea-disclosure")
+                        .summary("TextArea inside")
+                        .disable_transition(true)
+                        .child(
+                            div()
+                                .debug_selector(|| "editor".into())
+                                .child(crate::TextArea::new("textarea-inside", self.0.clone())),
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            Form(cx.new(|cx| crate::TextInputState::new(cx, "first line\nsecond line\nthird line")))
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let closed = tree(cx);
+        assert!(closed.contains(r#""expanded": false"#), "{closed}");
+        assert!(cx.debug_bounds("editor").is_none());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let opened = tree(cx);
+        for property in [
+            r#""expanded": true"#,
+            r#""label": "TextArea inside""#,
+            r#""role": "Region""#,
+        ] {
+            assert!(opened.contains(property), "{opened}");
+        }
+        #[cfg(debug_assertions)]
+        {
+            let editor = cx.debug_bounds("editor").unwrap();
+            assert!(
+                editor.origin.y >= px(16.) && editor.origin.y <= px(24.),
+                "{editor:?}"
+            );
+            assert_eq!(editor.size.width, px(260.));
+        }
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("editor").is_none());
+    }
 
     #[test]
     fn details_fade_keeps_closing_content_through_the_exit_duration() {

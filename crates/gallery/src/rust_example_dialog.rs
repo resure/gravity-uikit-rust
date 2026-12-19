@@ -92,6 +92,7 @@ impl Gallery {
         )
         .view(ButtonView::Flat)
         .size(ButtonSize::S)
+        .accessibility_label("View Rust example")
         .tooltip(|window, cx| Tooltip::new("View Rust example").build(window, cx))
         .on_click(cx.listener(|gallery, _, _, cx| gallery.open_rust_example(cx)))
     }
