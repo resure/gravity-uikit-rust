@@ -892,12 +892,18 @@ impl Menu {
                 let current = inline_rows
                     .iter()
                     .position(|(_, handle)| handle.is_focused(window));
-                let Some(next) = menu_row_target(
-                    event.keystroke.key.as_str(),
-                    current,
-                    inline_rows.len(),
-                    false,
-                ) else {
+                let key = event.keystroke.key.as_str();
+                let Some(next) =
+                    menu_row_target(key, current, inline_rows.len(), false).or_else(|| {
+                        menu_page_target(
+                            key,
+                            current,
+                            inline_rows.len(),
+                            scroll.as_ref()?,
+                            |index| inline_rows[index].0,
+                        )
+                    })
+                else {
                     return;
                 };
                 let (index, handle) = &inline_rows[next];
@@ -2589,7 +2595,15 @@ fn handle_menu_key(
     let target = if activate {
         Some(0)
     } else {
-        menu_row_target(key, current, level.rows.len(), wrap_navigation)
+        menu_row_target(key, current, level.rows.len(), wrap_navigation).or_else(|| {
+            menu_page_target(
+                key,
+                current,
+                level.rows.len(),
+                view.scrolls.get(depth)?,
+                |index| level.rows[index].scroll_index,
+            )
+        })
     };
     let Some(target) = target else {
         return false;
@@ -2603,6 +2617,44 @@ fn handle_menu_key(
         });
     }
     true
+}
+
+fn menu_page_target(
+    key: &str,
+    current: Option<usize>,
+    len: usize,
+    scroll: &ScrollHandle,
+    row_index: impl Fn(usize) -> usize,
+) -> Option<usize> {
+    let forward = match key {
+        "pagedown" => true,
+        "pageup" => false,
+        _ => return None,
+    };
+    let last = len.checked_sub(1)?;
+    let Some(current) = current else {
+        return Some(if forward { 0 } else { last });
+    };
+    let height = scroll.bounds().size.height;
+    let row = |index| scroll.bounds_for_item(row_index(index));
+    let start = row(current)?;
+    let mut target = current;
+    while let Some(next) = target
+        .checked_add_signed(if forward { 1 } else { -1 })
+        .filter(|&next| next < len)
+    {
+        let Some(candidate) = row(next) else { break };
+        let span = if forward {
+            candidate.bottom() - start.top()
+        } else {
+            start.bottom() - candidate.top()
+        };
+        if span > height && target != current {
+            break;
+        }
+        target = next;
+    }
+    Some(target)
 }
 
 fn menu_row_target(key: &str, current: Option<usize>, len: usize, wrap: bool) -> Option<usize> {
@@ -2752,6 +2804,97 @@ mod tests {
         let long = cx.debug_bounds("menu-row-long-0").unwrap();
         assert_eq!(short.size.width, long.size.width);
         assert_eq!(short.left(), long.left());
+    }
+
+    #[gpui::test]
+    fn menu_page_keys_keep_outer_scroll_still_and_measure_headers(cx: &mut gpui::TestAppContext) {
+        struct Page(ScrollHandle, Option<SharedString>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                crate::ScrollContainer::new("outer")
+                    .height(px(150.))
+                    .with_scroll_handle(self.0.clone())
+                    .child(
+                        Menu::new("commands")
+                            .max_height(px(100.))
+                            .item(MenuItem::new("A", "A"))
+                            .item(MenuItem::new("B", "B"))
+                            .group(
+                                MenuGroup::new("Formats").items(
+                                    ["C", "D", "E", "F", "G"].map(|id| MenuItem::new(id, id)),
+                                ),
+                            )
+                            .on_select(cx.processor(|page: &mut Self, id: SharedString, _, _| {
+                                page.1 = Some(id)
+                            })),
+                    )
+                    .child(div().h(px(500.)).flex_none())
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Page(ScrollHandle::new(), None));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        for (keys, expected) in [
+            ("pagedown enter", "B"),
+            ("pagedown enter", "C"),
+            ("pagedown enter", "E"),
+            ("pagedown pagedown enter", "G"),
+            ("pageup enter", "E"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let page = page.read(cx);
+                assert_eq!(page.1.as_deref(), Some(expected));
+                assert_eq!(page.0.offset().y, px(0.));
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn menu_page_keys_follow_the_open_submenu_and_skip_disabled_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Page(Option<SharedString>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let child = Menu::new("formats").max_height(px(100.)).items(
+                    ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
+                        .map(|name| MenuItem::new(name, name).disabled(name == "C")),
+                );
+                DropdownMenu::new("actions")
+                    .trigger_button(MenuTrigger::new("more"))
+                    .item(MenuItem::new("export", "Export").submenu(child))
+                    .on_select(
+                        cx.processor(|page: &mut Self, id: SharedString, _, _| page.0 = Some(id)),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (page, cx) = cx.add_window_view(|_, _| Page(None));
+        cx.simulate_resize(gpui::size(px(600.), px(400.)));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down right");
+        cx.run_until_parked();
+        let first = cx.debug_bounds("menu-row-A").unwrap();
+        cx.simulate_keystrokes("pagedown pagedown pagedown");
+        cx.run_until_parked();
+        let visible = cx.debug_bounds("menu-row-F").unwrap();
+        assert!(
+            visible.bottom() <= first.top() + px(100.),
+            "{first:?} {visible:?}"
+        );
+        cx.simulate_keystrokes("pageup enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(page.read(cx).0.as_deref(), Some("D")));
     }
 
     #[cfg(debug_assertions)]
