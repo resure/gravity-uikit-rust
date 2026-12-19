@@ -20,6 +20,16 @@ macro_rules! example_file {
     };
 }
 
+macro_rules! render_example {
+    ($file:literal, $view:ident) => {
+        example_file!(
+            $file,
+            Some(concat!("impl Render for ", stringify!($view))),
+            "render"
+        )
+    };
+}
+
 pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample> {
     let function = if example.is_some() {
         "example"
@@ -91,7 +101,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("text_area", Some("custom-theme")) => {
             example_file!("text_entry_stories", "area_theme_column")
         }
-        ("typography", Some(_)) => example_file!("typography_stories", "example"),
+        ("typography", Some(_)) => render_example!("typography_stories", TypographyStory),
         ("accordion", _) => example_file!("accordion", function),
         ("action_tooltip", _) => example_file!("action_tooltip", function),
         ("actions_panel", Some("default")) => example_file!(
@@ -109,11 +119,12 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ),
         ("alert", _) => example_file!("alert", function),
         ("arrow_toggle", _) => example_file!("arrow_toggle", function),
-        ("async_action", _) => example_file!("async_action", "example"),
+        ("async_action", _) => render_example!("async_action", AsyncActionDemo),
         ("avatar", _) => example_file!("avatar", function),
-        ("avatar_stack", _) => example_file!("avatar_stack", function),
-        ("branding_example", _) => example_file!("branding_example", "example"),
-        ("branding_palette", _) => example_file!("branding_palette", "example"),
+        ("avatar_stack", Some(_)) => example_file!("avatar_stack", "example"),
+        ("avatar_stack", None) => render_example!("avatar_stack", AvatarStackDemo),
+        ("branding_example", _) => render_example!("branding_example", BrandingExample),
+        ("branding_palette", _) => render_example!("branding_palette", PaletteGenerator),
         ("breadcrumbs", _) => example_file!("breadcrumbs", function),
         ("button", Some("default")) => {
             example_file!("button", Some("impl ButtonDemo"), "default_button")
@@ -132,15 +143,16 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("card", _) => example_file!("card", function),
         ("checkbox", _) => example_file!("checkbox", function),
         ("clipboard_button", _) => example_file!("clipboard_button", function),
-        ("clipboard_icon", _) => example_file!("clipboard_icon", function),
+        ("clipboard_icon", _) => example_file!("clipboard_icon", "example"),
         ("col", _) => example_file!("layout_stories", "col"),
         ("collapse_children", _) => example_file!("collapse_children", "example"),
-        ("color_generator", _) => example_file!("color_generator", "example"),
-        ("color_picker", _) => example_file!("color_picker", function),
-        ("colors", _) => example_file!("colors", function),
+        ("color_generator", _) => render_example!("color_generator", ColorGenerator),
+        ("color_picker", Some(_)) => example_file!("color_picker", "example"),
+        ("color_picker", None) => render_example!("color_picker", ColorPickerDemo),
+        ("colors", _) => render_example!("colors", ColorsDemo),
         ("container", _) => example_file!("layout_stories", "container"),
         ("control_label", _) => example_file!("control_label", function),
-        ("copy_to_clipboard", _) => example_file!("copy_to_clipboard", function),
+        ("copy_to_clipboard", _) => render_example!("copy_to_clipboard", CopyToClipboardDemo),
         ("definition_list", _) => example_file!("definition_list", function),
         ("dialog", Some("default")) => {
             example_file!("dialog", Some("impl DialogStories"), "default_dialog")
@@ -157,9 +169,11 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("drawer", None) => example_file!("drawer", Some("impl Render for DrawerDemo"), "render"),
         ("drop_zone", _) => example_file!("file_hooks", "drop_example"),
         ("dropdown_menu", _) => example_file!("legacy_menu", "dropdown_example"),
-        ("file_drop_zone", _) => example_file!("file_drop_zone", function),
+        ("file_drop_zone", Some(_)) => example_file!("file_drop_zone", "example"),
+        ("file_drop_zone", None) => render_example!("file_drop_zone", FileDropZoneDemo),
         ("file_input", _) => example_file!("file_hooks", "input_example"),
-        ("file_preview", _) => example_file!("file_preview", function),
+        ("file_preview", Some(_)) => example_file!("file_preview", "example"),
+        ("file_preview", None) => render_example!("file_preview", FilePreviewDemo),
         ("flex", _) => example_file!("layout_stories", "flex"),
         ("help_mark", _) => example_file!("help_mark", function),
         ("hotkey", _) => example_file!("hotkey", function),
@@ -174,11 +188,22 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             example_file!("link", Some("impl Render for LinkShowcase"), "render")
         }
         ("link", _) => example_file!("link", function),
-        ("list", _) => example_file!("list", function),
-        ("list_item_view", _) => example_file!("list_item_view", function),
+        ("list", None) => render_example!("list", ListDemo),
+        ("list_item_view", Some("nesting")) => render_example!("list_item_view", Nesting),
+        ("list_item_view", id) => example_file!(
+            "list_item_view",
+            match id {
+                Some("default") => "default_row",
+                Some("drag-handle") => "drag_handle",
+                Some("custom-element") => "custom_element",
+                Some(name @ ("sizes" | "slots" | "states" | "selection")) => name,
+                _ => "showcase",
+            }
+        ),
         ("list_virtualizer", _) => example_file!("list_virtualizer", function),
         ("loader", _) => example_file!("loader", function),
-        ("menu", _) => example_file!("menu", function),
+        ("menu", Some(_)) => example_file!("menu", "example"),
+        ("menu", None) => render_example!("menu", MenuDemo),
         ("modal", Some(_)) => example_file!("modal", Some("impl ModalStories"), "modal"),
         ("modal", None) => example_file!("modal", Some("impl Render for ModalDemo"), "render"),
         ("number_input", Some("step")) => example_file!("number_input", "step_fields"),
@@ -194,43 +219,51 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         }
         ("palette", _) => example_file!("palette", function),
         ("password_input", _) => example_file!("text_entry_stories", "password_example"),
-        ("pin_input", _) => example_file!("pin_input", function),
+        ("pin_input", Some(_)) => example_file!("pin_input", "example"),
+        ("pin_input", None) => render_example!("pin_input", PinInputDemo),
         ("placeholder_container", _) => example_file!("placeholder_container", function),
         ("popover", _) => example_file!("popover", function),
-        ("popup", _) => example_file!("popup", function),
-        ("portal", _) => example_file!("portal", function),
+        ("popup", Some(_)) => example_file!("popup", "example"),
+        ("popup", None) => render_example!("popup", PopupDemo),
+        ("portal", Some(_)) => example_file!("portal", "example"),
+        ("portal", None) => render_example!("portal", PortalDemo),
         ("progress", _) => example_file!("progress", function),
         ("radio", _) => example_file!("radio", function),
         ("radio_group", _) => example_file!("radio_group", function),
         ("row", _) => example_file!("layout_stories", "row"),
         ("scroll_container", _) => example_file!("scroll_container", "section"),
         ("segmented_radio_group", _) => example_file!("segmented_radio_group", function),
-        ("select", _) => example_file!("select", function),
-        ("sheet", _) => example_file!("sheet", function),
+        ("select", None) => render_example!("select", SelectDemo),
+        ("sheet", Some(_)) => render_example!("sheet", SheetStory),
+        ("sheet", None) => render_example!("sheet", SheetDemo),
         ("skeleton", _) => example_file!("skeleton", function),
-        ("slider", _) => example_file!("slider", function),
+        ("slider", Some(_)) => example_file!("slider", "example"),
+        ("slider", None) => render_example!("slider", SliderDemo),
         ("spin", _) => example_file!("spin", function),
         ("stepper", _) => example_file!("stepper", function),
         ("suggest", _) => example_file!("suggest", function),
         ("switch", _) => example_file!("switch", function),
-        ("table", _) => example_file!("table", function),
-        ("table_column_setup", _) => example_file!("table_column_setup", function),
-        ("tabs", _) => example_file!("tabs", function),
+        ("table", None) => render_example!("table", TableDemo),
+        ("table_column_setup", _) => example_file!("table_column_setup", "example"),
+        ("tabs", None) => render_example!("tabs", TabsDemo),
         ("text", Some("with-custom-element-render")) => {
             example_file!("text", "custom_element_button")
         }
-        ("text", _) => example_file!("text", function),
+        ("text", _) => example_file!("text", "example"),
         ("text-wrapping", _) => example_file!("typography", "wrapping_section"),
         ("text_area", _) => example_file!("text_entry_stories", "text_area_example"),
-        ("text_input", _) => example_file!("text_input", function),
-        ("theme_provider", _) => example_file!("theme_provider", function),
+        ("text_input", None) => render_example!("text_input", TextInputDemo),
+        ("theme_provider", Some(_)) => render_example!("theme_provider", ScopedStory),
+        ("theme_provider", None) => render_example!("theme_provider", ThemeDemo),
         ("toaster", _) => example_file!("toaster", function),
-        ("toc", _) => example_file!("toc", function),
+        ("toc", Some(_)) => render_example!("toc", TocStory),
+        ("toc", None) => render_example!("toc", TocDemo),
         ("tooltip", _) => example_file!("tooltip", function),
-        ("typography", _) => example_file!("typography", function),
+        ("typography", None) => render_example!("typography", TypographyDemo),
         ("user", _) => example_file!("user", function),
-        ("user_label", _) => example_file!("user_label", function),
-        ("virtualizer", _) => example_file!("virtualizer", function),
+        ("user_label", Some(_)) => example_file!("user_label", "example"),
+        ("user_label", None) => render_example!("user_label", UserLabelDemo),
+        ("virtualizer", _) => render_example!("virtualizer", Archive),
         _ => return None,
     };
     let (line, entry) = source_entry(text, implementation, function).unwrap_or((1, text));
@@ -324,6 +357,14 @@ mod tests {
     fn example_source_follows_the_actual_rust_dispatch() {
         for (section, example, file, signature) in [
             ("overview", None, "overview.rs", "fn landing("),
+            ("slider", Some("default"), "slider.rs", "fn example("),
+            (
+                "list_item_view",
+                Some("slots"),
+                "list_item_view.rs",
+                "fn slots(",
+            ),
+            ("sheet", Some("default"), "sheet.rs", "fn render("),
             (
                 "list",
                 Some("drag-and-drop"),
@@ -335,7 +376,7 @@ mod tests {
                 "typography",
                 Some("variants"),
                 "typography_stories.rs",
-                "fn example(",
+                "fn render(",
             ),
             (
                 "select",
@@ -349,7 +390,7 @@ mod tests {
                 "text_entry_stories.rs",
                 "fn text_input_example(",
             ),
-            ("text_input", None, "text_input.rs", "fn section("),
+            ("text_input", None, "text_input.rs", "fn render("),
             (
                 "legacy_menu",
                 Some("default"),
@@ -367,6 +408,38 @@ mod tests {
                 actual.entry.lines().next(),
             );
             assert!(actual.entry.ends_with('}'));
+        }
+    }
+
+    #[test]
+    fn section_examples_include_component_construction() {
+        for (section, builder) in [
+            ("avatar_stack", "AvatarStack::new"),
+            ("colors", "SegmentedRadioGroup::new"),
+            ("color_picker", "ColorPicker::new"),
+            ("copy_to_clipboard", ".copy("),
+            ("file_drop_zone", "FileDropZone::new"),
+            ("file_preview", "FilePreview::new"),
+            ("list", "List::new"),
+            ("menu", "Menu::new"),
+            ("pin_input", "PinInput::new"),
+            ("popup", "Popup::new"),
+            ("portal", "Portal::new"),
+            ("select", "Select::new"),
+            ("sheet", "Sheet::new"),
+            ("slider", "Slider::new"),
+            ("table", "Table::new"),
+            ("tabs", "Tabs::new"),
+            ("text_input", "TextInput::new"),
+            ("theme_provider", "ThemeProvider::new"),
+            ("toc", "Toc::new"),
+            ("typography", "Text::new"),
+            ("user_label", "UserLabel::new"),
+            ("virtualizer", "Virtualizer::with_shared_rows"),
+        ] {
+            let example = source(section, None).unwrap();
+            assert_ne!(example.entry, example.text);
+            assert!(example.entry.contains(builder), "{section} needs {builder}");
         }
     }
 
