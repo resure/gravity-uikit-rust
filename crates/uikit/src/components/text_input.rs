@@ -3577,6 +3577,7 @@ impl Element for InputElement {
         } else {
             self.config.line_height
         };
+        let field = bounds;
         let mut bounds = bounds;
         let mut layout = self.shape(window, cx, bounds.size.width, false);
         let scrollbar_width = self.config.scrollbar_width;
@@ -3673,7 +3674,27 @@ impl Element for InputElement {
             bounds.origin.y + self.config.padding_block - scroll.y,
         );
 
-        let visible = bounds.intersect(&window.content_mask().bounds);
+        let viewport = window.content_mask().bounds;
+        if focused
+            && previous_caret != Some(cursor_point)
+            && self.state.read(cx).selection_drag.is_none()
+        {
+            let mut target = field;
+            if !self.config.multiline {
+                target.origin.y -= (self.config.size.height() - field.size.height) / 2.;
+                target.size.height = self.config.size.height();
+            }
+            if target.size.height > viewport.size.height {
+                target.origin.y = origin.y + cursor_point.y;
+                target.size.height = self.config.line_height;
+            }
+            if target.size.width > viewport.size.width {
+                target.origin.x = origin.x + cursor_point.x;
+                target.size.width = px(1.5);
+            }
+            window.request_autoscroll(target);
+        }
+        let visible = bounds.intersect(&viewport);
         let selection = layout
             .selection_quads(
                 display_selection,
@@ -5303,6 +5324,101 @@ impl PasswordInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct InputForm {
+        rows: usize,
+        scroll: gpui::ScrollHandle,
+        name: Entity<TextInputState>,
+        notes: Entity<TextInputState>,
+    }
+
+    impl Render for InputForm {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::ScrollContainer::new("input-form")
+                .height(px(110.0))
+                .with_scroll_handle(self.scroll.clone())
+                .child(div().h(px(200.0)).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(TextInput::new("name", self.name.clone())),
+                )
+                .child(div().h(px(200.0)).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(TextArea::new("notes", self.notes.clone()).rows(self.rows)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn reveal_form_inputs_and_preserve_manual_scroll(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let scroll = gpui::ScrollHandle::new();
+        let (form, cx) = cx.add_window_view(|_, cx| InputForm {
+            rows: 4,
+            scroll: scroll.clone(),
+            name: cx.new(|cx| TextInputState::new(cx, "Name")),
+            notes: cx.new(|cx| TextInputState::new(cx, "line\n".repeat(100))),
+        });
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.focus_next());
+            cx.run_until_parked();
+        };
+        tab(cx);
+        tab(cx);
+        cx.update(|window, cx| assert!(form.read(cx).name.read(cx).is_focused(window)));
+        assert!(scroll.offset().y < px(-100.0));
+        tab(cx);
+        cx.update(|window, cx| {
+            let notes = form.read(cx).notes.read(cx);
+            assert!(notes.is_focused(window));
+            assert!(notes.scroll.y > Pixels::ZERO);
+        });
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        cx.update(|window, _| {
+            scroll.set_offset(Point::default());
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, Pixels::ZERO);
+        cx.simulate_keystrokes("cmd-up");
+        cx.update(|_, cx| assert_eq!(form.read(cx).notes.read(cx).scroll.y, Pixels::ZERO));
+        assert!(scroll.offset().y < px(-300.0));
+    }
+
+    #[gpui::test]
+    fn reveal_form_caret_in_oversized_text_area(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let scroll = gpui::ScrollHandle::new();
+        let (form, cx) = cx.add_window_view(|_, cx| InputForm {
+            rows: 30,
+            scroll: scroll.clone(),
+            name: cx.new(|cx| TextInputState::new(cx, "")),
+            notes: cx.new(|cx| TextInputState::new(cx, "line\n".repeat(100))),
+        });
+        cx.update(|window, cx| form.read(cx).notes.read(cx).focus(window));
+        cx.run_until_parked();
+        for key in ["cmd-up", "cmd-down", "cmd-up"] {
+            cx.simulate_keystrokes(key);
+            cx.update(|_, cx| {
+                let notes = form.read(cx).notes.read(cx);
+                let top = notes.last_bounds.unwrap().top()
+                    + notes.config.padding_block
+                    + notes.previous_caret.unwrap().y
+                    - notes.scroll.y;
+                assert!(top >= scroll.bounds().top());
+                assert!(top + notes.config.line_height <= scroll.bounds().bottom());
+            });
+        }
+    }
 
     #[gpui::test]
     #[ignore]
