@@ -30,6 +30,7 @@
 //! # }
 //! ```
 
+use gpui_base::A11yDisabledExt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -472,6 +473,8 @@ fn track_addon_press(
 pub struct Label {
     id: SharedString,
     children: Vec<AnyElement>,
+    accessibility_label: Option<SharedString>,
+    addon_label: Option<SharedString>,
     value: Option<SharedString>,
     icon: Option<LabelIcon>,
     theme: LabelTheme,
@@ -493,6 +496,8 @@ impl Label {
         Self {
             id: id.into(),
             children: Vec::new(),
+            accessibility_label: None,
+            addon_label: None,
             value: None,
             icon: None,
             theme: LabelTheme::Normal,
@@ -507,6 +512,16 @@ impl Label {
             on_copy: None,
             on_close_click: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(name.into());
+        self
+    }
+
+    pub fn addon_label(mut self, name: impl Into<SharedString>) -> Self {
+        self.addon_label = Some(name.into());
+        self
     }
 
     /// The label content (Gravity `children`).
@@ -615,6 +630,8 @@ impl RenderOnce for Label {
         let Self {
             id,
             mut children,
+            accessibility_label,
+            addon_label,
             value,
             icon,
             theme: label_theme,
@@ -788,9 +805,23 @@ impl RenderOnce for Label {
                 .min_w_0()
                 .items_center()
                 .rounded(radius);
+            let caption = plain_caption(&mut children);
+            if caption_is_button {
+                let name = accessibility_label.or_else(|| {
+                    caption
+                        .as_ref()
+                        .map(|caption| match value.as_ref().filter(|v| !v.is_empty()) {
+                            Some(value) => format!("{caption}: {value}").into(),
+                            None => caption.clone(),
+                        })
+                });
+                main = main
+                    .role(gpui::Role::Button)
+                    .when_some(name, |main, name| main.aria_label(name));
+            }
             if has_content {
                 let key = div().flex_grow_1().min_w_0().overflow_hidden();
-                let key = if let Some(text) = plain_caption(&mut children) {
+                let key = if let Some(text) = caption {
                     key.child(selectable_ellipsized_text("label-key", text))
                 } else {
                     key.whitespace_normal()
@@ -869,7 +900,7 @@ impl RenderOnce for Label {
             } else if let Some(copy) = perform_copy.clone() {
                 main = main.on_click(move |_, window, cx| copy(window, cx));
             }
-            root = root.child(main);
+            root = root.child(main.a11y_disabled(disabled && caption_is_button));
         }
 
         let addon_icon = if type_copy {
@@ -886,6 +917,14 @@ impl RenderOnce for Label {
             let addon_id = ElementId::Name(format!("{id}-addon").into());
             let mut addon = div()
                 .id(addon_id.clone())
+                .when(type_copy || type_close, |addon| {
+                    let fallback = if type_copy { "Copy" } else { "Close" };
+                    addon.role(gpui::Role::Button).aria_label(
+                        addon_label
+                            .filter(|label| !label.is_empty())
+                            .unwrap_or_else(|| fallback.into()),
+                    )
+                })
                 .absolute()
                 .top_0()
                 .size(height)
@@ -954,7 +993,11 @@ impl RenderOnce for Label {
                         .size(icon_size * scale)
                         .color(text_color),
                 );
-            root = root.child(addon.child(face));
+            root = root.child(
+                addon
+                    .child(face)
+                    .a11y_disabled(disabled && (type_close || type_copy)),
+            );
         }
 
         // `.g-label_theme_clear` paints a hairline border as an inset box-shadow; GPUI has no
@@ -990,6 +1033,56 @@ fn plain_caption(children: &mut [AnyElement]) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn label_actions_have_separate_accessible_names(cx: &mut gpui::TestAppContext) {
+        struct Page(bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .child(
+                        Label::new("tag")
+                            .content("Status")
+                            .value("Open")
+                            .on_click(|_, _, _| {})
+                            .label_type(LabelType::Close)
+                            .addon_label("Clear status"),
+                    )
+                    .child(
+                        Label::new("key")
+                            .content("Key")
+                            .label_type(LabelType::Copy)
+                            .disabled(true),
+                    )
+                    .child(
+                        crate::UserLabel::new("owner", "Alex")
+                            .on_click(cx.listener(|page, _, _, _| page.0 = true))
+                            .on_close_click(|_, _, _| {}),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Page(false));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        for name in ["Status: Open", "Clear status", "Copy", "Alex", "Remove"] {
+            assert!(tree.contains(&format!(r#""label": "{name}""#)), "{tree}");
+        }
+        assert_eq!(tree.matches(r#""role": "Button""#).count(), 5, "{tree}");
+        for _ in 0..3 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(page.read(cx).0, "disabled Copy must be skipped"));
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

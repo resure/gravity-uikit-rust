@@ -398,7 +398,14 @@ impl RenderOnce for UserLabel {
         if let Some(handler) = on_click {
             let focus = keyed_focus_handle(main_id, window, cx).0.tab_stop(true);
             main = keyboard_focus_ring(
-                main.relative().track_focus(&focus).cursor_pointer(),
+                main.relative()
+                    .role(gpui::Role::Button)
+                    .aria_label(match &description {
+                        Some(description) => SharedString::from(format!("{text}, {description}")),
+                        None => text.clone(),
+                    })
+                    .track_focus(&focus)
+                    .cursor_pointer(),
                 &focus,
                 theme.color.line_focus,
                 -px(1.0),
@@ -461,6 +468,8 @@ impl RenderOnce for UserLabel {
             );
             let close = div()
                 .id(close_id)
+                .role(gpui::Role::Button)
+                .aria_label("Remove")
                 .flex()
                 .h_full()
                 .items_center()
