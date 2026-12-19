@@ -318,6 +318,8 @@ impl Suggest {
 }
 
 struct SuggestState {
+    hover_request: Option<SharedString>,
+    controlled_active: Option<Option<SharedString>>,
     open: bool,
     active: Option<SharedString>,
     visible: bool,
@@ -417,6 +419,21 @@ impl SuggestEvents {
         if let Some(on_change) = &self.on_active_change {
             on_change(active, window, cx);
         }
+    }
+
+    fn hover(&self, value: &SharedString, window: &mut Window, cx: &mut App) {
+        let state = self.state.read(cx);
+        if !state.visible
+            || self.active(cx).as_ref() == Some(value)
+            || state.hover_request.as_ref() == Some(value)
+        {
+            return;
+        }
+        if self.active.is_some() {
+            self.state
+                .update(cx, |state, _| state.hover_request = Some(value.clone()));
+        }
+        self.request_active(Some(value.clone()), window, cx);
     }
 
     fn navigate(&self, movement: Move, window: &mut Window, cx: &mut App) {
@@ -558,9 +575,7 @@ impl RenderOnce for SuggestList {
             let move_value = value.clone();
             let action_events = events.clone();
             row.on_pointer_move(move |window, cx| {
-                if move_events.state.read(cx).visible {
-                    move_events.request_active(Some(move_value.clone()), window, cx);
-                }
+                move_events.hover(&move_value, window, cx);
             })
             .on_click(move |event, window, cx| {
                 if matches!(event, ClickEvent::Mouse(_)) {
@@ -578,6 +593,8 @@ impl RenderOnce for Suggest {
             ElementId::Name(format!("{}-suggest", self.id).into()),
             cx,
             |_, _| SuggestState {
+                hover_request: None,
+                controlled_active: None,
                 open: self.default_open,
                 active: self.default_active,
                 visible: false,
@@ -593,6 +610,10 @@ impl RenderOnce for Suggest {
         );
         let focus = self.input.read(cx).focus_handle(cx);
         let frame = state.update(cx, |state, cx| {
+            if state.controlled_active != self.active {
+                state.controlled_active = self.active.clone();
+                state.hover_request = None;
+            }
             state.frame += 1;
             state.controlled_open = self.open;
             state.disabled = self.disabled;
@@ -748,6 +769,7 @@ impl RenderOnce for Suggest {
             state.update(cx, |state, _| {
                 state.visible = visible;
                 if !visible {
+                    state.hover_request = None;
                     state.loader_frame.set(None);
                     if self.disabled && events.active.is_none() {
                         state.active = None;
@@ -965,6 +987,80 @@ impl RenderOnce for Suggest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn suggest_pointer_deduplicates_declined_hover_requests(cx: &mut gpui::TestAppContext) {
+        struct Page(Entity<TextInputState>, Vec<SharedString>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let page = cx.weak_entity();
+                div().w(px(280.)).child(
+                    Suggest::new("controlled", self.0.clone())
+                        .default_open(true)
+                        .active(None)
+                        .options(["Earth", "Mars"].map(SuggestOption::new))
+                        .on_active_change(move |value, _, cx| {
+                            if let Some(value) = value {
+                                let _ = page.update(cx, |page, cx| {
+                                    page.1.push(value);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (page, cx) =
+            cx.add_window_view(|_, cx| Page(cx.new(TextInputState::empty), Vec::new()));
+        cx.run_until_parked();
+        for y in [48., 49., 50., 76., 77., 48.] {
+            cx.simulate_mouse_move(gpui::point(px(30.), px(y)), None, Default::default());
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| {
+            assert_eq!(
+                page.read(cx).1,
+                ["Earth", "Mars", "Earth"].map(SharedString::from)
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn suggest_pointer_at_rest_preserves_keyboard_paging(cx: &mut gpui::TestAppContext) {
+        struct Page(Entity<TextInputState>, Option<SharedString>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let page = cx.weak_entity();
+                div().w(px(280.)).child(
+                    Suggest::new("paging", self.0.clone())
+                        .virtualization(ListVirtualization::default())
+                        .options(
+                            (0..100).map(|i| {
+                                SuggestOption::new(format!("Option {i}")).disabled(i == 5)
+                            }),
+                        )
+                        .on_option_action(move |value, _, _, cx| {
+                            let _ = page.update(cx, |page, _| page.1 = Some(value));
+                        }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (page, cx) = cx.add_window_view(|_, cx| Page(cx.new(TextInputState::empty), None));
+        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        cx.simulate_click(gpui::point(px(30.), px(12.)), Default::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(gpui::point(px(30.), px(48.)), None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("pagedown pagedown pageup enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(page.read(cx).1.as_deref(), Some("Option 11")));
+    }
 
     #[gpui::test]
     #[ignore]
