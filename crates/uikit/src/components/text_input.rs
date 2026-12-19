@@ -74,6 +74,7 @@ use gpui::{
     px, relative, size,
 };
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo, bidi_class};
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use crate::components::{
     alert::{Alert, AlertTheme},
@@ -500,98 +501,27 @@ impl TextInputPin {
 /// The Unicode bullet used to mask passwords (what browsers render for `type=password`).
 const MASK_CHAR: &str = "\u{2022}";
 
-fn is_combining_mark(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x0300..=0x036F     // combining diacritical marks
-        | 0x0483..=0x0489
-        | 0x0591..=0x05BD
-        | 0x05BF
-        | 0x05C1..=0x05C2
-        | 0x05C4..=0x05C5
-        | 0x05C7
-        | 0x0610..=0x061A
-        | 0x064B..=0x065F
-        | 0x0670
-        | 0x06D6..=0x06DC
-        | 0x06DF..=0x06E4
-        | 0x06E7..=0x06E8
-        | 0x06EA..=0x06ED
-        | 0x0900..=0x0903
-        | 0x093A..=0x093C
-        | 0x093E..=0x094F
-        | 0x0951..=0x0957
-        | 0x0962..=0x0963
-        | 0x1AB0..=0x1AFF
-        | 0x1DC0..=0x1DFF
-        | 0x20D0..=0x20F0
-        | 0xFE00..=0xFE0F     // variation selectors
-        | 0xFE20..=0xFE2F
-        | 0x1F3FB..=0x1F3FF   // emoji skin-tone modifiers
-        | 0xE0100..=0xE01EF   // variation selectors supplement
-    )
-}
-
-fn is_regional_indicator(c: char) -> bool {
-    matches!(c as u32, 0x1F1E6..=0x1F1FF)
-}
-
-const ZERO_WIDTH_JOINER: char = '\u{200D}';
-
-/// Byte offsets at which extended grapheme clusters start, plus the end of the text.
-///
-/// A deliberately small implementation of the Unicode grapheme rules that matter in a text field:
-/// combining marks and variation selectors stay with their base, emoji ZWJ sequences stay
-/// together, flags (regional-indicator pairs) stay together and keycap sequences stay together. It
-/// is not a full UAX #29 implementation, but it keeps deletion and cursor movement from splitting
-/// what a user types.
 fn grapheme_boundaries(text: &str) -> Vec<usize> {
-    let mut boundaries = vec![0];
-    let mut regional_run = 0usize;
-    let mut join_next = false;
-    for (index, c) in text.char_indices() {
-        if index == 0 {
-            regional_run = usize::from(is_regional_indicator(c));
-            join_next = c == ZERO_WIDTH_JOINER;
-            continue;
-        }
-        let regional = is_regional_indicator(c);
-        if regional {
-            regional_run += 1;
-        } else {
-            regional_run = 0;
-        }
-        let extends = is_combining_mark(c)
-            || join_next
-            || c == ZERO_WIDTH_JOINER
-            || (regional && regional_run % 2 == 0);
-        if !extends {
-            boundaries.push(index);
-        }
-        join_next = c == ZERO_WIDTH_JOINER;
+    if text.is_ascii() && !text.as_bytes().contains(&b'\r') {
+        return (0..=text.len()).collect();
     }
-    // The end of the text is always a cursor position; only the cluster *starts* are collected
-    // above, so append it unless the text is empty.
-    if !text.is_empty() {
-        boundaries.push(text.len());
-    }
-    boundaries
+    text.grapheme_indices(true)
+        .map(|(offset, _)| offset)
+        .chain(std::iter::once(text.len()))
+        .collect()
 }
 
 fn previous_boundary(text: &str, offset: usize) -> usize {
-    let offset = offset.min(text.len());
-    grapheme_boundaries(text)
-        .into_iter()
-        .rev()
-        .find(|boundary| *boundary < offset)
+    GraphemeCursor::new(offset.min(text.len()), text.len(), true)
+        .prev_boundary(text, 0)
+        .expect("complete text")
         .unwrap_or(0)
 }
 
 fn next_boundary(text: &str, offset: usize) -> usize {
-    let offset = offset.min(text.len());
-    grapheme_boundaries(text)
-        .into_iter()
-        .find(|boundary| *boundary > offset)
+    GraphemeCursor::new(offset.min(text.len()), text.len(), true)
+        .next_boundary(text, 0)
+        .expect("complete text")
         .unwrap_or(text.len())
 }
 
@@ -5990,6 +5920,23 @@ mod tests {
                 Bounds::new(point(px(30.0), px(0.0)), size(px(10.0), px(16.0))),
             ]
         );
+    }
+
+    #[test]
+    fn navigation_and_deletion_follow_shaped_graphemes() {
+        for cluster in ["한", "क्ष", "👩🏽‍💻", "🇺🇸", "é", "\r\n"] {
+            let text = format!("a{cluster}z");
+            let end = 1 + cluster.len();
+            assert_eq!(grapheme_boundaries(&text), vec![0, 1, end, end + 1]);
+            let mut edit = buffer(&text);
+            edit.move_to(1);
+            edit.move_right();
+            assert_eq!(edit.cursor(), end);
+            edit.move_left();
+            assert_eq!(edit.cursor(), 1);
+            edit.replace_range(edit.deletion_range(DeleteDirection::Forward), "");
+            assert_eq!(edit.text, "az");
+        }
     }
 
     #[test]
