@@ -2,17 +2,23 @@
 # Screenshot the gallery window.
 #
 # Usage:
-#   scripts/capture.sh OUT.png [--section <id>] [--theme light|dark] [--size 1200x820] [--bare]
+#   scripts/capture.sh OUT.png [--render] [--section <id>] [--theme light|dark] [--size 1200x820] [--bare]
 #
-# The script starts the gallery with a unique window title, waits for its window, and captures
-# it with macOS `screencapture`. Requires Screen Recording permission for the terminal.
+# Default capture requires macOS Screen Recording permission. --render uses GPUI directly.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="${1:?usage: capture.sh OUT.png [gallery args...]}"
+OUT="${1:?usage: capture.sh OUT.png [--render] [gallery args...]}"
 shift || true
 
 BIN="$ROOT/target/debug/gallery"
+if [ "${1:-}" = "--render" ]; then
+    shift
+    (cd "$ROOT" && cargo build --bin gallery --features native-capture -q)
+    GRAVITY_NO_FOCUS=1 "$BIN" --render "$OUT" "$@"
+    exit 0
+fi
+
 # Only rebuild when the binary is missing or older than the newest source/manifest file; agents
 # capture many sections per minute and a full `cargo build` check is surprisingly expensive.
 needs_build=0

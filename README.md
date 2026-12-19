@@ -105,7 +105,17 @@ Choose **File → View Rust Example** or the code icon to see the Rust code for 
 Use **View Rust** beside a live preview on a docs page to open that specific example.
 **Full source** includes imports and helper code, and **Copy Rust** copies the view you have open.
 
-For automated screenshots on macOS (uses `screencapture`):
+For a PNG of the gallery contents on macOS, use `--render` after the output path.
+This builds the gallery with `native-capture` and renders a hidden window directly
+through GPUI. It waits 800 ms for assets and transitions. The PNG excludes system
+window controls and requires no Screen Recording permission.
+
+```bash
+scripts/capture.sh /tmp/colors.png --render --path /story/colors--backgrounds --theme dark
+scripts/capture_all.sh /tmp/gallery-shots --render --sections radio,checkbox,switch
+```
+
+To include the macOS window controls, use the default `screencapture` mode.
 
 ```bash
 scripts/capture.sh /tmp/alert-light.png --section alert --theme light --bare

@@ -119,6 +119,7 @@ struct Options {
     height: f32,
     title: String,
     bare: bool,
+    render: Option<std::path::PathBuf>,
 }
 
 impl Options {
@@ -187,6 +188,17 @@ impl Options {
                     if let Some(value) = args.next() {
                         options.title = value;
                     }
+                }
+                "--render" => {
+                    if !cfg!(feature = "native-capture") {
+                        eprintln!("--render requires --features native-capture");
+                        std::process::exit(2);
+                    }
+                    let Some(path) = args.next().filter(|path| path.ends_with(".png")) else {
+                        eprintln!("--render requires a .png output path");
+                        std::process::exit(2);
+                    };
+                    options.render = Some(path.into());
                 }
                 "--bare" => options.bare = true,
                 "--no-focus" => {
@@ -953,7 +965,7 @@ impl Render for Gallery {
 fn main() {
     let options = Options::parse();
     let forced_theme = options.theme;
-    let background = launches_in_background();
+    let background = options.render.is_some() || launches_in_background();
     let application = gpui_platform::application().with_assets(GalleryAssets);
     let gallery = window_lifecycle::GalleryWindow::new(options, background);
     let reopen = gallery.clone();

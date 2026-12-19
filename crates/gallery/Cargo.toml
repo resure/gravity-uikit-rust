@@ -11,6 +11,9 @@ description = "Showcase app for the Gravity UI GPUI component library"
 name = "gallery"
 path = "src/main.rs"
 
+[features]
+native-capture = ["gpui_platform/test-support"]
+
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true

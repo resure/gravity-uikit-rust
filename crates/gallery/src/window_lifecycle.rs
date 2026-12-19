@@ -69,6 +69,7 @@ impl GalleryWindow {
                 window_min_size: Some(size(px(520.), px(360.))),
                 window_background: WindowBackgroundAppearance::Opaque,
                 focus: !self.background,
+                show: self.options.render.is_none(),
                 ..Default::default()
             },
             move |window, cx| {
@@ -89,6 +90,23 @@ impl GalleryWindow {
                 gallery
             },
         );
+        #[cfg(feature = "native-capture")]
+        if let Some(path) = self.options.render.clone() {
+            cx.spawn(async move |cx| {
+                let result = async {
+                    let handle = task.await?;
+                    render_gallery(handle, path, cx).await
+                }
+                .await;
+                if let Err(error) = result {
+                    eprintln!("Gallery render failed: {error:#}");
+                    std::process::exit(1);
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+            return;
+        }
         let owner = self.clone();
         cx.spawn(async move |_| {
             let result = task.await;
@@ -97,6 +115,25 @@ impl GalleryWindow {
         })
         .detach_and_log_err(cx);
     }
+}
+
+#[cfg(feature = "native-capture")]
+async fn render_gallery(
+    handle: gpui::WindowHandle<Gallery>,
+    path: std::path::PathBuf,
+    cx: &mut gpui::AsyncApp,
+) -> gpui::Result<()> {
+    let window = handle.into();
+    cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))?;
+    cx.background_executor()
+        .timer(std::time::Duration::from_millis(800))
+        .await;
+    let frame = cx.update_window(window, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        window.render_to_image()
+    })??;
+    frame.save(path)?;
+    Ok(())
 }
 
 pub(super) fn install_commands(cx: &mut App) {
