@@ -386,11 +386,11 @@ struct LabelState {
 }
 
 impl LabelState {
-    fn addon_scale(&mut self, focused: bool, now: Instant) -> (f32, bool) {
+    fn addon_scale(&mut self, focused: bool, animate: bool, now: Instant) -> (f32, bool) {
         self.addon_space_down &= focused;
         let progress = self.addon_press.progress(
             self.addon_pointer_down || self.addon_space_down,
-            true,
+            animate,
             now,
             Duration::from_millis(100),
             OverlayEasing::EaseOut,
@@ -679,14 +679,14 @@ impl RenderOnce for Label {
             }
         });
 
+        let animate = state.is_some() && !cx.reduce_motion() && !prefers_reduced_motion(cx);
         let transparent = Hsla::transparent_black();
         let (background, addon_background, moving) =
             state
                 .as_ref()
                 .map_or((background, transparent, false), |state| {
-                    let animate = !prefers_reduced_motion(cx);
-                    state.update(cx, |state, _| {
-                        let now = Instant::now();
+                    state.update(cx, |state, cx| {
+                        let now = cx.background_executor().now();
                         let duration = Duration::from_millis(150);
                         let highlight_root = is_interactive
                             && if state.addon_hovered {
@@ -901,8 +901,12 @@ impl RenderOnce for Label {
             let mut scale = 1.0;
             if actionable_addon && let Some(hover_state) = state {
                 let focus = keyed_focus_handle(addon_id, window, cx).0.tab_stop(true);
-                let (pressed_scale, moving) = hover_state.update(cx, |state, _| {
-                    state.addon_scale(focus.is_focused(window), Instant::now())
+                let (pressed_scale, moving) = hover_state.update(cx, |state, cx| {
+                    state.addon_scale(
+                        focus.is_focused(window),
+                        animate,
+                        cx.background_executor().now(),
+                    )
                 });
                 scale = pressed_scale;
                 addon = addon.when(moving, crate::styling::animate_visible);
@@ -934,6 +938,7 @@ impl RenderOnce for Label {
                 });
             }
             let face = div()
+                .debug_selector(|| format!("label-addon-face-{id}"))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -986,28 +991,63 @@ fn plain_caption(children: &mut [AnyElement]) -> Option<SharedString> {
 mod tests {
     use super::*;
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn addon_press_tracks_frame_time_and_reduced_motion(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Label::new("tag")
+                    .label_type(LabelType::Close)
+                    .content("Tag")
+                    .on_close_click(|_, _, _| {})
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        let frame = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds("label-addon-face-tag").unwrap()
+        };
+        let initial = frame(cx, 0);
+        cx.simulate_mouse_down(initial.center(), MouseButton::Left, Default::default());
+        frame(cx, 0);
+        let middle = frame(cx, 50).size.width;
+        cx.update(|_, cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let pressed = frame(cx, 0).size.width;
+        assert!(
+            pressed < middle && middle < initial.size.width,
+            "{pressed:?} {middle:?} {initial:?}"
+        );
+        cx.simulate_mouse_up(initial.center(), MouseButton::Left, Default::default());
+        assert_eq!(frame(cx, 0).size.width, initial.size.width);
+    }
+
     #[test]
     fn addon_press_and_release_follow_gravitys_transform_timing() {
         let mut state = LabelState::default();
         let start = Instant::now();
         state.addon_pointer_down = true;
-        assert_eq!(state.addon_scale(false, start), (1.0, true));
+        assert_eq!(state.addon_scale(false, true, start), (1.0, true));
 
-        let quarter = state.addon_scale(false, start + Duration::from_millis(25));
-        let half = state.addon_scale(false, start + Duration::from_millis(50));
+        let quarter = state.addon_scale(false, true, start + Duration::from_millis(25));
+        let half = state.addon_scale(false, true, start + Duration::from_millis(50));
         assert!((quarter.0 - 0.984874).abs() < 0.0001);
         assert!((half.0 - 0.972614).abs() < 0.0001);
 
         let release = start + Duration::from_millis(100);
-        assert_eq!(state.addon_scale(false, release), (0.96, false));
+        assert_eq!(state.addon_scale(false, true, release), (0.96, false));
         state.addon_pointer_down = false;
-        assert_eq!(state.addon_scale(false, release), (0.96, true));
+        assert_eq!(state.addon_scale(false, true, release), (0.96, true));
         let halfway_back = state
-            .addon_scale(false, release + Duration::from_millis(50))
+            .addon_scale(false, true, release + Duration::from_millis(50))
             .0;
         assert!(halfway_back > 0.98 && halfway_back < 1.0);
         assert_eq!(
-            state.addon_scale(false, release + Duration::from_millis(100)),
+            state.addon_scale(false, true, release + Duration::from_millis(100)),
             (1.0, false)
         );
     }

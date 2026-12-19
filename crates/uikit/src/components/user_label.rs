@@ -16,7 +16,7 @@
 
 use std::fmt;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     App, ClickEvent, ElementId, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
@@ -286,9 +286,9 @@ impl RenderOnce for UserLabel {
             cx,
             |_, _| LabelMotion::default(),
         );
-        let animate = !prefers_reduced_motion(cx);
-        let (background, border, close_color, moving) = motion.update(cx, |motion, _| {
-            let now = Instant::now();
+        let animate = !cx.reduce_motion() && !prefers_reduced_motion(cx);
+        let (background, border, close_color, moving) = motion.update(cx, |motion, cx| {
+            let now = cx.background_executor().now();
             let duration = Duration::from_millis(100);
             let ease = |progress| OverlayEasing::EaseInOut.at(progress);
             let hovered = clickable && motion.hovered;
