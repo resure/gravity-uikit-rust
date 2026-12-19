@@ -17,7 +17,6 @@
 //!   the selected step and separators; the web API nests them as children.
 //! * The selected step overrides the border colour of the Gravity outlined button.
 //!   Steps inherit the button's disabled appearance, keyboard focus and press motion.
-//! * There is no mobile layout and no `aria-current`/`aria-label` plumbing.
 //! * The step marker is an icon in v8.3.0 (the older "numbered step" design is not in the source
 //!   this port tracks); use [`StepperItem::icon`] for custom iconography.
 
@@ -25,7 +24,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    Styled, Window, div, prelude::FluentBuilder, px,
+    Styled, Window, div, prelude::*, px,
 };
 
 use crate::components::button::{Button, ButtonSize};
@@ -237,6 +236,7 @@ impl std::fmt::Debug for StepperItem {
 pub struct Stepper {
     id: SharedString,
     items: Vec<StepperItem>,
+    accessibility_label: Option<SharedString>,
     value: Option<SharedString>,
     size: StepperSize,
     separator: Option<Rc<dyn Fn() -> AnyElement + 'static>>,
@@ -250,12 +250,18 @@ impl Stepper {
         Self {
             id: id.into(),
             items: Vec::new(),
+            accessibility_label: None,
             value: None,
             size: StepperSize::S,
             separator: None,
             disabled: false,
             on_change: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// Add one step.
@@ -335,6 +341,7 @@ impl RenderOnce for Stepper {
         let Self {
             id,
             items,
+            accessibility_label,
             value,
             size,
             separator,
@@ -350,7 +357,13 @@ impl RenderOnce for Stepper {
         } else {
             IconName::ChevronRight
         };
+        let viewport = format!("{id}-viewport");
         let mut row = div()
+            .flex_shrink_0()
+            .min_w_full()
+            .id(id.clone())
+            .role(gpui::Role::List)
+            .when_some(accessibility_label, |row, label| row.aria_label(label))
             .flex()
             .when(rtl, Styled::flex_row_reverse)
             .items_center()
@@ -379,7 +392,8 @@ impl RenderOnce for Stepper {
                 .color(marker_color);
             let title_tooltip = (tooltip.is_none() && !title.is_empty()).then(|| title.clone());
             let update = on_change.clone();
-            let mut step = Button::icon(format!("{id}-step-{index}"), marker)
+            let step_id = format!("{id}-step-{key}");
+            let mut step = Button::icon(step_id.clone(), marker)
                 .size(size.button_size())
                 .outlined()
                 .disabled(item_disabled)
@@ -407,12 +421,17 @@ impl RenderOnce for Stepper {
 
             let step = if let Some(tooltip) = tooltip.filter(|_| !item_disabled) {
                 Tooltip::new(tooltip)
-                    .trigger(format!("{id}-step-{index}-tooltip"), step)
+                    .trigger(format!("{step_id}-tooltip"), step)
                     .into_any_element()
             } else {
                 step.into_any_element()
             };
             let mut list_item = div()
+                .id(step_id)
+                .role(gpui::Role::ListItem)
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(item_count)
+                .aria_selected(is_selected)
                 .flex()
                 .when(rtl, Styled::flex_row_reverse)
                 .items_center()
@@ -435,7 +454,9 @@ impl RenderOnce for Stepper {
             row = row.child(list_item);
         }
 
-        row
+        crate::ScrollContainer::new(viewport)
+            .axes(crate::ScrollAxes::Horizontal)
+            .child(row.self_start())
     }
 }
 
@@ -471,5 +492,91 @@ mod tests {
         assert!(item.id.is_none());
         assert_eq!(item.title, "Step 1");
         assert_eq!(item.view, StepperView::Idle);
+    }
+
+    #[gpui::test]
+    fn step_focus_follows_id_and_skips_disabled_items(cx: &mut gpui::TestAppContext) {
+        struct Checkout {
+            reversed: bool,
+            events: Vec<SharedString>,
+        }
+        impl gpui::Render for Checkout {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let mut steps = [
+                    StepperItem::new("Address")
+                        .id("address")
+                        .on_click(cx.listener(|page, _, _, _| page.events.push("click".into()))),
+                    StepperItem::new("Delivery").disabled(true),
+                    StepperItem::new("Payment").id("payment"),
+                ];
+                if self.reversed {
+                    steps.reverse();
+                }
+                Stepper::new("checkout")
+                    .accessibility_label("Checkout")
+                    .items(steps)
+                    .value("address")
+                    .on_change(
+                        cx.listener(|page, key: &SharedString, _, _| page.events.push(key.clone())),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Checkout {
+            reversed: false,
+            events: Vec::new(),
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(
+            tree.contains(r#""role": "List""#) && tree.contains(r#""label": "Checkout""#),
+            "{tree}"
+        );
+        assert_eq!(tree.matches(r#""role": "ListItem""#).count(), 3, "{tree}");
+        assert_eq!(tree.matches(r#""selected": true"#).count(), 1, "{tree}");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        page.update(cx, |page, cx| {
+            page.reversed = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(page.read(cx).events, ["click", "address", "payment"]));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn keyboard_reveals_last_step(cx: &mut gpui::TestAppContext) {
+        struct Narrow;
+        impl gpui::Render for Narrow {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(200.)).child(Stepper::new("narrow").items(
+                    ["Account setup", "Delivery address", "Review purchase"].map(StepperItem::new),
+                ))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Narrow);
+        cx.run_until_parked();
+        let last = "button-narrow-step-2";
+        assert!(cx.debug_bounds(last).unwrap().right() > px(200.));
+        for _ in 0..4 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(last).unwrap();
+            if bounds.right() <= px(200.) && bounds.left() >= px(0.) {
+                return;
+            }
+        }
+        panic!("{:?}", cx.debug_bounds(last));
     }
 }
