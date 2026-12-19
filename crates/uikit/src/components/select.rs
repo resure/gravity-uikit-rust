@@ -2602,7 +2602,13 @@ impl RenderOnce for Select {
                 .when(rtl, |list| list.pl(spacing::X1 + scrollbar.gutter()))
                 .when(!rtl, |list| list.scrollbar_width(scrollbar.gutter()));
 
-            let reveal = if reveal_highlighted {
+            let previous = scroll.bounds();
+            let scroll_top = -scroll.offset().y;
+            let shrinking = open && list_max_height < previous.size.height;
+            let was_visible = |top: Pixels, bottom: Pixels| {
+                bottom > scroll_top && top < scroll_top + previous.size.height
+            };
+            let reveal = if reveal_highlighted || shrinking {
                 rows.iter().position(|row| {
                     matches!(row, SelectRow::Option(option) if highlighted.as_ref() == Some(&option.value))
                 })
@@ -2610,32 +2616,41 @@ impl RenderOnce for Select {
                 None
             };
             let has_rows = !rows.is_empty();
-            let (range, trailing) =
-                if let Some(virtualization) = virtualization.filter(|_| has_rows) {
-                    let mut offsets = Vec::with_capacity(rows.len() + 1);
-                    offsets.push(Pixels::ZERO);
-                    for row in &rows {
-                        offsets.push(offsets[offsets.len() - 1] + row.height(row_size));
-                    }
-                    let visible = SelectRowWindow::new(
-                        &offsets,
-                        list_max_height,
-                        -scroll.offset().y,
-                        reveal,
-                        virtualization.overscan,
-                    );
-                    scroll.set_offset(point(Pixels::ZERO, -visible.scroll_top));
-                    list = list.h(visible.height).flex_shrink_0();
-                    if visible.leading > Pixels::ZERO {
-                        list = list.child(div().h(visible.leading).flex_shrink_0());
-                    }
-                    (visible.range, visible.trailing)
-                } else {
-                    if let Some(index) = reveal {
-                        reveal_measured_row(scroll.clone(), index, window, cx);
-                    }
-                    (0..rows.len(), Pixels::ZERO)
-                };
+            let (range, trailing) = if let Some(virtualization) =
+                virtualization.filter(|_| has_rows)
+            {
+                let mut offsets = Vec::with_capacity(rows.len() + 1);
+                offsets.push(Pixels::ZERO);
+                for row in &rows {
+                    offsets.push(offsets[offsets.len() - 1] + row.height(row_size));
+                }
+                let visible = SelectRowWindow::new(
+                    &offsets,
+                    list_max_height,
+                    scroll_top,
+                    reveal.filter(|&i| {
+                        reveal_highlighted
+                            || was_visible(offsets[i] + spacing::X1, offsets[i + 1] + spacing::X1)
+                    }),
+                    virtualization.overscan,
+                );
+                scroll.set_offset(point(Pixels::ZERO, -visible.scroll_top));
+                list = list.h(visible.height).flex_shrink_0();
+                if visible.leading > Pixels::ZERO {
+                    list = list.child(div().h(visible.leading).flex_shrink_0());
+                }
+                (visible.range, visible.trailing)
+            } else {
+                if let Some(index) = reveal.filter(|&i| {
+                    reveal_highlighted
+                        || scroll.bounds_for_item(i).is_some_and(|row| {
+                            was_visible(row.top() - previous.top(), row.bottom() - previous.top())
+                        })
+                }) {
+                    reveal_measured_row(scroll.clone(), index, window, cx);
+                }
+                (0..rows.len(), Pixels::ZERO)
+            };
             if loading && !range.contains(&(rows.len() - 1)) {
                 state.read(cx).loading_visible.set(false);
             }
@@ -3370,6 +3385,60 @@ mod tests {
                 cx.debug_bounds("select-active-option").unwrap().center(),
                 pointer
             );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn select_resize_keeps_visible_highlight_in_view_without_undoing_scrolling(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Options(bool);
+        impl gpui::Render for Options {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Select::new("resize")
+                        .default_open(true)
+                        .width(SelectWidth::Fixed(px(200.)))
+                        .default_value(["65"])
+                        .when(self.0, |select| {
+                            select.virtualization(SelectVirtualization::default())
+                        })
+                        .options((0..100).map(|index| {
+                            SelectOption::new(index.to_string(), format!("Option {index}"))
+                                .height(px(if index % 2 == 0 { 28. } else { 40. }))
+                        })),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        for virtualized in [false, true] {
+            let (_, cx) = cx.add_window_view(|_, _| Options(virtualized));
+            for height in [500., 230., 420.] {
+                cx.simulate_resize(gpui::size(px(500.), px(height)));
+                cx.run_until_parked();
+                let list = cx.debug_bounds("select-list-resize").unwrap();
+                let row = cx.debug_bounds("select-active-option").unwrap();
+                assert!(
+                    row.top() >= list.top() && row.bottom() <= list.bottom(),
+                    "{virtualized} {height} {row:?} {list:?}"
+                );
+            }
+            let list = cx.debug_bounds("select-list-resize").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: list.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(5000.))),
+                touch_phase: gpui::TouchPhase::Started,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.simulate_resize(gpui::size(px(500.), px(250.)));
+            cx.run_until_parked();
+            let list = cx.debug_bounds("select-list-resize").unwrap();
+            let first = cx.debug_bounds("select-option-0").unwrap();
+            assert!(first.top() >= list.top() && first.bottom() <= list.bottom());
         }
     }
 
