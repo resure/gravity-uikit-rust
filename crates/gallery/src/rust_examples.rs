@@ -477,7 +477,18 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("tooltip", _) => example_file!("tooltip", tooltip_function),
         ("typography", None) => render_example!("typography", TypographyDemo),
         ("user", _) => example_file!("user", function),
-        ("user_label", Some(_)) => example_file!("user_label", "example"),
+        ("user_label", Some(story)) => {
+            let function = match story {
+                "default" => "person_label",
+                "image" => "image_label",
+                "email" => "email_label",
+                "empty" => "empty_label",
+                "long-text" => "long_text",
+                "user-label-showcase" => "label_showcase",
+                id => id,
+            };
+            example_file!("user_label", function)
+        }
         ("user_label", None) => render_example!("user_label", UserLabelDemo),
         ("virtualizer", _) => render_example!("virtualizer", Archive),
         _ => return None,
@@ -556,6 +567,27 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn user_label_stories_show_their_own_configuration() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("user_label") {
+            let snippet = source("user_label", Some(story.id)).unwrap();
+            assert!(lines.insert(snippet.line), "{}", story.id);
+            let setting = match story.id {
+                "default" => ".description(EMAIL)",
+                "image" => ".avatar_url(STORY_IMAGE)",
+                "email" => "UserLabelType::Email",
+                "empty" => "UserLabelType::Empty",
+                "long-text" => "PERSON.repeat(100)",
+                "clickable" => ".on_click(",
+                "closable" => ".on_close_click(",
+                "user-label-showcase" => "UserLabelSize::ALL",
+                _ => panic!("missing user label example {}", story.id),
+            };
+            assert!(snippet.entry.contains(setting), "{}", story.id);
+        }
     }
 
     #[test]

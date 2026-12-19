@@ -4,9 +4,6 @@
 //! every size, the `outlined`/`clear` views, closable chips (clicking the “x” removes the chip)
 //! and clickable chips with a click counter. The description is only shown for the `l`/`xl`
 //! sizes, exactly like `UserLabel.tsx`.
-//!
-//! Gravity's stories use photographs for the image avatars; the gallery uses the initials,
-//! envelope-icon and neutral image-placeholder variants instead (see the `avatar` module docs).
 
 use gpui::{App, IntoElement, SharedString, Window, div, prelude::*, px};
 
@@ -59,52 +56,78 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
         |row| row.items_end(),
         |row| row.items_start(),
     );
-    let build = |id: &str, size: UserLabelSize| {
-        let key = format!("story-user-label-{id}-{}", size.name());
-        let plain = |text| UserLabel::new(key.clone(), text).size(size);
-        let person = || plain(PERSON).description(EMAIL);
-        match id {
-            "default" => person(),
-            "image" => person().avatar_url(STORY_IMAGE),
-            "email" => plain(EMAIL).label_type(UserLabelType::Email),
-            "empty" => person().label_type(UserLabelType::Empty),
-            "long-text" => UserLabel::new(key, PERSON.repeat(100)).size(size),
-            "clickable" => plain(PERSON).on_click(|_, _, _| println!("clicked")),
-            "closable" => person().on_close_click(|_, _, _| println!("closed")),
-            "clear" => person().view(UserLabelView::Clear),
-            "outlined" => person(),
-            _ => unreachable!(),
-        }
+    let size = UserLabelSize::S;
+    let label = match id {
+        "default" => person_label(size),
+        "image" => image_label(size),
+        "email" => email_label(size),
+        "empty" => empty_label(size),
+        "long-text" => long_text(size),
+        "clickable" => clickable(size),
+        "closable" => closable(size),
+        "user-label-showcase" => return label_showcase(wrap, rtl),
+        _ => unreachable!(),
     };
-    if id == "user-label-showcase" {
-        let labels = [
-            ("Person", "default"),
-            ("Image", "image"),
-            ("Email", "email"),
-            ("Empty", "empty"),
-            ("Closable", "closable"),
-        ];
-        wrap.children(labels.map(|(caption, id)| {
-            showcase(
-                caption,
-                UserLabelSize::ALL.map(|size| (size.name(), build(id, size))),
-                rtl,
-            )
-        }))
-        .child(showcase(
-            "View",
-            [
-                ("outlined / s", "outlined", UserLabelSize::S),
-                ("outlined / l", "outlined", UserLabelSize::L),
-                ("clear / s", "clear", UserLabelSize::S),
-                ("clear / l", "clear", UserLabelSize::L),
-            ]
-            .map(|(caption, view, size)| (caption, build(view, size))),
+    wrap.child(label)
+}
+
+fn image_label(size: UserLabelSize) -> UserLabel {
+    UserLabel::new(format!("image-{}", size.name()), PERSON)
+        .description(EMAIL)
+        .avatar_url(STORY_IMAGE)
+        .size(size)
+}
+
+fn long_text(size: UserLabelSize) -> UserLabel {
+    UserLabel::new("long-text", PERSON.repeat(100)).size(size)
+}
+
+fn clickable(size: UserLabelSize) -> UserLabel {
+    UserLabel::new("clickable", PERSON)
+        .size(size)
+        .on_click(|_, _, _| println!("clicked"))
+}
+
+fn closable(size: UserLabelSize) -> UserLabel {
+    UserLabel::new(format!("closable-{}", size.name()), PERSON)
+        .size(size)
+        .description(EMAIL)
+        .on_close_click(|_, _, _| println!("closed"))
+}
+
+fn view_label(view: UserLabelView, size: UserLabelSize) -> UserLabel {
+    UserLabel::new(format!("view-{view:?}-{}", size.name()), PERSON)
+        .description(EMAIL)
+        .size(size)
+        .view(view)
+}
+
+fn label_showcase(wrap: gpui::Div, rtl: bool) -> gpui::Div {
+    let labels = [
+        ("Person", person_label as fn(UserLabelSize) -> UserLabel),
+        ("Image", image_label),
+        ("Email", email_label),
+        ("Empty", empty_label),
+        ("Closable", closable),
+    ];
+    wrap.children(labels.map(|(caption, build)| {
+        showcase(
+            caption,
+            UserLabelSize::ALL.map(|size| (size.name(), build(size))),
             rtl,
-        ))
-    } else {
-        wrap.child(build(id, UserLabelSize::S))
-    }
+        )
+    }))
+    .child(showcase(
+        "View",
+        [
+            ("outlined / s", UserLabelView::Outlined, UserLabelSize::S),
+            ("outlined / l", UserLabelView::Outlined, UserLabelSize::L),
+            ("clear / s", UserLabelView::Clear, UserLabelSize::S),
+            ("clear / l", UserLabelView::Clear, UserLabelSize::L),
+        ]
+        .map(|(caption, view, size)| (caption, view_label(view, size))),
+        rtl,
+    ))
 }
 
 /// The person demo text/description from Gravity's story.
@@ -191,7 +214,7 @@ impl Render for UserLabelDemo {
                             .variant(TextVariant::Caption1)
                             .color(TextColor::Hint),
                     )
-                    .child(person_label(UserLabelSize::S)),
+                    .child(view_label(UserLabelView::Outlined, UserLabelSize::S)),
             )
             .child(
                 v_flex()
@@ -201,7 +224,7 @@ impl Render for UserLabelDemo {
                             .variant(TextVariant::Caption1)
                             .color(TextColor::Hint),
                     )
-                    .child(person_label(UserLabelSize::L)),
+                    .child(view_label(UserLabelView::Outlined, UserLabelSize::L)),
             )
             .child(
                 v_flex()
@@ -211,7 +234,7 @@ impl Render for UserLabelDemo {
                             .variant(TextVariant::Caption1)
                             .color(TextColor::Hint),
                     )
-                    .child(person_label(UserLabelSize::S).view(UserLabelView::Clear)),
+                    .child(view_label(UserLabelView::Clear, UserLabelSize::S)),
             )
             .child(
                 v_flex()
@@ -221,7 +244,7 @@ impl Render for UserLabelDemo {
                             .variant(TextVariant::Caption1)
                             .color(TextColor::Hint),
                     )
-                    .child(person_label(UserLabelSize::L).view(UserLabelView::Clear)),
+                    .child(view_label(UserLabelView::Clear, UserLabelSize::L)),
             );
 
         let members = self.members.clone();
