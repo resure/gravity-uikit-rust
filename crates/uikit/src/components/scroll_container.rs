@@ -156,6 +156,10 @@ impl ParentElement for ScrollContainer {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(no_json, no_register)]
+struct ScrollPanelKey(gpui::KeyDownEvent);
+
 impl RenderOnce for ScrollContainer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = ElementId::Name(self.id.clone());
@@ -210,16 +214,29 @@ impl RenderOnce for ScrollContainer {
             .track_focus(&focus)
             .child(reveal)
             .on_key_down(move |event, window, cx| {
-                if !key_focus.is_focused(window) {
-                    return;
+                if key_focus.is_focused(window)
+                    && matches!(
+                        event.keystroke.key.as_str(),
+                        "up" | "down"
+                            | "left"
+                            | "right"
+                            | "pageup"
+                            | "pagedown"
+                            | "home"
+                            | "end"
+                            | "space"
+                    )
+                {
+                    key_focus.dispatch_action(&ScrollPanelKey(event.clone()), window, cx);
                 }
+            })
+            .on_action(move |action: &ScrollPanelKey, window, cx| {
+                cx.propagate();
                 if axes.vertical() {
-                    super::scrollbar::focused_scroll_panel_on_key(
-                        &keys, &key_focus, event, window, cx,
-                    );
+                    super::scrollbar::vertical_scroll_on_key(&keys, &action.0, true, window, cx);
                 }
                 if axes.horizontal() {
-                    super::scrollbar::scroll_horizontal_on_key(&keys, event, window, cx);
+                    super::scrollbar::scroll_horizontal_on_key(&keys, &action.0, window, cx);
                 }
             });
         if overflow {

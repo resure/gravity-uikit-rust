@@ -78,7 +78,9 @@ or restores its last width. When the focused sidebar closes, focus moves to Show
 with Alt+S focuses the sidebar. The sidebar, search results, and preview use the shared
 scroll container. Its narrow scrollbar thumbs appear during scrolling and fade after it stops.
 A nested viewport uses wheel movement until it reaches an edge, where further movement can
-scroll its parent.
+scroll its parent. Focused ScrollContainers also pass scroll keys to the nearest enclosing
+ScrollContainer that can move. Up and Down move 40 pixels. Space and Shift+Space page forward
+and backward. Tabbing into a hidden nested panel reveals it without resetting its scroll position.
 Divider Vertical and Custom, Hotkey Examples, Palette Columns, and wide Table stories have local
 horizontal rails when their content exceeds the pane width. Palette Columns wraps at the pane
 width and retains its fixed palette widths within the scrollable area. Arrow navigation scrolls

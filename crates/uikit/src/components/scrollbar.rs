@@ -654,7 +654,7 @@ fn vertical_target(
     Some(target.clamp(-max, Pixels::ZERO))
 }
 
-fn vertical_scroll_on_key(
+pub(super) fn vertical_scroll_on_key(
     scroll: &ScrollHandle,
     event: &KeyDownEvent,
     focused: bool,
@@ -1191,6 +1191,25 @@ fn overlay_opacity(
 mod tests {
     use super::*;
     use crate::theme::DEFAULT_SCROLLBAR_WIDTH as WIDTH;
+
+    #[test]
+    fn arrow_steps_clamp_at_both_edges() {
+        let step = |key, current| {
+            vertical_target(
+                key,
+                gpui::Modifiers::default(),
+                true,
+                px(current),
+                px(132.0),
+                px(258.0),
+            )
+            .unwrap()
+        };
+        assert_eq!(step("down", -245.0), px(-258.0));
+        assert_eq!(step("down", -258.0), px(-258.0));
+        assert_eq!(step("up", -15.0), px(0.0));
+        assert_eq!(step("up", 0.0), px(0.0));
+    }
 
     #[test]
     fn focused_panel_scroll_keys_respect_edges_and_child_controls() {
