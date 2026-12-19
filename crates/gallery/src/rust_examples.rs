@@ -359,7 +359,21 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("suggest", _) => example_file!("suggest", function),
         ("switch", _) => example_file!("switch", indicator_function),
         ("table", None) => render_example!("table", TableDemo),
-        ("table_column_setup", _) => example_file!("table_column_setup", "example"),
+        ("table_column_setup", Some("immediate-mode")) => {
+            render_example!("table_column_setup", ImmediateDemo)
+        }
+        ("table_column_setup", story) => example_file!(
+            "table_column_setup",
+            match story {
+                None | Some("default") => "basic",
+                Some("with-sticky-columns") => "sticky_items",
+                Some("with-status") => "with_status",
+                Some("with-custom-switcher") => "custom_switcher",
+                Some("popup-width") => "popup_width",
+                Some("with-complex-titles") => "complex_items",
+                Some(id) => id,
+            }
+        ),
         ("tabs", None) => render_example!("tabs", TabsDemo),
         ("text", Some("with-custom-element-render")) => {
             example_file!("text", "custom_element_button")
@@ -477,6 +491,30 @@ mod tests {
             assert!(entries.insert(snippet.entry), "{story}");
             assert!(snippet.entry.contains(setting), "{story}");
             assert_ne!(snippet.entry, snippet.text);
+        }
+    }
+
+    #[test]
+    fn column_settings_examples_show_the_selected_feature() {
+        let cases = [
+            ("default", "TableColumnSetup::new"),
+            ("sortable", ".sortable(true)"),
+            ("with-sticky-columns", "TableColumnSticky::End"),
+            ("with-status", ".show_status(true)"),
+            ("immediate-mode", ".hide_apply_button(true)"),
+            ("disabled", ".disabled(true)"),
+            ("with-custom-switcher", ".switcher("),
+            ("popup-width", "TableColumnSetupWidth::Fit"),
+            ("with-complex-titles", ".render_title("),
+            ("playground", "TableColumnSetupWidth::Fixed(px(280.0))"),
+        ];
+        assert_eq!(cases.len(), sections::examples("table_column_setup").len());
+        let mut entries = std::collections::HashSet::new();
+        for (story, feature) in cases {
+            let example = source("table_column_setup", Some(story)).unwrap();
+            assert_ne!(example.entry, example.text);
+            assert!(entries.insert(example.entry), "{story}");
+            assert!(example.entry.contains(feature), "{story}");
         }
     }
 

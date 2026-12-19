@@ -170,60 +170,90 @@ impl Render for ImmediateDemo {
     }
 }
 
+fn sortable() -> TableColumnSetup {
+    TableColumnSetup::new("column-setup-sortable")
+        .items(basic_items())
+        .sortable(true)
+}
+
+fn with_status() -> TableColumnSetup {
+    TableColumnSetup::new("column-setup-status")
+        .items(basic_items())
+        .show_status(true)
+}
+
+fn disabled() -> TableColumnSetup {
+    TableColumnSetup::new("column-setup-disabled")
+        .items(basic_items())
+        .disabled(true)
+}
+
+fn custom_switcher() -> TableColumnSetup {
+    TableColumnSetup::new("column-setup-custom")
+        .items(basic_items())
+        .switcher(
+            Button::new("column-setup-custom-trigger")
+                .label("Configure Columns")
+                .start_icon(IconName::Gear)
+                .outlined(),
+        )
+}
+
+fn popup_width(rtl: bool) -> gpui::Div {
+    indicator_story_row(rtl).children(
+        [
+            ("default", "Default width", TableColumnSetupWidth::Default),
+            (
+                "custom",
+                "Custom width (300px)",
+                TableColumnSetupWidth::Fixed(px(300.0)),
+            ),
+            ("fit", "Fit width", TableColumnSetupWidth::Fit),
+        ]
+        .map(|(key, title, width)| {
+            indicator_story_item(
+                title,
+                basic(format!("column-setup-width-{key}")).width(width),
+                rtl,
+            )
+        }),
+    )
+}
+
+fn playground() -> TableColumnSetup {
+    TableColumnSetup::new("column-setup-playground")
+        .items(playground_items())
+        .sortable(true)
+        .show_status(true)
+        .width(TableColumnSetupWidth::Fixed(px(280.0)))
+}
+
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> gpui::Div {
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
-    let row = indicator_story_row(rtl);
-    match id {
-        "default" | "sortable" => row.child(basic(format!("column-setup-{id}"))),
-        "with-sticky-columns" => {
-            row.child(TableColumnSetup::new("column-setup-sticky").items(sticky_items()))
-        }
-        "with-status" => row.child(basic("column-setup-status").show_status(true)),
+    let setup = match id {
+        "default" => basic("column-setup-default"),
+        "sortable" => sortable(),
+        "with-sticky-columns" => TableColumnSetup::new("column-setup-sticky").items(sticky_items()),
+        "with-status" => with_status(),
         "immediate-mode" => {
-            row.child(
-                window.use_keyed_state("column-setup-demo-immediate", cx, |_, _| ImmediateDemo {
+            return indicator_story_row(rtl).child(window.use_keyed_state(
+                "column-setup-demo-immediate",
+                cx,
+                |_, _| ImmediateDemo {
                     items: basic_items(),
-                }),
-            )
+                },
+            ));
         }
-        "disabled" => row.child(basic("column-setup-disabled").disabled(true)),
-        "with-custom-switcher" => row.child(
-            basic("column-setup-custom").switcher(
-                Button::new("column-setup-custom-trigger")
-                    .label("Configure Columns")
-                    .start_icon(IconName::Gear)
-                    .outlined(),
-            ),
-        ),
-        "popup-width" => row.children(
-            [
-                ("default", "Default width", TableColumnSetupWidth::Default),
-                (
-                    "custom",
-                    "Custom width (300px)",
-                    TableColumnSetupWidth::Fixed(px(300.0)),
-                ),
-                ("fit", "Fit width", TableColumnSetupWidth::Fit),
-            ]
-            .map(|(key, title, width)| {
-                indicator_story_item(
-                    title,
-                    basic(format!("column-setup-width-{key}")).width(width),
-                    rtl,
-                )
-            }),
-        ),
+        "disabled" => disabled(),
+        "with-custom-switcher" => custom_switcher(),
+        "popup-width" => return popup_width(rtl),
         "with-complex-titles" => {
-            row.child(TableColumnSetup::new("column-setup-complex").items(complex_items()))
+            TableColumnSetup::new("column-setup-complex").items(complex_items())
         }
-        "playground" => row.child(
-            TableColumnSetup::new("column-setup-playground")
-                .items(playground_items())
-                .show_status(true)
-                .width(TableColumnSetupWidth::Fixed(px(280.0))),
-        ),
+        "playground" => playground(),
         _ => unreachable!(),
-    }
+    };
+    indicator_story_row(rtl).child(setup)
 }
 
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
