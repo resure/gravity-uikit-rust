@@ -91,17 +91,19 @@ impl Render for PaginationDemo {
                 });
             });
 
-        if reload {
+        let id = self.id;
+        crate::viewport::horizontal_preview(
+            id,
             div()
-                .id(ElementId::NamedInteger(
-                    "pagination-anchor-route".into(),
-                    self.page as u64,
-                ))
-                .child(pagination)
-                .into_any_element()
-        } else {
-            pagination.into_any_element()
-        }
+                .flex_shrink_0()
+                .debug_selector(move || id.into())
+                .id(if reload {
+                    ElementId::NamedInteger("pagination-anchor-route".into(), self.page as u64)
+                } else {
+                    "pagination-controls".into()
+                })
+                .child(pagination),
+        )
     }
 }
 
@@ -398,4 +400,59 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 )
             }),
         ))
+}
+
+#[gpui::test]
+fn pagination_preview_reaches_both_ends_after_resize(cx: &mut gpui::TestAppContext) {
+    struct Preview(Direction);
+    impl Render for Preview {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            ThemeProvider::new(cx.theme().clone())
+                .direction(self.0)
+                .child(div().w_full().child(example("default", window, cx)))
+        }
+    }
+
+    cx.update(gravity_uikit::init);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (_, cx) = cx.add_window_view(|_, _| Preview(direction));
+        cx.simulate_resize(gpui::size(px(1000.), px(400.)));
+        cx.run_until_parked();
+        let id = "story-pagination-default";
+        let wide = cx.debug_bounds(id).unwrap();
+        let width = wide.size.width;
+        assert!(width > px(320.));
+        cx.simulate_resize(gpui::size(px(320.), px(400.)));
+        cx.run_until_parked();
+        let initial = cx.debug_bounds(id).unwrap();
+        assert_eq!(initial.size.width, width);
+        let rtl = direction.is_rtl();
+        assert_eq!(
+            if rtl { initial.right() } else { initial.left() },
+            if rtl { px(320.) } else { px(0.) }
+        );
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        for _ in 0..20 {
+            cx.simulate_keystrokes(if rtl { "left" } else { "right" });
+            cx.run_until_parked();
+        }
+        let end = cx.debug_bounds(id).unwrap();
+        assert_eq!(
+            if rtl { end.left() } else { end.right() },
+            if rtl { px(0.) } else { px(320.) },
+            "{direction:?} {end:?}"
+        );
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(160.), end.center().y),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(if rtl { -width } else { width }, px(0.))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(id).unwrap(), initial);
+        cx.simulate_resize(gpui::size(px(1000.), px(400.)));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(id).unwrap(), wide);
+    }
 }

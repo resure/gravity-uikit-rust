@@ -357,6 +357,7 @@ impl Pagination {
         let id = format!("{}-{suffix}", self.id);
         let compact = mobile || self.compact;
         let mut button = Button::new(id.clone())
+            .accessibility_label(label)
             .start_icon(Icon::new(icon))
             .size(self.control_size(mobile).button_size())
             .view(self.view.button_view())
@@ -602,6 +603,31 @@ fn auxiliary(element: impl IntoElement) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn compact_navigation_names_are_available_without_hover(cx: &mut gpui::TestAppContext) {
+        struct Pages(bool);
+        impl gpui::Render for Pages {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Pagination::new("pages", 1)
+                    .total(10)
+                    .mobile(self.0)
+                    .compact(!self.0)
+            }
+        }
+        cx.update(crate::init);
+        for mobile in [false, true] {
+            let (_, cx) = cx.add_window_view(|_, _| Pages(mobile));
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            for label in ["First", "Previous", "Next"] {
+                assert!(tree.contains(&format!(r#""label": "{label}""#)), "{tree}");
+            }
+        }
+    }
 
     #[test]
     fn mobile_uses_large_controls_unless_size_is_explicit() {
