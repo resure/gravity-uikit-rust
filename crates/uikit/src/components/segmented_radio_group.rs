@@ -44,7 +44,9 @@ use crate::components::radio_group::{
 };
 use crate::components::tooltip::Tooltip;
 use crate::icons::{Icon, IconName};
-use crate::styling::{ColorMotion, CornerRadii, RoundCorners as _, keyboard_focus_ring};
+use crate::styling::{
+    ColorMotion, CornerRadii, RoundCorners as _, keyboard_focus_ring, keyboard_focus_visible,
+};
 use crate::theme::{ActiveTheme, Theme, direction};
 use crate::typography::{TextStyled as _, TextVariant, ellipsized_text};
 
@@ -298,6 +300,7 @@ impl SegmentedRadioGroup {
 
 #[derive(Default)]
 struct SegmentMotion {
+    keyboard_focused: bool,
     hovered: bool,
     background: ColorMotion,
     border: ColorMotion,
@@ -401,7 +404,13 @@ impl RenderOnce for SegmentedRadioGroup {
                     palette.text_complementary,
                 ),
             };
-            let (background, border, text, moving) = motion.update(cx, |motion, _| {
+            let handle = navigation.handle(index);
+            let focused = handle
+                .as_ref()
+                .is_some_and(|handle| keyboard_focus_visible(handle, window, cx));
+            let (background, border, text, moving, reveal) = motion.update(cx, |motion, _| {
+                let reveal = focused && !motion.keyboard_focused;
+                motion.keyboard_focused = focused;
                 let hovered = motion.hovered && !is_disabled && !checked;
                 let now = Instant::now();
                 let duration = Duration::from_millis(150);
@@ -432,6 +441,7 @@ impl RenderOnce for SegmentedRadioGroup {
                     border,
                     text,
                     background_moving || border_moving || text_moving,
+                    reveal,
                 )
             });
             if moving {
@@ -473,7 +483,11 @@ impl RenderOnce for SegmentedRadioGroup {
                 .corners(corners)
                 .child(
                     canvas(
-                        |_, _, _| (),
+                        move |bounds, window, _| {
+                            if reveal {
+                                window.request_autoscroll(bounds);
+                            }
+                        },
                         move |bounds, (), window, _| {
                             window.paint_quad(quad(
                                 bounds,
@@ -534,7 +548,7 @@ impl RenderOnce for SegmentedRadioGroup {
             let tooltip = option
                 .tooltip
                 .map(|tooltip| (format!("{id}-option-{}-tooltip", option.value), tooltip));
-            if let Some(handle) = navigation.handle(index) {
+            if let Some(handle) = handle {
                 let select = navigation.clone();
                 let value = option.value;
                 option_element = keyboard_focus_ring(
@@ -582,6 +596,88 @@ impl RenderOnce for SegmentedRadioGroup {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    struct Picker {
+        scroll: gpui::ScrollHandle,
+        direction: crate::theme::Direction,
+        selected: SharedString,
+    }
+
+    impl Render for Picker {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            use crate::{ScrollAxes, ScrollContainer, ThemeProvider};
+            let picker = cx.weak_entity();
+            ThemeProvider::new(Theme::light())
+                .direction(self.direction)
+                .child(
+                    div().w(px(140.)).child(
+                        ScrollContainer::new("picker-scroll")
+                            .axes(ScrollAxes::Horizontal)
+                            .with_scroll_handle(self.scroll.clone())
+                            .child(
+                                SegmentedRadioGroup::new("picker")
+                                    .width(SegmentedRadioGroupWidth::Intrinsic)
+                                    .value(self.selected.clone())
+                                    .options(
+                                        ["Body", "Caption", "Header", "Display", "Code Inline"]
+                                            .into_iter()
+                                            .map(|label| {
+                                                SegmentedRadioGroupOption::new(label, label)
+                                            })
+                                            .collect(),
+                                    )
+                                    .on_change(move |value, _, cx| {
+                                        let _ = picker.update(cx, |picker, cx| {
+                                            picker.selected = value;
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn segment_reveal_on_keyboard_wrap(cx: &mut gpui::TestAppContext) {
+        use crate::theme::Direction;
+        cx.update(crate::init);
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let scroll = gpui::ScrollHandle::new();
+            let (picker, cx) = cx.add_window_view(|_, _| Picker {
+                direction,
+                scroll: scroll.clone(),
+                selected: "Body".into(),
+            });
+            for _ in 0..2 {
+                cx.update(|window, _| window.focus_next());
+                cx.run_until_parked();
+            }
+            let max = scroll.max_offset().width;
+            assert!(max > px(0.0));
+            let (prev, next, first, last) = if direction.is_rtl() {
+                ("right", "left", -max, px(0.))
+            } else {
+                ("left", "right", px(0.), -max)
+            };
+            cx.simulate_keystrokes(prev);
+            cx.update(|_, cx| assert_eq!(picker.read(cx).selected.as_ref(), "Code Inline"));
+            assert_eq!(scroll.offset().x, last);
+            cx.simulate_keystrokes(next);
+            cx.update(|_, cx| assert_eq!(picker.read(cx).selected.as_ref(), "Body"));
+            assert_eq!(scroll.offset().x, first);
+
+            cx.update(|window, _| {
+                scroll.set_offset(gpui::point(last, Pixels::ZERO));
+                window.refresh();
+            });
+            cx.run_until_parked();
+            assert_eq!(scroll.offset().x, last);
+            cx.simulate_keystrokes(next);
+            cx.update(|_, cx| assert_eq!(picker.read(cx).selected.as_ref(), "Caption"));
+            assert_ne!(scroll.offset().x, last);
+        }
+    }
 
     #[test]
     fn sizes_match_the_scss() {
