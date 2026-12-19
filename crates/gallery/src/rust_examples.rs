@@ -245,7 +245,19 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         }
         ("palette", _) => example_file!("palette", function),
         ("password_input", _) => example_file!("text_entry_stories", "default_password"),
-        ("pin_input", Some(_)) => example_file!("pin_input", "example"),
+        ("pin_input", Some("default")) => example_file!("pin_input", "default_pin"),
+        ("pin_input", Some("length")) => example_file!("pin_input", "length_pin"),
+        ("pin_input", Some("size")) => example_file!("pin_input", "size_pin"),
+        ("pin_input", Some("type")) => example_file!("pin_input", "type_pin"),
+        ("pin_input", Some("initial-value")) => example_file!("pin_input", "initial_value_pin"),
+        ("pin_input", Some("disabled")) => example_file!("pin_input", "disabled_pin"),
+        ("pin_input", Some("placeholder")) => example_file!("pin_input", "placeholder_pin"),
+        ("pin_input", Some("mask")) => example_file!("pin_input", "mask_pin"),
+        ("pin_input", Some("invalid")) => example_file!("pin_input", "invalid_pin"),
+        ("pin_input", Some("invalid-message")) => example_file!("pin_input", "invalid_message_pin"),
+        ("pin_input", Some("with-note")) => example_file!("pin_input", "with_note_pin"),
+        ("pin_input", Some("responsive")) => example_file!("pin_input", "responsive_pin"),
+        ("pin_input", Some("with-label")) => example_file!("pin_input", "with_label_pin"),
         ("pin_input", None) => render_example!("pin_input", PinInputDemo),
         ("placeholder_container", _) => example_file!("placeholder_container", function),
         ("popover", _) => example_file!("popover", function),
@@ -522,6 +534,36 @@ mod tests {
                 };
                 assert!(source.entry.contains(expected), "{}", source.entry);
             }
+        }
+    }
+
+    #[test]
+    fn pin_stories_show_their_own_cells_and_settings() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("pin_input") {
+            let source = source("pin_input", Some(story.id)).unwrap();
+            assert!(lines.insert(source.line), "{}", story.id);
+            let setting = match story.id {
+                "default" => "PinInput::new",
+                "length" => ".length(6)",
+                "size" => ".size(size)",
+                "type" => ".input_type(kind)",
+                "initial-value" => ".default_value(",
+                "disabled" => ".disabled(true)",
+                "placeholder" => ".placeholder(",
+                "mask" => ".mask(true)",
+                "invalid" => ".invalid(true)",
+                "invalid-message" => ".error(",
+                "with-note" => ".hint(",
+                "responsive" => ".responsive(true)",
+                "with-label" => ".focus_handle(",
+                id => panic!("{id}"),
+            };
+            assert!(
+                source.entry.contains("PinInput::new") && source.entry.contains(setting),
+                "{}",
+                story.id
+            );
         }
     }
 

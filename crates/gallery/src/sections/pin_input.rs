@@ -67,6 +67,101 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
     },
 ];
 
+fn default_pin() -> PinInput {
+    PinInput::new("default")
+}
+
+fn length_pin() -> PinInput {
+    PinInput::new("length").length(6)
+}
+
+fn size_pin(rtl: bool) -> [Div; 4] {
+    [
+        TextInputSize::S,
+        TextInputSize::M,
+        TextInputSize::L,
+        TextInputSize::Xl,
+    ]
+    .map(|size| {
+        indicator_story_item(
+            format!("Size {}", size.name()),
+            PinInput::new(format!("pin-size-{}", size.name()))
+                .size(size)
+                .accessibility_label(format!("PIN code, size {}", size.name())),
+            rtl,
+        )
+    })
+}
+
+fn type_pin(rtl: bool) -> [Div; 2] {
+    [
+        ("Numeric", PinInputType::Numeric),
+        ("Alphanumeric", PinInputType::Alphanumeric),
+    ]
+    .map(|(label, kind)| {
+        indicator_story_item(
+            label,
+            PinInput::new(kind.name())
+                .input_type(kind)
+                .accessibility_label(format!("{label} PIN code")),
+            rtl,
+        )
+    })
+}
+
+fn initial_value_pin() -> PinInput {
+    PinInput::new("initial-value").default_value(vec!["1", "2", "3", "4"])
+}
+
+fn disabled_pin() -> PinInput {
+    PinInput::new("disabled").disabled(true)
+}
+
+fn placeholder_pin() -> PinInput {
+    PinInput::new("placeholder").placeholder("●")
+}
+
+fn mask_pin() -> PinInput {
+    PinInput::new("mask").mask(true)
+}
+
+fn invalid_pin() -> PinInput {
+    PinInput::new("invalid").invalid(true)
+}
+
+fn invalid_message_pin() -> PinInput {
+    PinInput::new("invalid-message").error("Incorrect PIN")
+}
+
+fn with_note_pin() -> PinInput {
+    PinInput::new("with-note").hint("Additional info")
+}
+
+fn responsive_pin() -> PinInput {
+    PinInput::new("responsive-pin-field").responsive(true)
+}
+
+fn with_label_pin(rtl: bool, window: &mut Window, cx: &mut App) -> Div {
+    let (focus, _) = keyed_focus_handle("labeled-pin-story-focus".into(), window, cx);
+    let label_focus = focus.clone();
+
+    h_flex()
+        .when(rtl, Styled::flex_row_reverse)
+        .items_center()
+        .gap(spacing::X2)
+        .child(
+            div()
+                .id("pin-story-label")
+                .on_click(move |_, window, cx| window.focus(&label_focus, cx))
+                .child(Text::new("PIN code")),
+        )
+        .child(
+            PinInput::new("with-label")
+                .accessibility_label("PIN code")
+                .focus_handle(focus),
+        )
+}
+
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let rtl = direction(cx).is_rtl();
     let story = v_flex()
@@ -78,59 +173,21 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
         )
         .gap(spacing::X6);
     match id {
-        "default" => story.child(PinInput::new(id)),
-        "length" => story.child(PinInput::new(id).length(6)),
-        "size" => story.children(
-            [
-                TextInputSize::S,
-                TextInputSize::M,
-                TextInputSize::L,
-                TextInputSize::Xl,
-            ]
-            .map(|size| {
-                indicator_story_item(
-                    format!("Size {}", size.name()),
-                    PinInput::new(format!("pin-size-{}", size.name())).size(size),
-                    rtl,
-                )
-            }),
-        ),
-        "type" => story.children(
-            [
-                ("Numeric", PinInputType::Numeric),
-                ("Alphanumeric", PinInputType::Alphanumeric),
-            ]
-            .map(|(label, kind)| {
-                indicator_story_item(label, PinInput::new(kind.name()).input_type(kind), rtl)
-            }),
-        ),
-        "initial-value" => story.child(PinInput::new(id).default_value(vec!["1", "2", "3", "4"])),
-        "disabled" => story.child(PinInput::new(id).disabled(true)),
-        "placeholder" => story.child(PinInput::new(id).placeholder("●")),
-        "mask" => story.child(PinInput::new(id).mask(true)),
-        "invalid" => story.child(PinInput::new(id).invalid(true)),
-        "invalid-message" => story.child(PinInput::new(id).error("Incorrect PIN")),
-        "with-note" => story.child(PinInput::new(id).hint("Additional info")),
+        "default" => story.child(default_pin()),
+        "length" => story.child(length_pin()),
+        "size" => story.children(size_pin(rtl)),
+        "type" => story.children(type_pin(rtl)),
+        "initial-value" => story.child(initial_value_pin()),
+        "disabled" => story.child(disabled_pin()),
+        "placeholder" => story.child(placeholder_pin()),
+        "mask" => story.child(mask_pin()),
+        "invalid" => story.child(invalid_pin()),
+        "invalid-message" => story.child(invalid_message_pin()),
+        "with-note" => story.child(with_note_pin()),
         "responsive" => story.child(window.use_keyed_state("responsive-pin-demo", cx, |_, _| {
             ResponsivePinDemo { width: px(200.0) }
         })),
-        "with-label" => {
-            let (focus, _) = keyed_focus_handle("labeled-pin-story-focus".into(), window, cx);
-            let label_focus = focus.clone();
-            story.child(
-                h_flex()
-                    .when(rtl, Styled::flex_row_reverse)
-                    .items_center()
-                    .gap(spacing::X2)
-                    .child(
-                        div()
-                            .id("pin-story-label")
-                            .on_click(move |_, window, cx| window.focus(&label_focus, cx))
-                            .child(Text::new("PIN code")),
-                    )
-                    .child(PinInput::new(id).focus_handle(focus)),
-            )
-        }
+        "with-label" => story.child(with_label_pin(rtl, window, cx)),
         _ => unreachable!(),
     }
 }
@@ -153,7 +210,7 @@ impl Render for ResponsivePinDemo {
             .relative()
             .w(self.width)
             .pb(spacing::X4)
-            .child(PinInput::new("responsive-pin-field").responsive(true))
+            .child(responsive_pin())
             .child(
                 div()
                     .id("pin-resize-grip")
