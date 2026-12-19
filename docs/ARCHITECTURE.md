@@ -14,10 +14,15 @@
 
 ## GPUI Kit integration
 
-Gravity's `Switch` passes its checked state, disabled state and focus handle to the unstyled
-`gpui_base::Switch` from GPUI Kit 1.0. The primitive exposes the switch role and toggle state
-to assistive technology. Gravity controls the label layout, track, thumb, loading indicator
-and transitions, and keeps the public builder and change callback in `gravity_uikit`.
+Gravity's `Checkbox` and `Switch` use the unstyled controls from GPUI Kit Base 1.0.
+Each control exposes its role, label, disabled state and checked state to assistive
+technology. A mixed checkbox reports the indeterminate state even when its underlying
+value is checked. Use `.accessibility_label("Select all files")` for a control without
+visible text or to clarify a short label.
+
+Gravity controls the graphics, motion and label layout. Both controls use the same
+Space key handler so a focused control toggles on release without scrolling its
+container. Enter leaves the value unchanged.
 
 ### Migrating an app from GPUI 0.2
 

@@ -7,8 +7,8 @@ themes and interaction patterns, for GPU-accelerated desktop applications.
 
 Compose `gravity-uikit` widgets with [Zed](https://zed.dev)'s GPUI elements and style them
 with the GPUI `Styled` API. The example uses `gpui` and `gpui_platform` 0.3.0.
-Gravity's `Switch` uses [GPUI Kit Base](https://gpui-kit.com/base/) 1.0 internally. Apps
-can keep using `gravity_uikit::Switch` without adding a direct dependency on `gpui-base`.
+Gravity's `Checkbox` and `Switch` use [GPUI Kit Base](https://gpui-kit.com/base/) 1.0 internally. Apps
+can keep using both Gravity builders without adding a direct dependency on `gpui-base`.
 
 ```rust
 use gpui::{App, Bounds, TaskExt, WindowBounds, WindowOptions, prelude::*, px, size};

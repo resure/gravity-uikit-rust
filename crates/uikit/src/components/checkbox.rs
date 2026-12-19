@@ -8,7 +8,6 @@
 //!   8px text gap, 0.6 label opacity when disabled, baseline alignment).
 //!
 //! Deliberate deviations from the web component:
-//! * focus and Space release are handled by the native indicator;
 //! * `title` tooltips are the host app's business (wrap the element in a GPUI tooltip).
 //!
 //! ```no_run
@@ -42,6 +41,40 @@ use crate::theme::{ActiveTheme, direction};
 use crate::typography::TextVariant;
 
 pub(super) type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+pub(super) fn on_space_release<T: InteractiveElement, M: 'static>(
+    control: T,
+    motion: &gpui::Entity<M>,
+    pressed: fn(&mut M) -> &mut bool,
+    focus: &gpui::FocusHandle,
+    activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> T {
+    let press = motion.clone();
+    let release = motion.clone();
+    let focus = focus.clone();
+    control
+        .on_key_down(move |event, window, cx| {
+            if event.keystroke.key != "space" || event.keystroke.modifiers.modified() {
+                return;
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            if !event.is_held {
+                press.update(cx, |motion, _| *pressed(motion) = true);
+            }
+        })
+        .on_key_up(move |event, window, cx| {
+            if event.keystroke.key != "space" {
+                return;
+            }
+            let armed = release.update(cx, |motion, _| std::mem::take(pressed(motion)));
+            if armed && focus.is_focused(window) && window.is_window_active() {
+                window.prevent_default();
+                cx.stop_propagation();
+                activate(window, cx);
+            }
+        })
+}
 
 pub(super) fn resolve_checked(
     key: ElementId,
@@ -162,6 +195,7 @@ pub struct Checkbox {
     indeterminate: bool,
     disabled: bool,
     label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     on_change: Option<ChangeHandler>,
 }
 
@@ -176,6 +210,7 @@ impl Checkbox {
             indeterminate: false,
             disabled: false,
             label: None,
+            accessibility_label: None,
             on_change: None,
         }
     }
@@ -213,6 +248,11 @@ impl Checkbox {
     /// The label text next to the box (Gravity's `content`/`children`).
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -289,6 +329,7 @@ impl RenderOnce for Checkbox {
             indeterminate,
             disabled,
             label,
+            accessibility_label,
             on_change,
         } = self;
         let (checked, toggle) = resolve_checked(
@@ -362,40 +403,13 @@ impl RenderOnce for Checkbox {
         }
         if enabled {
             indicator = keyboard_focus_ring(
-                indicator.track_focus(&focus_handle),
+                indicator,
                 &focus_handle,
                 theme.color.line_focus,
                 px(1.0),
                 window,
                 cx,
             );
-            let press = motion.clone();
-            let release = motion.clone();
-            let toggle = toggle.clone();
-            let focus = focus_handle.clone();
-            indicator = indicator
-                .on_key_down(move |event, window, cx| {
-                    if event.keystroke.key != "space" || event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        press.update(cx, |motion, _| motion.space_pressed = true);
-                    }
-                })
-                .on_key_up(move |event, window, cx| {
-                    if event.keystroke.key != "space" {
-                        return;
-                    }
-                    let pressed =
-                        release.update(cx, |motion, _| std::mem::take(&mut motion.space_pressed));
-                    if pressed && focus.is_focused(window) && window.is_window_active() {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        toggle(indeterminate, window, cx);
-                    }
-                });
         }
         if enabled && !selected {
             let hover_border = theme.color.line_generic_accent_hover;
@@ -411,8 +425,17 @@ impl RenderOnce for Checkbox {
         };
         let layout =
             ControlLabelLayout::new(label_size, size.indicator_size(), theme, direction(cx));
+        let control = gpui_base::Checkbox::new(element_id)
+            .checked(checked)
+            .indeterminate(indeterminate)
+            .disabled(disabled)
+            .track_focus(&focus_handle)
+            .when_some(
+                accessibility_label.or_else(|| label.clone()),
+                |control, label| control.accessibility_label(label),
+            );
         let mut root = layout
-            .row(theme)
+            .style_row(control, theme)
             .min_h(size.control_height())
             .group(group_name)
             .child(indicator.mt(layout.indicator_top));
@@ -420,12 +443,20 @@ impl RenderOnce for Checkbox {
             root = root.child(layout.text(disabled).child(label));
         }
 
-        let mut root = motion
-            .read(cx)
-            .focus_reveal
-            .reveal(root, enabled.then_some(&focus_handle), window, cx)
-            .id(element_id);
+        let mut root =
+            motion
+                .read(cx)
+                .focus_reveal
+                .reveal(root, enabled.then_some(&focus_handle), window, cx);
         if enabled {
+            let key_toggle = toggle.clone();
+            root = on_space_release(
+                root,
+                &motion,
+                |m| &mut m.space_pressed,
+                &focus_handle,
+                move |window, cx| key_toggle(indeterminate, window, cx),
+            );
             let focus_for_click = focus_handle.clone();
             root = root
                 .cursor_pointer()
@@ -438,8 +469,8 @@ impl RenderOnce for Checkbox {
                         }
                     });
                 })
-                .on_click(move |event, window, cx| {
-                    if !matches!(event, ClickEvent::Mouse(_)) {
+                .on_change(move |_, event, window, cx| {
+                    if matches!(event, ClickEvent::Keyboard(_)) {
                         return;
                     }
                     window.focus(&focus_for_click, cx);
@@ -586,6 +617,65 @@ mod tests {
             CheckboxSize::ALL,
             [CheckboxSize::M, CheckboxSize::L, CheckboxSize::Xl]
         );
+    }
+
+    #[gpui::test]
+    fn mixed_checkbox_exposes_its_state_and_activates_on_release(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        struct Form(Rc<RefCell<Vec<bool>>>);
+        impl gpui::Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let changes = self.0.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        Checkbox::new("mixed")
+                            .checked(true)
+                            .indeterminate(true)
+                            .label("All")
+                            .accessibility_label("Select all files")
+                            .on_change(move |value, _, _| changes.borrow_mut().push(value)),
+                    )
+                    .child(
+                        Checkbox::new("disabled")
+                            .disabled(true)
+                            .label("Locked")
+                            .on_change(|_, _, _| panic!("disabled checkbox activated")),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Form(changes.clone()));
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        for property in [
+            r#""role": "CheckBox""#,
+            r#""toggled": "Mixed""#,
+            r#""label": "Select all files""#,
+            r#""label": "Locked""#,
+        ] {
+            assert!(tree.contains(property), "{tree}");
+        }
+        let click = |cx: &mut gpui::VisualTestContext, y| {
+            cx.simulate_click(point(px(25.), px(y)), gpui::Modifiers::default())
+        };
+        click(cx, 10.);
+        assert_eq!(*changes.borrow(), [true]);
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(*changes.borrow(), [true]);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+        }
+        click(cx, 28.);
+        assert_eq!(*changes.borrow(), [true, true]);
     }
 
     #[test]

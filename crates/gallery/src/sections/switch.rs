@@ -89,7 +89,7 @@ fn showcase(row: Div, rtl: bool) -> Div {
     let item_row = || story_row(rtl).gap(spacing::X4);
     row.child(showcase_item(
         "default",
-        item_row().child(Switch::new("showcase-default")),
+        item_row().child(Switch::new("showcase-default").accessibility_label("Default")),
         rtl,
     ))
     .child(showcase_item(
@@ -101,7 +101,11 @@ fn showcase(row: Div, rtl: bool) -> Div {
                     .items_center()
                     .gap(px(3.25))
                     .child(Text::new(format!("{}:", size.name())))
-                    .child(Switch::new(format!("showcase-size-{}", size.name())).size(size))
+                    .child(
+                        Switch::new(format!("showcase-size-{}", size.name()))
+                            .accessibility_label(format!("Size {}", size.name()))
+                            .size(size),
+                    )
             })),
         rtl,
     ))

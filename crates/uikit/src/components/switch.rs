@@ -28,7 +28,7 @@ use gpui::{
     Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, point, prelude::*, px,
 };
 
-use crate::components::checkbox::{ChangeHandler, resolve_checked};
+use crate::components::checkbox::{ChangeHandler, on_space_release, resolve_checked};
 use crate::components::control_label::{ControlLabelLayout, ControlLabelSize};
 use crate::components::overlay::{OverlayEasing, OverlayMotion};
 use crate::styling::{
@@ -124,6 +124,7 @@ pub struct Switch {
     disabled: bool,
     loading: bool,
     label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     on_change: Option<ChangeHandler>,
 }
 
@@ -138,6 +139,7 @@ impl Switch {
             disabled: false,
             loading: false,
             label: None,
+            accessibility_label: None,
             on_change: None,
         }
     }
@@ -179,6 +181,11 @@ impl Switch {
         self
     }
 
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
     /// Called with the new checked value when the user toggles the switch. Not called while the
     /// switch is [`Switch::disabled`].
     pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -210,6 +217,7 @@ impl RenderOnce for Switch {
             disabled,
             loading,
             label,
+            accessibility_label,
             on_change,
         } = self;
 
@@ -346,9 +354,10 @@ impl RenderOnce for Switch {
             .checked(checked)
             .disabled(disabled)
             .track_focus(&focus_handle)
-            .when_some(label.clone(), |control, label| {
-                control.accessibility_label(label)
-            });
+            .when_some(
+                accessibility_label.or_else(|| label.clone()),
+                |control, label| control.accessibility_label(label),
+            );
         let mut root = layout
             .style_row(control, theme)
             .min_h(size.control_height())
@@ -363,33 +372,14 @@ impl RenderOnce for Switch {
                 .focus_reveal
                 .reveal(root, enabled.then_some(&focus_handle), window, cx);
         if enabled {
-            let press = motion.clone();
-            let release = motion.clone();
             let key_toggle = toggle.clone();
-            let focus = focus_handle.clone();
-            root = root
-                .on_key_down(move |event, window, cx| {
-                    if event.keystroke.key != "space" || event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        press.update(cx, |motion, _| motion.space_pressed = true);
-                    }
-                })
-                .on_key_up(move |event, window, cx| {
-                    if event.keystroke.key != "space" {
-                        return;
-                    }
-                    let pressed =
-                        release.update(cx, |motion, _| std::mem::take(&mut motion.space_pressed));
-                    if pressed && focus.is_focused(window) && window.is_window_active() {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        key_toggle(false, window, cx);
-                    }
-                });
+            root = on_space_release(
+                root,
+                &motion,
+                |m| &mut m.space_pressed,
+                &focus_handle,
+                move |window, cx| key_toggle(false, window, cx),
+            );
             let focus_for_click = focus_handle.clone();
             root = root
                 .cursor_pointer()
