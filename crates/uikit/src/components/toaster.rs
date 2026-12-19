@@ -493,6 +493,7 @@ impl ActiveToast {
 pub struct ToasterHost {
     toasts: Vec<ActiveToast>,
     next_instance: u64,
+    stack_offset: Rc<Cell<Pixels>>,
     mouse_outside: bool,
     mobile: Option<bool>,
     rtl: Option<bool>,
@@ -513,6 +514,7 @@ impl ToasterHost {
         Self {
             toasts: Vec::new(),
             next_instance: 0,
+            stack_offset: Rc::default(),
             mouse_outside: false,
             mobile: None,
             rtl: None,
@@ -565,6 +567,7 @@ impl ToasterHost {
     pub fn push(&mut self, toast: Toast, cx: &mut Context<Self>) -> ToastId {
         let id = toast.id.clone();
         self.remove(&id, cx);
+        self.stack_offset.set(Pixels::ZERO);
         self.toasts.push(ActiveToast {
             toast,
             instance: self.next_instance,
@@ -974,6 +977,8 @@ impl ToastFrame {
 }
 
 struct ToastStack {
+    offset: Rc<Cell<Pixels>>,
+    max_offset: Pixels,
     rows: Vec<(Option<u64>, AnyElement, ToastFrame)>,
     gap: Pixels,
     mobile: bool,
@@ -1039,7 +1044,11 @@ impl Element for ToastStack {
         let mut y = sizes
             .iter()
             .fold(viewport.height, |y, (_, height)| y - *height);
-        std::mem::take(&mut self.rows)
+        self.max_offset = (TOASTER_EDGE_OFFSET - y).max(Pixels::ZERO);
+        self.offset.set(self.offset.get().min(self.max_offset));
+        y += self.offset.get();
+        let previous_reveal = window.take_autoscroll();
+        let layers = std::mem::take(&mut self.rows)
             .into_iter()
             .zip(sizes)
             .filter_map(|((instance, element, frame), (size, height))| {
@@ -1071,7 +1080,23 @@ impl Element for ToastStack {
                     (instance, layer)
                 })
             })
-            .collect()
+            .collect();
+        if let Some(target) = window.take_autoscroll() {
+            let delta = super::scroll_container::reveal_axis(
+                target.top(),
+                target.bottom(),
+                TOASTER_EDGE_OFFSET,
+                viewport.height - self.gap,
+            );
+            let next = (self.offset.get() + delta).clamp(Pixels::ZERO, self.max_offset);
+            if self.offset.replace(next) != next {
+                window.request_animation_frame();
+            }
+        }
+        if let Some(target) = previous_reveal {
+            window.request_autoscroll(target);
+        }
+        layers
     }
 
     fn paint(
@@ -1088,6 +1113,34 @@ impl Element for ToastStack {
             .iter()
             .filter_map(|(instance, layer)| instance.map(|instance| (instance, layer.area())))
             .collect();
+        if self.max_offset > Pixels::ZERO {
+            let offset = self.offset.clone();
+            let max = self.max_offset;
+            let targets = areas.clone();
+            let gap = self.gap;
+            window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let position = event.position;
+                let between = point(Pixels::ZERO, gap);
+                if hovered_toast(&targets, position).is_none()
+                    && (hovered_toast(&targets, position - between).is_none()
+                        || hovered_toast(&targets, position + between).is_none())
+                {
+                    return;
+                }
+                let delta = event.delta.pixel_delta(window.line_height());
+                if delta.y.abs() <= delta.x.abs() {
+                    return;
+                }
+                let next = (offset.get() + delta.y).clamp(Pixels::ZERO, max);
+                if offset.replace(next) != next {
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            });
+        }
         if !self.mouse_outside {
             let hovered = hovered_toast(&areas, window.mouse_position());
             if self.hovered != hovered {
@@ -1180,6 +1233,8 @@ impl Render for ToasterHost {
         }
 
         let stack = ToastStack {
+            offset: self.stack_offset.clone(),
+            max_offset: Pixels::ZERO,
             rows,
             gap,
             mobile,
@@ -1275,6 +1330,60 @@ pub fn show_toast(cx: &mut App, toast: Toast) -> ToastId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn toast_stack_scroll_reveals_old_notifications(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, cx| ToasterHost::new(cx));
+        cx.simulate_resize(size(px(400.), px(200.)));
+        host.update(cx, |host, cx| {
+            for index in 0..6 {
+                host.push(Toast::normal(format!("Message {index}")).no_auto_hide(), cx);
+            }
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(TOAST_TRANSITION);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let first = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("toast-surface-0").unwrap();
+        let last = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("toast-surface-5").unwrap();
+        let wheel = |cx: &mut gpui::VisualTestContext, position, delta| {
+            cx.simulate_mouse_move(position, None, Default::default());
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        let initial = first(cx);
+        assert!(initial.top() < Pixels::ZERO);
+        wheel(cx, point(px(2.), px(100.)), 1000.);
+        assert_eq!(first(cx), initial);
+        let bottom = last(cx).center();
+        let previous = cx.debug_bounds("toast-surface-4").unwrap();
+        let gap = (previous.bottom() + last(cx).top()) / 2.;
+        wheel(cx, point(bottom.x, gap), 5.);
+        assert_eq!(first(cx).top(), initial.top() + px(5.));
+        wheel(cx, bottom, 1000.);
+        assert_eq!(first(cx).top(), TOASTER_EDGE_OFFSET);
+        let top = first(cx).center();
+        wheel(cx, top, -1000.);
+        assert_eq!(first(cx), initial);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let close = cx.debug_bounds("toast-close-area-0").unwrap();
+        assert!(close.top() >= TOASTER_EDGE_OFFSET, "{close:?}");
+        cx.simulate_resize(size(px(400.), px(600.)));
+        cx.run_until_parked();
+        assert!(first(cx).top() > Pixels::ZERO);
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

@@ -354,7 +354,7 @@ fn reveal_descendant(scroll: &ScrollHandle, axes: ScrollAxes, window: &mut Windo
     window.request_autoscroll(target);
 }
 
-fn reveal_axis(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels {
+pub(super) fn reveal_axis(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels {
     let leading = low - start;
     let trailing = high - end;
     Pixels::ZERO.clamp(leading.min(trailing), leading.max(trailing))
