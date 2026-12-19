@@ -180,6 +180,7 @@ struct Gesture {
     initial: Range<usize>,
     anchor: usize,
     end: usize,
+    vertical_goal: Option<(usize, Pixels)>,
     press: Point<Pixels>,
     held: bool,
     selected: bool,
@@ -192,6 +193,7 @@ impl Gesture {
         if (self.anchor, self.end) == (anchor, end) {
             return false;
         }
+        self.vertical_goal = None;
         self.anchor = anchor;
         self.end = end;
         self.selected = true;
@@ -373,6 +375,44 @@ impl Geometry {
             cell.range.start
         } else {
             cell.range.end
+        }
+    }
+
+    fn extend_vertical(&self, active: &mut Gesture, down: bool) {
+        let caret = |row: &Row| {
+            row.cells.iter().find_map(|cell| {
+                if cell.range.end == active.end {
+                    Some(if cell.rtl { cell.left } else { cell.right })
+                } else if cell.range.start == active.end {
+                    Some(if cell.rtl { cell.right } else { cell.left })
+                } else {
+                    None
+                }
+            })
+        };
+        let current = active
+            .vertical_goal
+            .filter(|(index, _)| self.rows.get(*index).and_then(caret).is_some())
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, row)| caret(row).map(|x| (index, x)))
+            });
+        let target = current.and_then(|(index, x)| {
+            let next = if down {
+                index + 1
+            } else {
+                index.checked_sub(1)?
+            };
+            self.rows.get(next).map(|row| (next, x, row))
+        });
+        if let Some((index, x, row)) = target {
+            active.end = self.index(point(x, row.bounds.center().y));
+            active.vertical_goal = Some((index, x));
+        } else {
+            active.end = if down { self.text.len() } else { 0 };
+            active.vertical_goal = None;
         }
     }
 
@@ -723,6 +763,7 @@ impl SelectionPaint {
                     anchor: initial.start,
                     end,
                     initial,
+                    vertical_goal: None,
                     press: event.position,
                     held: true,
                     selected,
@@ -819,6 +860,7 @@ impl SelectionPaint {
             return;
         };
         let rtl = direction(cx).is_rtl();
+        let geometry = self.geometry.clone();
         let (owner, state, text) = (
             self.owner.clone(),
             self.state.clone(),
@@ -852,8 +894,13 @@ impl SelectionPaint {
                     }
                 }
                 (true, "a") => {
+                    active.vertical_goal = None;
                     active.anchor = 0;
                     active.end = text.len();
+                    window.refresh();
+                }
+                (_, key @ ("up" | "down")) if stroke.modifiers == Modifiers::shift() => {
+                    geometry.extend_vertical(active, key == "down");
                     window.refresh();
                 }
                 (_, key @ ("left" | "right")) if stroke.modifiers.shift => {
@@ -874,6 +921,7 @@ impl SelectionPaint {
                         (true, false) => previous_word_boundary,
                         (true, true) => next_word_boundary,
                     };
+                    active.vertical_goal = None;
                     active.end = boundary(&text, active.end);
                     window.refresh();
                 }
@@ -1177,6 +1225,65 @@ mod tests {
     }
 
     #[gpui::test]
+    fn vertical_selection_follows_visual_lines(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+        struct Page(&'static str);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .w(if self.0.contains('\n') {
+                        px(200.)
+                    } else {
+                        px(64.)
+                    })
+                    .child(crate::Text::new(self.0).white_space(crate::TextWhiteSpace::BreakSpaces))
+            }
+        }
+        cx.update(crate::init);
+        for (text, steps) in [
+            (
+                "alpha beta\nx\nalpha beta",
+                &[
+                    ("shift-down", "alpha beta\nx"),
+                    ("shift-down", "alpha beta\nx\nalpha"),
+                    ("shift-up", "alpha beta\nx"),
+                    ("shift-up", "alpha"),
+                    ("shift-down shift-left shift-down", "alpha beta\nx\n"),
+                ][..],
+            ),
+            (
+                "alpha alpha alpha alpha",
+                &[
+                    ("shift-down", "alpha alpha"),
+                    ("shift-down", "alpha alpha alpha"),
+                    ("shift-up shift-up", "alpha"),
+                ][..],
+            ),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| Page(text));
+            let position = point(px(8.), px(8.));
+            cx.simulate_event(MouseDownEvent {
+                position,
+                click_count: 2,
+                button: MouseButton::Left,
+                ..Default::default()
+            });
+            cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+            for &(keys, expected) in steps {
+                cx.simulate_keystrokes(keys);
+                cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                    "cmd-c"
+                } else {
+                    "ctrl-c"
+                });
+                let copied =
+                    cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+                assert_eq!(copied.as_deref(), Some(expected), "{keys}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn adjust_selected_text_with_arrow_keys(cx: &mut gpui::TestAppContext) {
         use gpui::prelude::*;
         struct Page;
@@ -1275,6 +1382,7 @@ mod tests {
             initial: 6..10,
             anchor: 6,
             end: 10,
+            vertical_goal: None,
             press: point(px(0.0), px(0.0)),
             held: true,
             selected: true,
