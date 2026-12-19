@@ -84,6 +84,9 @@ impl ModalDemo {
 
     fn title(&self) -> &'static str {
         match self.story {
+            ModalStory::Popup => "Modal with popup",
+            ModalStory::Nested => "Modal with nested dialog",
+            ModalStory::WidePage | ModalStory::WidePanel => "Wide modal content",
             ModalStory::Select => "Workspace settings",
             ModalStory::Instant => "Modal without transition",
             ModalStory::RetainedDraft => "Retained draft",
@@ -255,6 +258,7 @@ impl ModalDemo {
             )
             .child(
                 Modal::new("gallery-child-modal")
+                    .accessibility_label("Nested modal")
                     .open(self.child_open)
                     .on_close(move |_, cx| {
                         let _ = close_child.update(cx, |this, cx| {
@@ -297,6 +301,7 @@ impl Render for ModalDemo {
         let close = cx.weak_entity();
         let width = content_width(window, cx);
         let modal = Modal::new("gallery-modal")
+            .accessibility_label(self.title())
             .open(self.open)
             .on_close(move |_, cx| {
                 let _ = close.update(cx, |this, cx| {
@@ -308,7 +313,6 @@ impl Render for ModalDemo {
             ModalStory::Popup => modal.child(self.popup_content(width, cx)),
             ModalStory::Nested => modal.child(self.nested_content(width, cx)),
             ModalStory::NestedScroll => modal
-                .accessibility_label(self.title())
                 .width(px(420.0).min(width))
                 .height(window.viewport_size().height + px(120.0))
                 .max_height(window.viewport_size().height + px(120.0))
@@ -318,7 +322,6 @@ impl Render for ModalDemo {
                 .scrollable(self.story == ModalStory::WidePanel)
                 .child(self.wide_content(window.viewport_size().width, cx)),
             _ => modal
-                .accessibility_label(self.title())
                 .width(px(420.0).min(width))
                 .when(
                     matches!(self.story, ModalStory::Mobile | ModalStory::BoundedMobile),
@@ -383,6 +386,18 @@ enum ModalPreview {
 }
 
 impl ModalPreview {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Small => "Small modal",
+            Self::Large => "Large modal",
+            Self::Toast => "Modal with toast",
+            Self::Popup => "Modal with popup",
+            Self::Nested => "Modal with nested dialog",
+            Self::Dynamic => "Modal with dynamic content",
+            Self::Instant => "Modal without transition",
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Small => "Show small modal",
@@ -499,6 +514,7 @@ impl ModalStories {
         let close = cx.entity();
         let width = content_width(window, cx);
         let modal = Modal::new(format!("modal-story-{}", preview.label()))
+            .accessibility_label(preview.title())
             .open(self.active == Some(preview))
             .on_close(move |_, cx| close.update(cx, Self::close));
         let simple_content = || div().p(px(10.0)).child(Text::new("Modal content"));
@@ -557,7 +573,7 @@ impl ModalStories {
                                 })),
                         )
                         .child(
-                            Modal::new("modal-story-inner-modal")
+                            Modal::new("modal-story-inner-modal").accessibility_label("Nested modal")
                                 .open(self.active == Some(preview) && self.child_open)
                                 .on_close(move |_, cx| dismiss.update(cx, |story, cx| {
                                     story.child_open = false;
@@ -568,12 +584,12 @@ impl ModalStories {
                 )
             }
             ModalPreview::Dynamic => modal.child(self.dynamic_content(width)),
-            ModalPreview::Instant => modal.accessibility_label("Modal without transition").disable_transition(true).child(
+            ModalPreview::Instant => modal.disable_transition(true).child(
                 v_flex()
                     .max_w(px(420.0).min(width))
                     .gap(spacing::X6)
                     .p(spacing::X6)
-                    .child(Text::new("Modal without transition").variant(TextVariant::Subheader3))
+                    .child(Text::new(preview.title()).variant(TextVariant::Subheader3))
                     .child(Text::new(
                         "This modal opens and closes immediately. It contains a title, body text, and a close button.",
                     ))
@@ -703,4 +719,73 @@ fn modal_large_story_scrolls_to_both_edges(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("home");
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("large-modal-body").unwrap(), body);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn modal_nested_keyboard_restores_trigger_focus(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (page, cx) = cx.add_window_view(|_, cx| ModalStories::new(cx));
+    cx.simulate_resize(gpui::size(px(320.), px(530.)));
+    for preview in [ModalPreview::Nested, ModalPreview::Popup] {
+        cx.update(|_, cx| page.update(cx, |page, cx| page.open(preview, cx)));
+        settle_modal(cx);
+        cx.update(|window, cx| gravity_uikit::overlay::traverse_focus(window, cx, false));
+        cx.run_until_parked();
+        let trigger = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.simulate_keystrokes("enter");
+        settle_modal(cx);
+        assert!(
+            cx.read(|cx| page.read(cx).child_open),
+            "{}",
+            preview.label()
+        );
+        cx.simulate_keystrokes("escape");
+        settle_modal(cx);
+        assert!(
+            cx.read(|cx| !page.read(cx).child_open && page.read(cx).active == Some(preview)),
+            "{}",
+            preview.label()
+        );
+        assert!(
+            cx.update(|window, _| trigger.is_focused(window)),
+            "{}",
+            preview.label()
+        );
+        cx.simulate_keystrokes("escape");
+        settle_modal(cx);
+        assert!(cx.read(|cx| page.read(cx).active.is_none()));
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn modal_preview_accessible_names(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (page, cx) = cx.add_window_view(|_, cx| ModalStories::new(cx));
+    cx.simulate_accessibility_activation();
+    let tree = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .unwrap()
+    };
+    for preview in ModalStories::ALL {
+        cx.update(|_, cx| page.update(cx, |page, cx| page.open(preview, cx)));
+        settle_modal(cx);
+        let name = format!(r#""label": "{}""#, preview.title());
+        assert!(tree(cx).contains(&name), "{name}");
+        if preview == ModalPreview::Nested {
+            cx.update(|window, cx| gravity_uikit::overlay::traverse_focus(window, cx, false));
+            cx.simulate_keystrokes("enter");
+            settle_modal(cx);
+            let child = r#""label": "Nested modal""#;
+            assert!(tree(cx).contains(child));
+            cx.simulate_keystrokes("escape");
+            settle_modal(cx);
+            assert!(!tree(cx).contains(child));
+            assert!(tree(cx).contains(&name));
+        }
+        cx.simulate_keystrokes("escape");
+        settle_modal(cx);
+        assert!(!tree(cx).contains(r#""role": "Dialog""#));
+    }
 }
