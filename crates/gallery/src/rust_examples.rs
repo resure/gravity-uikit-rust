@@ -378,7 +378,11 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("text", Some("with-custom-element-render")) => {
             example_file!("text", "custom_element_button")
         }
-        ("text", _) => example_file!("text", "example"),
+        ("text", Some("using-text-utilities")) => example_file!("text", "text_utilities"),
+        ("text", Some("ellipsis")) => example_file!("text", "ellipsis"),
+        ("text", Some("word-break")) => example_file!("text", "word_break"),
+        ("text", Some("label-with-controlled-focus")) => example_file!("text", "controlled_label"),
+        ("text", _) => example_file!("text", "default_text"),
         ("text-wrapping", _) => example_file!("typography", "wrapping_section"),
         ("text_area", _) => example_file!("text_entry_stories", "default_area"),
         ("text_input", None) => render_example!("text_input", TextInputDemo),
@@ -875,6 +879,12 @@ mod tests {
             ("select", "with-action-buttons", ".render_popup("),
             ("select", "with-user-selected-options", ".render_selection("),
             ("select", "with-custom-filter-section", ".filter_option("),
+            ("text", "default", "TextVariant::Display1"),
+            ("text", "using-text-utilities", ".inherit_typography()"),
+            ("text", "ellipsis", ".line_clamp(3)"),
+            ("text", "word-break", "TextWordBreak::BreakAll"),
+            ("text", "label-with-controlled-focus", ".focus(window, cx)"),
+            ("text", "with-custom-element-render", ".label_variant("),
             ("table", "default", "Table::new"),
             ("table", "empty-custom", ".empty_label("),
             ("table", "on-row-click", ".on_row_click("),
