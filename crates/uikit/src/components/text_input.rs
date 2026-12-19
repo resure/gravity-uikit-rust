@@ -3951,7 +3951,7 @@ impl Render for TextInputState {
                 } else if config.multiline {
                     gpui::Role::MultilineTextInput
                 } else if config.number.is_some() {
-                    gpui::Role::NumberInput
+                    gpui::Role::SpinButton
                 } else if config.accessibility.select_filter {
                     gpui::Role::EditableComboBox
                 } else {
@@ -3973,6 +3973,14 @@ impl Render for TextInputState {
                 let filter = config.accessibility.select_filter;
                 root.role(role)
                     .aria_value(value)
+                    .when_some(config.number, |root, number| {
+                        number.accessible_field(
+                            root,
+                            &entity,
+                            parse_number(&self.edit.text),
+                            self.editable(),
+                        )
+                    })
                     .when(!name.is_empty(), |root| root.aria_label(name))
                     .when(!config.placeholder.is_empty(), |root| {
                         root.aria_placeholder(config.placeholder.clone())

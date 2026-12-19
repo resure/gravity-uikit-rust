@@ -37,6 +37,7 @@ pub struct NumberInput {
     pin: TextInputPin,
     placeholder: SharedString,
     label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     hint: Option<SharedString>,
     error_message: Option<SharedString>,
     invalid: bool,
@@ -81,6 +82,7 @@ impl NumberInput {
             pin: TextInputPin::RoundRound,
             placeholder: SharedString::default(),
             label: None,
+            accessibility_label: None,
             hint: None,
             error_message: None,
             invalid: false,
@@ -158,6 +160,11 @@ impl NumberInput {
     /// The placeholder shown while the field is empty.
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -278,6 +285,32 @@ pub(crate) struct NumberConfig {
 }
 
 impl NumberConfig {
+    pub(crate) fn accessible_field(
+        self,
+        field: gpui::Stateful<gpui::Div>,
+        state: &gpui::Entity<TextInputState>,
+        value: Option<f64>,
+        editable: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mut field = field
+            .aria_numeric_value_step(self.step)
+            .when_some(self.min, |field, min| field.aria_min_numeric_value(min))
+            .when_some(self.max, |field, max| field.aria_max_numeric_value(max))
+            .when_some(value, |field, value| field.aria_numeric_value(value));
+        if editable {
+            for (action, steps) in [
+                (gpui::accesskit::Action::Increment, 1),
+                (gpui::accesskit::Action::Decrement, -1),
+            ] {
+                let state = state.clone();
+                field = field.on_a11y_action(action, move |_, window, cx| {
+                    state.update(cx, |state, cx| state.step_by(steps, false, window, cx));
+                });
+            }
+        }
+        field
+    }
+
     pub(crate) fn step_by(self, value: f64, steps: i32, shift: bool) -> Option<f64> {
         let up = steps > 0;
         if steps == 0
@@ -399,6 +432,11 @@ fn arrow_button(
         .width(ButtonWidth::Max)
         .focusable(false)
         .disabled(!enabled)
+        .accessibility_label(if icon == IconName::ChevronUp {
+            "Increment"
+        } else {
+            "Decrement"
+        })
         .start_icon(icon)
         .style_overrides(ButtonStyleOverrides {
             height: Some(height),
@@ -437,6 +475,9 @@ impl RenderOnce for NumberInput {
             .view(self.view)
             .pin(self.pin)
             .placeholder(self.placeholder)
+            .when_some(self.accessibility_label, |input, name| {
+                input.accessibility_label(name)
+            })
             .disabled(self.disabled)
             .read_only(self.read_only)
             .invalid(self.invalid)
@@ -611,6 +652,77 @@ impl RenderOnce for NumberInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn spin_button_exposes_keyboard_steps_and_bounds(cx: &mut gpui::TestAppContext) {
+        struct Field(bool);
+        impl gpui::Render for Field {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                NumberInput::new("quantity")
+                    .accessibility_label("Quantity")
+                    .hidden_controls(true)
+                    .read_only(self.0)
+                    .min(-5.0)
+                    .max(10.0)
+                    .allow_decimal(true)
+                    .step(1.25)
+                    .shift_multiplier(2.0)
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        let (field, cx) = cx.add_window_view(|_, _| Field(false));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        let snapshot = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let tree = snapshot(cx);
+        for property in [
+            "SpinButton",
+            "Quantity",
+            "Increment",
+            "Decrement",
+            r#""min_numeric_value": -5.0"#,
+            r#""max_numeric_value": 10.0"#,
+            r#""numeric_value_step": 1.25"#,
+        ] {
+            assert!(tree.contains(property), "{property}: {tree}");
+        }
+        assert!(!tree.contains(r#""numeric_value":"#));
+        for (key, expected) in [
+            ("up", "1.25"),
+            ("shift-up", "3.75"),
+            ("down", "2.5"),
+            ("end", "10.0"),
+            ("up", "10.0"),
+            ("home", "-5.0"),
+            ("down", "-5.0"),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            let tree = snapshot(cx);
+            assert!(
+                tree.contains(&format!(r#""numeric_value": {expected}"#)),
+                "{key}: {tree}"
+            );
+        }
+        cx.update(|_, cx| {
+            field.update(cx, |field, cx| {
+                field.0 = true;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up end");
+        cx.run_until_parked();
+        let tree = snapshot(cx);
+        assert!(tree.contains(r#""numeric_value": -5.0"#));
+        assert!(!tree.contains("Increment") && !tree.contains("Decrement"));
+    }
 
     #[test]
     fn parses_partial_numbers() {
