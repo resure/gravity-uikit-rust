@@ -81,45 +81,98 @@ fn placement_board(open: bool, color: Hsla, toggle: Button, window: &Window, cx:
         .child(toggle.when(width < px(116.), |button| button.label("Toggle")))
 }
 
-pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let color = board_color(cx);
-    match id {
-        "default" => {
-            let open = window.use_keyed_state("popup-default-open", cx, |_, _| false);
-            let showing = *open.read(cx);
-            let toggle = open.clone();
-            h_flex()
-                .w_full()
-                .h(px(200.0))
-                .items_center()
-                .justify_center()
-                .child(
-                    Popup::new("popup-default")
-                        .open(showing)
-                        .trigger(
-                            Button::new("popup-default-trigger")
-                                .label(if showing { "Hide" } else { "Show" })
-                                .on_click(move |_, _, cx| {
-                                    toggle.update(cx, |open, cx| {
-                                        *open = !*open;
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .on_dismiss(move |_, cx| {
-                            open.update(cx, |open, cx| {
-                                *open = false;
+fn default_popup(window: &mut Window, cx: &mut App) -> Div {
+    let open = window.use_keyed_state("popup-default-open", cx, |_, _| false);
+    let showing = *open.read(cx);
+    let toggle = open.clone();
+    h_flex()
+        .w_full()
+        .h(px(200.0))
+        .items_center()
+        .justify_center()
+        .child(
+            Popup::new("popup-default")
+                .open(showing)
+                .trigger(
+                    Button::new("popup-default-trigger")
+                        .label(if showing { "Hide" } else { "Show" })
+                        .on_click(move |_, _, cx| {
+                            toggle.update(cx, |open, cx| {
+                                *open = !*open;
                                 cx.notify();
                             });
-                        })
-                        .child(popup_content("Popup content")),
+                        }),
                 )
+                .on_dismiss(move |_, cx| {
+                    open.update(cx, |open, cx| {
+                        *open = false;
+                        cx.notify();
+                    });
+                })
+                .child(popup_content("Popup content")),
+        )
+}
+
+fn position_popup(window: &mut Window, cx: &mut App) -> Div {
+    let position =
+        window.use_keyed_state("popup-cursor-position", cx, |_, _| None::<Point<Pixels>>);
+    let pointer = *position.read(cx);
+    let update = move |next, cx: &mut App| {
+        if *position.read(cx) != next {
+            position.update(cx, |pointer, cx| {
+                *pointer = next;
+                cx.notify();
+            });
         }
+    };
+    let moved = update.clone();
+    h_flex()
+        .relative()
+        .w((window.viewport_size().width - px(56.)).clamp(px(100.), px(404.)))
+        .max_w_full()
+        .h((window.viewport_size().height - px(140.)).clamp(px(140.), px(404.)))
+        .debug_selector(|| "popup-position-board".into())
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .border_2()
+        .border_dashed()
+        .border_color(board_color(cx))
+        .child(Text::new("Move cursor here").color(TextColor::Complementary))
+        .child(
+            Popup::new("popup-cursor")
+                .open(pointer.is_some())
+                .anchor_to(Bounds::new(
+                    pointer.unwrap_or_default(),
+                    size(px(0.0), px(0.0)),
+                ))
+                .inline(true)
+                .focus_on_open(false)
+                .child(popup_content("Popup content").debug_selector(|| "position-panel".into())),
+        )
+        .child(
+            div()
+                .id("popup-cursor-area")
+                .absolute()
+                .inset_0()
+                .on_mouse_move(move |event, _, cx| {
+                    moved(Some(event.position), cx);
+                })
+                .on_hover(move |hovered, window, cx| {
+                    update(hovered.then(|| window.mouse_position()), cx);
+                }),
+        )
+}
+
+pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    match id {
+        "default" => default_popup(window, cx),
+        "position" => position_popup(window, cx),
         "placement" => {
             let open = window.use_keyed_state("popup-placement-open", cx, |_, _| true);
             placement_board(
                 *open.read(cx),
-                color,
+                board_color(cx),
                 Button::new("popup-placement-trigger")
                     .label("Toggle open")
                     .on_click(move |_, _, cx| {
@@ -131,54 +184,6 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
                 window,
                 cx,
             )
-        }
-        "position" => {
-            let position =
-                window.use_keyed_state("popup-cursor-position", cx, |_, _| None::<Point<Pixels>>);
-            let pointer = *position.read(cx);
-            let moved = position.clone();
-            h_flex()
-                .relative()
-                .w((window.viewport_size().width - px(56.)).clamp(px(100.), px(404.)))
-                .max_w_full()
-                .h((window.viewport_size().height - px(140.)).clamp(px(140.), px(404.)))
-                .debug_selector(|| "popup-position-board".into())
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .border_2()
-                .border_dashed()
-                .border_color(color)
-                .child(Text::new("Move cursor here").color(TextColor::Complementary))
-                .child(
-                    Popup::new("popup-cursor")
-                        .open(pointer.is_some())
-                        .anchor_to(Bounds::new(
-                            pointer.unwrap_or_default(),
-                            size(px(0.0), px(0.0)),
-                        ))
-                        .inline(true)
-                        .focus_on_open(false)
-                        .child(popup_content("Popup content")),
-                )
-                .child(
-                    div()
-                        .id("popup-cursor-area")
-                        .absolute()
-                        .inset_0()
-                        .on_mouse_move(move |event, _, cx| {
-                            moved.update(cx, |position, cx| {
-                                *position = Some(event.position);
-                                cx.notify();
-                            });
-                        })
-                        .on_hover(move |hovered, window, cx| {
-                            position.update(cx, |pointer, cx| {
-                                *pointer = hovered.then(|| window.mouse_position());
-                                cx.notify();
-                            });
-                        }),
-                )
         }
         _ => unreachable!(),
     }
@@ -391,6 +396,14 @@ fn popup_boards_fit_after_resize(cx: &mut gpui::TestAppContext) {
         }
     }
     cx.update(gravity_uikit::init);
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..2 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    };
     for story in ["placement", "position"] {
         let (_, cx) = cx.add_window_view(|_, _| Page(story));
         for (width, height) in [(720., 600.), (320., 430.), (720., 600.)] {
@@ -403,6 +416,37 @@ fn popup_boards_fit_after_resize(cx: &mut gpui::TestAppContext) {
                 if width > 500. {
                     assert_eq!(board.size, size(px(404.), px(404.)));
                 }
+                let inset = gpui::point(px(6.), px(6.));
+                for pointer in [
+                    board.center(),
+                    board.center() + gpui::point(px(0.), px(16.)),
+                    board.origin + inset,
+                    gpui::point(board.right() - px(6.), board.top() + px(6.)),
+                    gpui::point(board.left() + px(6.), board.bottom() - px(6.)),
+                    board.bottom_right() - inset,
+                ] {
+                    cx.simulate_mouse_move(pointer, None, Default::default());
+                    cx.run_until_parked();
+                    if pointer == board.center() {
+                        settle(cx);
+                    }
+                    let panel = cx.debug_bounds("position-panel").unwrap();
+                    assert!(
+                        panel.left() >= board.left()
+                            && panel.right() <= board.right()
+                            && panel.top() >= board.top()
+                            && panel.bottom() <= board.bottom(),
+                        "{pointer:?} {board:?} {panel:?}"
+                    );
+                    if pointer.x == board.center().x {
+                        assert_eq!(panel.top(), pointer.y + px(4.));
+                    }
+                    assert!(!panel.contains(&pointer), "{pointer:?} {panel:?}");
+                }
+                cx.simulate_mouse_move(board.origin - inset, None, Default::default());
+                cx.run_until_parked();
+                settle(cx);
+                assert!(cx.debug_bounds("position-panel").is_none());
                 continue;
             }
             let panels =

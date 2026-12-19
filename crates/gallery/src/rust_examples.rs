@@ -368,7 +368,9 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             }
         ),
         ("popover", None) => example_file!("popover", "section"),
-        ("popup", Some(_)) => example_file!("popup", "example"),
+        ("popup", Some("default")) => example_file!("popup", "default_popup"),
+        ("popup", Some("placement")) => example_file!("popup", "placement_board"),
+        ("popup", Some("position")) => example_file!("popup", "position_popup"),
         ("popup", None) => render_example!("popup", PopupDemo),
         ("portal", Some(_)) => example_file!("portal", "example"),
         ("portal", None) => render_example!("portal", PortalDemo),
@@ -528,6 +530,19 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn popup_stories_show_their_anchor_configuration() {
+        for (story, setting) in [
+            ("default", ".on_dismiss("),
+            ("placement", "PopupPlacement::ALL"),
+            ("position", ".anchor_to("),
+        ] {
+            let entry = source("popup", Some(story)).unwrap().entry;
+            assert!(entry.contains("Popup::new(") && entry.contains(setting));
+            assert!(!entry.contains("match id"));
+        }
     }
 
     #[test]
