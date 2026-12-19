@@ -157,7 +157,8 @@ struct ExampleSearchEntry {
 
 static SEARCH_ENTRIES: LazyLock<Vec<SectionSearchEntry>> = LazyLock::new(|| {
     sections::all()
-        .into_iter()
+        .iter()
+        .copied()
         .map(|section| {
             let path = section.group_path();
             SectionSearchEntry {
@@ -519,57 +520,53 @@ fn result_path(path: String, query: &str, color: Hsla) -> StyledText {
     StyledText::new(path).with_highlights(merged.into_iter().map(|range| (range, highlight)))
 }
 
-impl Gallery {
-    fn grouped_sections() -> Vec<(&'static str, Vec<sections::SectionInfo>)> {
-        let mut groups: Vec<(_, Vec<_>)> = Vec::new();
-        for section in sections::all() {
-            match groups.iter_mut().find(|(group, _)| *group == section.group) {
-                Some((_, items)) => items.push(section),
-                None => groups.push((section.group, vec![section])),
-            }
-        }
-        let order = [
-            FOUNDATIONS,
-            "Inputs",
-            "Data Display",
-            "Feedback",
-            "Navigation",
-            "Overlays",
-            "Utils",
-            "Layout",
-            "Lab",
-            "Branding",
-            "Hooks",
-            "Legacy",
-        ];
-        groups.sort_by_key(|(group, _)| {
-            order
-                .iter()
-                .position(|entry| entry == group)
-                .unwrap_or(order.len())
-        });
-        for (group, items) in &mut groups {
-            if *group != FOUNDATIONS {
-                items.sort_by_key(|item| item.title);
-            }
-        }
-        groups
-    }
+type SectionGroup = (&'static str, Vec<sections::SectionInfo>);
 
+static GROUPS: LazyLock<Vec<SectionGroup>> = LazyLock::new(|| {
+    let mut groups: Vec<(_, Vec<_>)> = Vec::new();
+    for &section in sections::all() {
+        match groups.iter_mut().find(|(group, _)| *group == section.group) {
+            Some((_, items)) => items.push(section),
+            None => groups.push((section.group, vec![section])),
+        }
+    }
+    let order = [
+        FOUNDATIONS,
+        "Inputs",
+        "Data Display",
+        "Feedback",
+        "Navigation",
+        "Overlays",
+        "Utils",
+        "Layout",
+        "Lab",
+        "Branding",
+        "Hooks",
+        "Legacy",
+    ];
+    groups.sort_by_key(|(group, _)| {
+        order
+            .iter()
+            .position(|entry| entry == group)
+            .unwrap_or(order.len())
+    });
+    for (group, items) in &mut groups {
+        if *group != FOUNDATIONS {
+            items.sort_by_key(|item| item.title);
+        }
+    }
+    groups
+});
+
+impl Gallery {
     pub(super) fn compact(&self, window: &Window) -> bool {
         self.options.section.is_none() && window.viewport_size().width < px(COMPACT_WIDTH)
     }
 
     fn recent_items(&self) -> Vec<sections::SectionInfo> {
-        let mut sections = sections::all();
         self.recent_sections
             .iter()
-            .filter_map(|id| {
-                sections
-                    .iter()
-                    .position(|item| item.id == *id)
-                    .map(|index| sections.swap_remove(index))
-            })
+            .filter_map(|id| sections::all().iter().find(|item| item.id == *id).copied())
             .collect()
     }
 
@@ -636,9 +633,7 @@ impl Gallery {
 
     fn jump_to_adjacent_story(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let components_only = matches!(key, "up" | "down");
-        let sections = Self::grouped_sections()
-            .into_iter()
-            .flat_map(|(_, sections)| sections);
+        let sections = GROUPS.iter().flat_map(|(_, sections)| sections);
         let destinations: Vec<_> = sections
             .flat_map(|section| {
                 std::iter::once((section, None)).chain(
@@ -1082,10 +1077,10 @@ impl Gallery {
         let recent = searching && query.trim().is_empty();
         let results_visible = filtering || recent;
         let groups = if results_visible {
-            Vec::new()
+            &[][..]
         } else {
             self.search_scroll.set_offset(point(px(0.0), px(0.0)));
-            Self::grouped_sections()
+            GROUPS.as_slice()
         };
         search.focus_handle(cx).tab_stop(true);
         let search = TextInput::new("gallery-search-input", self.search.clone())
@@ -1290,7 +1285,7 @@ impl Gallery {
         let mut expand_all = Some(components);
         let mut focused_row = None;
         let mut tree_rows = Vec::new();
-        for (group, items) in groups {
+        for &(group, ref items) in groups {
             if group != FOUNDATIONS
                 && let Some(components) = expand_all.take()
             {
@@ -1394,7 +1389,7 @@ impl Gallery {
             if !open {
                 continue;
             }
-            for item in items {
+            for &item in items {
                 let examples = item.examples();
                 let has_examples = !examples.is_empty();
                 let examples_open = self.open_examples.contains(item.id);

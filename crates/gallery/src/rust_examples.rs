@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn native_sections_and_pinned_routes_have_rust_source() {
         let sections = sections::all();
-        for section in &sections {
+        for section in sections {
             let actual = source(section.id, None).unwrap_or_else(|| panic!("{}", section.id));
             assert!(actual.line > 1 && actual.text.contains(actual.entry));
             for example in section.examples() {

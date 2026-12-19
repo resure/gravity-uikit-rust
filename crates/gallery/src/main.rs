@@ -711,6 +711,19 @@ impl RenderOnce for StoryPreview {
     }
 }
 
+#[derive(IntoElement)]
+struct CompactSidebar(gpui::WeakEntity<Gallery>);
+
+impl RenderOnce for CompactSidebar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0
+            .update(cx, |gallery, cx| {
+                gallery.sidebar(true, window, cx).into_any_element()
+            })
+            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+    }
+}
+
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -730,7 +743,7 @@ impl Render for Gallery {
         self.was_compact = compact;
         let id = self.options.section.as_deref().unwrap_or(self.selected);
         let section = sections::all()
-            .into_iter()
+            .iter()
             .find(|section| section.id == id)
             .unwrap_or_else(|| {
                 eprintln!("unknown section: {id:?}");
@@ -759,7 +772,7 @@ impl Render for Gallery {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.content_scroll)
-            .child(self.story(&section, example, window, cx))
+            .child(self.story(section, example, window, cx))
             .child(viewport::focus_scroll_marker(
                 &self.content_scroll,
                 gpui::Axis::Vertical,
@@ -846,7 +859,7 @@ impl Render for Gallery {
                     }),
             )
             .when(compact && !self.preview_full_screen, |gallery| {
-                gallery.child(self.compact_toolbar(&section, example, cx))
+                gallery.child(self.compact_toolbar(section, example, cx))
             })
             .when(self.options.section.is_none(), |gallery| {
                 let close = cx.weak_entity();
@@ -863,7 +876,7 @@ impl Render for Gallery {
                             });
                         })
                         .when(compact, |drawer| {
-                            drawer.child(self.sidebar(true, window, cx))
+                            drawer.child(CompactSidebar(cx.weak_entity()))
                         }),
                 )
             })
@@ -942,4 +955,81 @@ fn full_screen_resize_keeps_preview_visible_and_shortcut_reversible(cx: &mut gpu
         cx.run_until_parked();
         assert!(scroll.bounds().size.width < px(900.0));
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+#[ignore]
+fn gallery_typing(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (gallery, cx) = cx.add_window_view(|window, cx| {
+        let mut gallery = Gallery::new(Options::default(), window, cx);
+        gallery.selected = "text_input";
+        gallery.selected_example = Some("default");
+        gallery.open_groups.insert("Inputs");
+        gallery
+    });
+    for (width, x) in [(1280.0, 420.0), (540.0, 120.0)] {
+        cx.simulate_resize(gpui::size(px(width), px(860.0)));
+        cx.run_until_parked();
+        let in_field = |window: &mut Window, cx: &mut App| {
+            !gallery.read(cx).search.read(cx).is_focused(window)
+                && window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("TextInput"))
+        };
+        cx.simulate_click(gpui::point(px(x), px(74.0)), gpui::Modifiers::default());
+        assert!(cx.update(in_field));
+        cx.simulate_keystrokes("cmd-a");
+        let mut samples = Vec::new();
+        for i in 0..110 {
+            let start = std::time::Instant::now();
+            cx.simulate_keystrokes("x");
+            cx.run_until_parked();
+            if i >= 10 {
+                samples.push(start.elapsed());
+            }
+        }
+        assert!(cx.update(in_field));
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied, Some("x".repeat(110)));
+        samples.sort();
+        eprintln!(
+            "gallery typing {width} median {:?}, p95 {:?}",
+            samples[50], samples[94]
+        );
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn compact_search_opens_and_accepts_typing(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    cx.update(|cx| {
+        gravity_uikit::set_motion_preference(cx, gravity_uikit::MotionPreference::Reduced)
+    });
+    let (gallery, cx) =
+        cx.add_window_view(|window, cx| Gallery::new(Options::default(), window, cx));
+    cx.simulate_resize(gpui::size(px(540.0), px(600.0)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let gallery = gallery.read(cx);
+        assert!(gallery.navigation_open);
+        assert!(gallery.search.read(cx).is_focused(window));
+    });
+    cx.simulate_keystrokes("l i n k");
+    cx.update(|_, cx| assert_eq!(gallery.read(cx).search.read(cx).value(), "link"));
+    cx.simulate_keystrokes("escape escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(!gallery.read(cx).navigation_open));
 }

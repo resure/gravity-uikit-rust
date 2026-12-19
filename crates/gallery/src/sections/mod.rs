@@ -307,8 +307,8 @@ fn indicator_story_item(
         .child(body)
 }
 
-pub fn all() -> Vec<SectionInfo> {
-    vec![
+pub fn all() -> &'static [SectionInfo] {
+    static SECTIONS: &[SectionInfo] = &[
         SectionInfo {
             id: "overview",
             group: "Foundations",
@@ -952,7 +952,8 @@ pub fn all() -> Vec<SectionInfo> {
             description: "Gravity UI layout component.",
             build: |window, cx| layout::section(window, cx).into_any_element(),
         },
-    ]
+    ];
+    SECTIONS
 }
 
 pub mod accordion;

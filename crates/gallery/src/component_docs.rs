@@ -164,10 +164,7 @@ impl GalleryRoute {
         window: &mut Window,
         cx: &mut gpui::Context<Gallery>,
     ) {
-        if let Some(section) = sections::all()
-            .into_iter()
-            .find(|item| item.id == self.section)
-        {
+        if let Some(section) = sections::all().iter().find(|item| item.id == self.section) {
             gallery.select(section.id, section.group, self.example, window, cx);
             gallery.content_scroll.set_offset(point(px(0.0), px(0.0)));
             gallery.reveal_selection = true;
