@@ -77,7 +77,7 @@ pub const EXAMPLES: &[ExampleInfo] = &[
     },
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
     Name,
     Region,
@@ -234,7 +234,7 @@ fn person_cell(person: &Person, index: usize, column: Column) -> TableCell {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SortOrder {
     Ascending,
     Descending,
@@ -399,6 +399,118 @@ impl StoryState {
                 });
             })
     }
+
+    fn selection_table(&self, cx: &mut Context<Self>) -> Table {
+        let all_people = (1u8 << PEOPLE.len()) - 1;
+        let selected = self.selection;
+        let story = cx.weak_entity();
+        let main = Checkbox::new("legacy-table-select-all")
+            .accessibility_label("Select all rows")
+            .size(CheckboxSize::L)
+            .checked(selected == all_people)
+            .indeterminate(selected != 0 && selected != all_people)
+            .on_change(move |checked, _, cx| {
+                let _ = story.update(cx, |story, cx| {
+                    story.selection = if checked { all_people } else { 0 };
+                    cx.notify();
+                });
+            });
+
+        Table::new("legacy-selection")
+            .hoverable(false)
+            .fit_columns(true)
+            .columns(std::iter::once(TableColumn::new("").width(px(37.0))).chain(
+                Column::ALL.into_iter().enumerate().map(|(index, column)| {
+                    data_column(column).width(px(column_width(column, false, index == 5, false)))
+                }),
+            ))
+            .header_cell(0, fixed_height(main))
+            .rows(PEOPLE.iter().enumerate().map(|(index, person)| {
+                let story = cx.weak_entity();
+                let checked = selected & (1u8 << index) != 0;
+                let input = Checkbox::new(format!("legacy-table-select-{index}"))
+                    .accessibility_label(format!("Select {}", person.name))
+                    .size(CheckboxSize::L)
+                    .checked(checked)
+                    .on_change(move |checked, window, cx| {
+                        let _ = story.update(cx, |story, cx| {
+                            story.select(index, checked, window.modifiers().shift);
+                            cx.notify();
+                        });
+                    });
+                TableRow::new(person.name).selected(checked).cells(
+                    std::iter::once(TableCell::element(fixed_height(input)))
+                        .chain(Column::ALL.map(|column| person_cell(person, index, column))),
+                )
+            }))
+    }
+
+    fn sorting_table(&self, window: &Window, cx: &mut Context<Self>) -> Table {
+        let mut result = plain_table("legacy-sorting", PEOPLE.len())
+            .columns(Column::ALL.into_iter().enumerate().map(|(index, column)| {
+                let extra = if column == Column::Count { 18.0 } else { 0.0 };
+                data_column(column).width(px(
+                    column_width(column, index == 0, index == 5, false) + extra
+                ))
+            }))
+            .rows(
+                self.people_sorted()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, original)| {
+                        let person = &PEOPLE[original];
+                        TableRow::new(person.name)
+                            .cells(Column::ALL.map(|column| person_cell(person, index, column)))
+                    }),
+            );
+        for (index, (position, column)) in [
+            (0, Column::Name),
+            (2, Column::City),
+            (3, Column::Phone),
+            (4, Column::Count),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = self
+                .sort
+                .iter()
+                .find(|(key, _)| *key == column)
+                .map(|(_, order)| *order);
+            result = result.header_cell(
+                position,
+                sort_header(column, selected, &self.sort_focus[index], window, cx),
+            );
+        }
+        result
+    }
+
+    fn settings_table(&self, cx: &mut Context<Self>) -> Table {
+        let columns: Vec<_> = self
+            .settings
+            .iter()
+            .filter(|item| item.selected)
+            .filter_map(|item| {
+                Column::ALL
+                    .into_iter()
+                    .find(|column| item.id.as_ref() == column.id())
+            })
+            .collect();
+        let table = Table::new("legacy-table-settings-demo")
+            .hoverable(false)
+            .fit_columns(true)
+            .columns(columns.iter().enumerate().map(|(index, column)| {
+                data_column(*column).width(px(column_width(*column, index == 0, false, false)))
+            }))
+            .rows(PEOPLE.iter().enumerate().map(|(index, person)| {
+                TableRow::new(person.name).cells(
+                    columns
+                        .iter()
+                        .map(|column| person_cell(person, index, *column)),
+                )
+            }));
+        gear_cell(table, columns.len(), self.settings_control(cx))
+    }
 }
 
 fn column_width(column: Column, first: bool, last: bool, empty: bool) -> f32 {
@@ -473,6 +585,7 @@ fn sort_header(
     column: Column,
     selected: Option<SortOrder>,
     focus: &FocusHandle,
+    window: &Window,
     cx: &mut Context<StoryState>,
 ) -> impl IntoElement {
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
@@ -488,7 +601,9 @@ fn sort_header(
     };
     let theme = cx.theme();
     let icon = Icon::new(indicator).size(px(14.0)).color(color);
-    let label = Text::new(column.title()).variant(TextVariant::Subheader1);
+    let label = Text::new(column.title())
+        .variant(TextVariant::Subheader1)
+        .selectable(false);
     let content = h_flex()
         .gap(px(4.0))
         .when(rtl ^ (column == Column::Count), |row| {
@@ -496,129 +611,49 @@ fn sort_header(
         })
         .child(label)
         .child(icon);
-    div()
+    let header = div()
         .id(column.id())
         .track_focus(focus)
+        .role(gpui::Role::Button)
+        .aria_label(column.title())
+        .aria_description(match selected {
+            Some(SortOrder::Ascending) => "Sorted ascending",
+            Some(SortOrder::Descending) => "Sorted descending",
+            None => "Unsorted",
+        })
         .rounded(theme.radius.xs)
-        .focus(|style| style.border_1().border_color(theme.color.line_focus))
         .cursor_pointer()
-        .on_click(cx.listener(move |story, _, window, cx| {
-            story.sort_column(column, window.modifiers().shift);
+        .capture_key_down(
+            cx.listener(move |story, event: &gpui::KeyDownEvent, window, cx| {
+                let mods = event.keystroke.modifiers;
+                if !mods.alt
+                    && !mods.platform
+                    && !mods.control
+                    && !mods.function
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        story.sort_column(column, mods.shift);
+                        cx.notify();
+                    }
+                }
+            }),
+        )
+        .on_click(cx.listener(move |story, event: &gpui::ClickEvent, _, cx| {
+            story.sort_column(column, event.modifiers().shift);
             cx.notify();
         }))
-        .child(content)
-}
-
-impl StoryState {
-    fn selection_table(&self, cx: &mut Context<Self>) -> Table {
-        let all_people = (1u8 << PEOPLE.len()) - 1;
-        let selected = self.selection;
-        let story = cx.weak_entity();
-        let main = Checkbox::new("legacy-table-select-all")
-            .size(CheckboxSize::L)
-            .checked(selected == all_people)
-            .indeterminate(selected != 0 && selected != all_people)
-            .on_change(move |checked, _, cx| {
-                let _ = story.update(cx, |story, cx| {
-                    story.selection = if checked { all_people } else { 0 };
-                    cx.notify();
-                });
-            });
-
-        Table::new("legacy-selection")
-            .hoverable(false)
-            .fit_columns(true)
-            .columns(std::iter::once(TableColumn::new("").width(px(37.0))).chain(
-                Column::ALL.into_iter().enumerate().map(|(index, column)| {
-                    data_column(column).width(px(column_width(column, false, index == 5, false)))
-                }),
-            ))
-            .header_cell(0, fixed_height(main))
-            .rows(PEOPLE.iter().enumerate().map(|(index, person)| {
-                let story = cx.weak_entity();
-                let checked = selected & (1u8 << index) != 0;
-                let input = Checkbox::new(format!("legacy-table-select-{index}"))
-                    .size(CheckboxSize::L)
-                    .checked(checked)
-                    .on_change(move |checked, window, cx| {
-                        let _ = story.update(cx, |story, cx| {
-                            story.select(index, checked, window.modifiers().shift);
-                            cx.notify();
-                        });
-                    });
-                TableRow::new(person.name).selected(checked).cells(
-                    std::iter::once(TableCell::element(fixed_height(input)))
-                        .chain(Column::ALL.map(|column| person_cell(person, index, column))),
-                )
-            }))
-    }
-
-    fn sorting_table(&self, cx: &mut Context<Self>) -> Table {
-        let mut result = plain_table("legacy-sorting", PEOPLE.len())
-            .columns(Column::ALL.into_iter().enumerate().map(|(index, column)| {
-                let extra = if column == Column::Count { 18.0 } else { 0.0 };
-                data_column(column).width(px(
-                    column_width(column, index == 0, index == 5, false) + extra
-                ))
-            }))
-            .rows(
-                self.people_sorted()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, original)| {
-                        let person = &PEOPLE[original];
-                        TableRow::new(person.name)
-                            .cells(Column::ALL.map(|column| person_cell(person, index, column)))
-                    }),
-            );
-        for (index, (position, column)) in [
-            (0, Column::Name),
-            (2, Column::City),
-            (3, Column::Phone),
-            (4, Column::Count),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = self
-                .sort
-                .iter()
-                .find(|(key, _)| *key == column)
-                .map(|(_, order)| *order);
-            result = result.header_cell(
-                position,
-                sort_header(column, selected, &self.sort_focus[index], cx),
-            );
-        }
-        result
-    }
-
-    fn settings_table(&self, cx: &mut Context<Self>) -> Table {
-        let columns: Vec<_> = self
-            .settings
-            .iter()
-            .filter(|item| item.selected)
-            .filter_map(|item| {
-                Column::ALL
-                    .into_iter()
-                    .find(|column| item.id.as_ref() == column.id())
-            })
-            .collect();
-        let table = Table::new("legacy-table-settings-demo")
-            .hoverable(false)
-            .fit_columns(true)
-            .columns(columns.iter().enumerate().map(|(index, column)| {
-                data_column(*column).width(px(column_width(*column, index == 0, false, false)))
-            }))
-            .rows(PEOPLE.iter().enumerate().map(|(index, person)| {
-                TableRow::new(person.name).cells(
-                    columns
-                        .iter()
-                        .map(|column| person_cell(person, index, *column)),
-                )
-            }));
-        gear_cell(table, columns.len(), self.settings_control(cx))
-    }
+        .child(content);
+    gravity_uikit::styling::keyboard_focus_ring(
+        header,
+        focus,
+        theme.color.line_focus,
+        px(0.),
+        window,
+        cx,
+    )
 }
 
 fn copy_cell(person: &Person, index: usize, focus: &FocusHandle, focused: bool) -> TableCell {
@@ -812,44 +847,53 @@ fn actions_story(cx: &mut Context<StoryState>) -> impl IntoElement {
     )
 }
 
+fn empty_table(custom: bool) -> Table {
+    plain_table("legacy-empty-table", 0).when(custom, |table| {
+        table.empty_label(r"No data at all ¯\_(ツ)_/¯")
+    })
+}
+
+fn interactive_table() -> Table {
+    plain_table("legacy-interactive-table", PEOPLE.len()).rows(PEOPLE.iter().enumerate().map(
+        |(index, person)| {
+            TableRow::new(person.name)
+                .interactive(true)
+                .cells(Column::ALL.map(|column| person_cell(person, index, column)))
+        },
+    ))
+}
+
+fn clickable_table(cx: &mut Context<StoryState>) -> Table {
+    let story = cx.weak_entity();
+    let alert = move |id: SharedString, _: &mut Window, cx: &mut App| {
+        if let Some(person) = PEOPLE.iter().find(|person| person.name == id.as_ref()) {
+            let _ = story.update(cx, |story, cx| {
+                story.alert = Some(record_json(person).into());
+                cx.notify();
+            });
+        }
+    };
+    plain_table("legacy-row-click-table", PEOPLE.len())
+        .on_row_click(alert.clone())
+        .on_row_middle_click(alert)
+}
+
 impl Render for StoryState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let close = cx.weak_entity();
         let apply = close.clone();
         let content = match self.story {
             "default" => plain_table("legacy-default-table", PEOPLE.len()).into_any_element(),
-            "empty-default" | "empty-custom" => plain_table("legacy-empty-table", 0)
-                .when(self.story == "empty-custom", |table| {
-                    table.empty_label(r"No data at all ¯\_(ツ)_/¯")
-                })
-                .into_any_element(),
-            "row-interactive" => plain_table("legacy-interactive-table", PEOPLE.len())
-                .rows(PEOPLE.iter().enumerate().map(|(index, person)| {
-                    TableRow::new(person.name)
-                        .interactive(true)
-                        .cells(Column::ALL.map(|column| person_cell(person, index, column)))
-                }))
-                .into_any_element(),
-            "on-row-click" => {
-                let story = cx.weak_entity();
-                let alert = move |id: SharedString, _: &mut Window, cx: &mut App| {
-                    if let Some(person) = PEOPLE.iter().find(|person| person.name == id.as_ref()) {
-                        let _ = story.update(cx, |story, cx| {
-                            story.alert = Some(record_json(person).into());
-                            cx.notify();
-                        });
-                    }
-                };
-                plain_table("legacy-row-click-table", PEOPLE.len())
-                    .on_row_click(alert.clone())
-                    .on_row_middle_click(alert)
-                    .into_any_element()
+            "empty-default" | "empty-custom" => {
+                empty_table(self.story == "empty-custom").into_any_element()
             }
+            "row-interactive" => interactive_table().into_any_element(),
+            "on-row-click" => clickable_table(cx).into_any_element(),
             "adaptive" => adaptive().into_any_element(),
             "hoc-with-table-actions" => actions_story(cx).into_any_element(),
             "hoc-with-table-copy" => copy_table(&self.copy_focus, window, cx).into_any_element(),
             "hoc-with-table-selection" => self.selection_table(cx).into_any_element(),
-            "hoc-with-table-sorting" => self.sorting_table(cx).into_any_element(),
+            "hoc-with-table-sorting" => self.sorting_table(window, cx).into_any_element(),
             _ => self.settings_table(cx).into_any_element(),
         };
         v_flex()
@@ -887,4 +931,45 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
         cx,
         move |_, cx| StoryState::new(id, cx),
     )
+}
+
+#[gpui::test]
+fn table_keyboard_sorting_preserves_shift_priority(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (view, cx) = cx.add_window_view(|_, cx| StoryState::new("hoc-with-table-sorting", cx));
+    use Column::{City, Count, Name};
+    use SortOrder::{Ascending as Asc, Descending as Desc};
+    for (header, keys, expected) in [
+        (0, "enter", vec![(Name, Asc)]),
+        (1, "shift-space", vec![(Name, Asc), (City, Asc)]),
+        (0, "shift-enter", vec![(City, Asc), (Name, Desc)]),
+        (0, "shift-space", vec![(City, Asc)]),
+        (3, "space", vec![(Count, Desc)]),
+    ] {
+        cx.update(|window, cx| window.focus(&view.read(cx).sort_focus[header].clone(), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).sort, expected, "{keys}"));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(keys).unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).sort, expected, "release {keys}"));
+    }
+    cx.update(|_, cx| assert_eq!(view.read(cx).people_sorted(), [1, 2, 3, 0, 4]));
+}
+
+#[gpui::test]
+fn shift_selection_uses_last_changed_row_as_anchor(cx: &mut gpui::TestAppContext) {
+    let story = cx.update(|cx| cx.new(|cx| StoryState::new("hoc-with-table-selection", cx)));
+    cx.update(|cx| {
+        story.update(cx, |story, _| {
+            story.select(4, true, false);
+            story.select(1, true, true);
+            assert_eq!(story.selection, 0b11110);
+            story.select(3, false, true);
+            assert_eq!(story.selection, 0b10000);
+        })
+    });
 }

@@ -141,11 +141,25 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             example_file!("select_stories", "custom_counter")
         }
         ("table", Some("default")) => example_file!("table_stories", "plain_table"),
-        ("table", Some(_)) => example_file!(
-            "table_stories",
-            Some("impl Render for StoryState"),
-            "render"
-        ),
+        ("table", Some("empty-custom" | "empty-default")) => {
+            example_file!("table_stories", "empty_table")
+        }
+        ("table", Some("row-interactive")) => example_file!("table_stories", "interactive_table"),
+        ("table", Some("on-row-click")) => example_file!("table_stories", "clickable_table"),
+        ("table", Some("adaptive")) => example_file!("table_stories", "adaptive"),
+        ("table", Some("hoc-with-table-actions")) => {
+            example_file!("table_stories", "actions_story")
+        }
+        ("table", Some("hoc-with-table-copy")) => example_file!("table_stories", "copy_table"),
+        ("table", Some("hoc-with-table-selection")) => {
+            example_file!("table_stories", Some("impl StoryState"), "selection_table")
+        }
+        ("table", Some("hoc-with-table-sorting")) => {
+            example_file!("table_stories", Some("impl StoryState"), "sorting_table")
+        }
+        ("table", Some(_)) => {
+            example_file!("table_stories", Some("impl StoryState"), "settings_control")
+        }
         ("tabs", Some("content-overflow")) => {
             example_file!("tab_stories", Some("impl OverflowStory"), "tab_lists")
         }
@@ -824,6 +838,15 @@ mod tests {
             ("select", "with-user-selected-options", ".render_selection("),
             ("select", "with-custom-filter-section", ".filter_option("),
             ("table", "default", "Table::new"),
+            ("table", "empty-custom", ".empty_label("),
+            ("table", "on-row-click", ".on_row_click("),
+            ("table", "row-interactive", ".interactive(true)"),
+            ("table", "adaptive", ".min_width("),
+            ("table", "hoc-with-table-actions", "action_control("),
+            ("table", "hoc-with-table-copy", "copy_cell("),
+            ("table", "hoc-with-table-selection", "Checkbox::new"),
+            ("table", "hoc-with-table-sorting", "sort_header("),
+            ("table", "hoc-with-table-settings", "TableColumnSetup::new"),
             ("text_area", "showcase", ".resize_vertical(true)"),
             ("text_area", "custom-theme", ".style_overrides("),
             ("text_input", "custom-theme", ".style_overrides("),
