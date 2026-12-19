@@ -3,8 +3,10 @@ use gravity_uikit::{ActiveTheme, ScrollAxes, ScrollContainer, Text, TextVariant,
 
 pub fn section(_: &mut Window, cx: &mut App) -> impl IntoElement {
     let theme = cx.theme();
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
     let border = theme.color.line_generic;
     v_flex()
+        .when(rtl, Styled::text_right)
         .w(px(540.0))
         .max_w_full()
         .min_w_0()
@@ -51,13 +53,16 @@ pub fn section(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .axes(ScrollAxes::Both)
                         .height(px(132.0))
                         .children((1..=12).map(|row| {
-                            h_flex().min_w(px(960.0)).children((1..=8).map(|column| {
-                                div()
-                                    .w(px(120.0))
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .child(Text::new(format!("Row {row}, col {column}")))
-                            }))
+                            h_flex()
+                                .when(rtl, Styled::flex_row_reverse)
+                                .min_w(px(960.0))
+                                .children((1..=8).map(|column| {
+                                    div()
+                                        .w(px(120.0))
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .child(Text::new(format!("Row {row}, col {column}")))
+                                }))
                         })),
                 ),
         )
