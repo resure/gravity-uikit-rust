@@ -437,7 +437,20 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             example_file!("pagination", Some("impl Stories<'_>"), function)
         }
         ("pagination", None) => render_example!("pagination", PaginationDemo),
-        ("palette", _) => example_file!("palette", function),
+        ("palette", Some(id)) => example_file!(
+            "palette",
+            match id {
+                "default" => "emoji_palette",
+                "single-select" => "single_palette",
+                "disabled" => "disabled_story",
+                "sizes" => "sizes_story",
+                "columns" => "columns_story",
+                "icons" => "icon_palette",
+                "alphabet" => "alphabet_palette",
+                _ => return None,
+            }
+        ),
+        ("palette", None) => example_file!("palette", "section"),
         ("password_input", _) => example_file!("text_entry_stories", "default_password"),
         ("pin_input", Some("default")) => example_file!("pin_input", "default_pin"),
         ("pin_input", Some("length")) => example_file!("pin_input", "length_pin"),
@@ -963,6 +976,30 @@ mod tests {
             .map(|section| sections::examples(section).len())
             .sum();
         assert_eq!(entries.len(), total);
+    }
+
+    #[test]
+    fn palette_examples_show_each_grid_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (id, setting) in [
+            ("default", "emoji_options(0)"),
+            ("single-select", ".multiple(false)"),
+            ("disabled", "emoji_options(5)"),
+            ("sizes", ".size(size)"),
+            ("columns", ".columns(columns)"),
+            ("icons", "icon_options()"),
+            ("alphabet", "alphabet_options()"),
+        ] {
+            let entry = source("palette", Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            assert!(
+                entry.contains("Palette::new(")
+                    && entry.contains(".accessibility_label(")
+                    && entry.contains(setting),
+                "{id}"
+            );
+        }
+        assert_eq!(entries.len(), sections::examples("palette").len());
     }
 
     #[test]

@@ -40,43 +40,75 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
     },
 ];
 
+fn emoji_palette(id: &'static str) -> Palette {
+    Palette::new(id)
+        .accessibility_label("Emoji")
+        .options(emoji_options(0))
+}
+
+fn single_palette(id: &'static str) -> Palette {
+    Palette::new(id)
+        .accessibility_label("Choose one emoji")
+        .multiple(false)
+        .options(emoji_options(0))
+}
+
+fn icon_palette(id: &'static str) -> Palette {
+    Palette::new(id)
+        .accessibility_label("Arrow icons")
+        .options(icon_options())
+}
+
+fn alphabet_palette(id: &'static str) -> Palette {
+    Palette::new(id)
+        .accessibility_label("Alphabet")
+        .options(alphabet_options())
+}
+
+fn disabled_story(story: Div, rtl: bool) -> Div {
+    story
+        .child(indicator_story_item(
+            "All disabled",
+            Palette::new("palette-story-disabled")
+                .accessibility_label("All disabled")
+                .disabled(true)
+                .options(emoji_options(0)),
+            rtl,
+        ))
+        .child(indicator_story_item(
+            "Some disabled",
+            Palette::new("palette-story-some-disabled")
+                .accessibility_label("Some disabled")
+                .options(emoji_options(5)),
+            rtl,
+        ))
+}
+
+fn sizes_story(story: Div, rtl: bool) -> Div {
+    story.children(PaletteSize::ALL.map(|size| {
+        let title = format!("Size {}", size.name());
+        indicator_story_item(
+            title.clone(),
+            Palette::new(format!("palette-story-size-{}", size.name()))
+                .accessibility_label(title)
+                .size(size)
+                .options(emoji_options(0)),
+            rtl,
+        )
+    }))
+}
+
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let rtl = direction(cx).is_rtl();
     let story = indicator_story_row(rtl);
     match id {
-        "default" => story.child(Palette::new("palette-story-default").options(emoji_options(0))),
-        "single-select" => story.child(
-            Palette::new("palette-story-single")
-                .multiple(false)
-                .options(emoji_options(0)),
-        ),
-        "disabled" => story
-            .child(indicator_story_item(
-                "All disabled",
-                Palette::new("palette-story-disabled")
-                    .disabled(true)
-                    .options(emoji_options(0)),
-                rtl,
-            ))
-            .child(indicator_story_item(
-                "Some disabled",
-                Palette::new("palette-story-some-disabled").options(emoji_options(5)),
-                rtl,
-            )),
-        "sizes" => story.children(PaletteSize::ALL.map(|size| {
-            indicator_story_item(
-                format!("Size {}", size.name()),
-                Palette::new(format!("palette-story-size-{}", size.name()))
-                    .size(size)
-                    .options(emoji_options(0)),
-                rtl,
-            )
-        })),
+        "default" => story.child(emoji_palette("palette-story-default")),
+        "single-select" => story.child(single_palette("palette-story-single")),
+        "disabled" => disabled_story(story, rtl),
+        "sizes" => sizes_story(story, rtl),
         "columns" => columns_story(story, window, cx),
-        "icons" => story.child(Palette::new("palette-story-icons").options(icon_options())),
-        "alphabet" => {
-            story.child(Palette::new("palette-story-alphabet").options(alphabet_options()))
-        }
+        "icons" => story.child(icon_palette("palette-story-icons")),
+        "alphabet" => story.child(alphabet_palette("palette-story-alphabet")),
         _ => unreachable!(),
     }
 }
@@ -109,6 +141,7 @@ fn columns_story(story: Div, window: &mut Window, cx: &mut App) -> Div {
             indicator_story_item(
                 title,
                 Palette::new(format!("palette-story-columns-{columns}"))
+                    .accessibility_label(title)
                     .columns(columns)
                     .options(emoji_options(0)),
                 rtl,
@@ -230,11 +263,12 @@ fn alphabet_options() -> impl Iterator<Item = PaletteOption> {
 }
 
 fn labelled_palette(title: impl Into<gpui::SharedString>, palette: Palette) -> impl IntoElement {
+    let title = title.into();
     v_flex()
         .items_start()
         .gap(px(8.0))
-        .child(Text::new(title).variant(TextVariant::Subheader1))
-        .child(palette)
+        .child(Text::new(title.clone()).variant(TextVariant::Subheader1))
+        .child(palette.accessibility_label(title))
 }
 
 pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
@@ -256,21 +290,16 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
                 .gap(px(32.0))
                 .child(labelled_palette(
                     "Default",
-                    Palette::new("palette-default").options(emoji_options(0)),
+                    emoji_palette("palette-default"),
                 ))
                 .child(labelled_palette(
                     "Single Select",
-                    Palette::new("palette-single")
-                        .multiple(false)
-                        .options(emoji_options(0)),
+                    single_palette("palette-single"),
                 ))
-                .child(labelled_palette(
-                    "Icons",
-                    Palette::new("palette-icons").options(icon_options()),
-                ))
+                .child(labelled_palette("Icons", icon_palette("palette-icons")))
                 .child(labelled_palette(
                     "Alphabet",
-                    Palette::new("palette-alphabet").options(alphabet_options()),
+                    alphabet_palette("palette-alphabet"),
                 )),
         )
         .child(
