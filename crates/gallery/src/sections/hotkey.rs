@@ -8,8 +8,8 @@ use gpui::{App, IntoElement, ScrollHandle, Window, div, prelude::*, px};
 use gravity_uikit::prelude::*;
 use gravity_uikit::styling::{keyboard_focus_ring, keyed_focus_handle};
 use gravity_uikit::{
-    HorizontalScrollbar, Hotkey, HotkeyPlatform, HotkeyView, Table, TableCell, TableColumn,
-    TableRow, scroll_horizontal_on_key,
+    Hotkey, HotkeyPlatform, HotkeyView, ScrollAxes, ScrollContainerState, Table, TableCell,
+    TableColumn, TableRow, scroll_horizontal_on_key,
 };
 
 use super::ExampleInfo;
@@ -68,33 +68,23 @@ fn example_rows(window: &mut Window, cx: &mut App) -> gpui::Div {
         ])
     });
     let state = window.use_keyed_state("hotkey-examples-scroll", cx, |_, _| {
-        (ScrollHandle::new(), HorizontalScrollbar::default())
+        (ScrollHandle::new(), ScrollContainerState::default())
     });
     let (scroll, scrollbar) = state.read(cx).clone();
-    let viewport = h_flex()
-        .id("hotkey-examples")
-        .w_full()
-        .min_w_0()
-        .track_scroll(&scroll)
-        .child(
-            div().w(px(708.0)).flex_shrink_0().child(
-                Table::new("hotkey-platform-table")
-                    .columns([
-                        TableColumn::new("Value").width(px(285.0)),
-                        TableColumn::new("PC").width(px(225.0)),
-                        TableColumn::new("Mac"),
-                    ])
-                    .hoverable(false)
-                    .rows(rows),
-            ),
-        );
+    let viewport = h_flex().id("hotkey-examples").w_full().min_w_0().child(
+        div().w(px(708.0)).flex_shrink_0().child(
+            Table::new("hotkey-platform-table")
+                .columns([
+                    TableColumn::new("Value").width(px(285.0)),
+                    TableColumn::new("PC").width(px(225.0)),
+                    TableColumn::new("Mac"),
+                ])
+                .hoverable(false)
+                .rows(rows),
+        ),
+    );
     scrollbar
-        .wrap(
-            viewport,
-            &scroll,
-            cx.theme(),
-            gravity_uikit::theme::direction(cx),
-        )
+        .wrap(viewport, &scroll, ScrollAxes::Horizontal, cx)
         .w(px(708.0))
         .max_w_full()
         .when(scroll.max_offset().x > px(0.0), |region| {

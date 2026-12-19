@@ -11,7 +11,8 @@ use gravity_uikit::prelude::*;
 use gravity_uikit::styling::{keyboard_focus_ring, keyed_focus_handle};
 use gravity_uikit::theme::{direction, spacing};
 use gravity_uikit::{
-    Card, CardView, Divider, DividerAlign, HorizontalScrollbar, scroll_horizontal_on_key,
+    Card, CardView, Divider, DividerAlign, ScrollAxes, ScrollContainerState,
+    scroll_horizontal_on_key,
 };
 
 use super::ExampleInfo;
@@ -105,17 +106,16 @@ fn scrollable_card(id: &str, width: Pixels, card: Card, window: &mut Window, cx:
     let state = window.use_keyed_state(
         SharedString::from(format!("{id}-divider-scroll")),
         cx,
-        |_, _| (ScrollHandle::new(), HorizontalScrollbar::default()),
+        |_, _| (ScrollHandle::new(), ScrollContainerState::default()),
     );
     let (scroll, scrollbar) = state.read(cx).clone();
     let viewport = h_flex()
         .id(SharedString::from(format!("{id}-divider-viewport")))
         .w_full()
         .min_w_0()
-        .track_scroll(&scroll)
         .child(card.flex_shrink_0());
     scrollbar
-        .wrap(viewport, &scroll, cx.theme(), direction(cx))
+        .wrap(viewport, &scroll, ScrollAxes::Horizontal, cx)
         .w(width)
         .max_w_full()
         .when(scroll.max_offset().x > px(0.0), |region| {

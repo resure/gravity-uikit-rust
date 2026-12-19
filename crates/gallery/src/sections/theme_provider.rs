@@ -7,8 +7,8 @@ use gravity_uikit::prelude::*;
 use gravity_uikit::styling::{keyboard_focus_ring, keyboard_focus_visible, keyed_focus_handle};
 use gravity_uikit::theme::{ThemeProvider, spacing};
 use gravity_uikit::{
-    Dialog, HorizontalScrollbar, Popup, PopupPlacement, Progress, Select, SelectOption, Switch,
-    Tooltip, scroll_horizontal_on_key,
+    Dialog, Popup, PopupPlacement, Progress, ScrollAxes, ScrollContainerState, Select,
+    SelectOption, Switch, Tooltip, scroll_horizontal_on_key,
 };
 
 use super::ExampleInfo;
@@ -69,7 +69,7 @@ const SCOPES: [(&str, &str, Option<ThemeMode>, bool, bool); 8] = [
 struct ScopedStory {
     open: Option<usize>,
     scroll: ScrollHandle,
-    scrollbar: HorizontalScrollbar,
+    scrollbar: ScrollContainerState,
 }
 
 fn scoped_trigger_width(label: SharedString, theme: &Theme, window: &Window) -> Pixels {
@@ -256,7 +256,6 @@ impl Render for ScopedStory {
             .relative()
             .w_full()
             .min_w_0()
-            .track_scroll(&self.scroll)
             .child(
                 Grid::new()
                     .column_tracks(tracks)
@@ -268,11 +267,12 @@ impl Render for ScopedStory {
                     .children(cards),
             );
         self.scrollbar
-            .wrap(
+            .wrap_with_direction(
                 viewport,
                 &self.scroll,
-                &inherited_theme,
+                ScrollAxes::Horizontal,
                 inherited_direction,
+                &inherited_theme,
             )
             .when(self.scroll.max_offset().x > Pixels::ZERO, |region| {
                 let (focus, _) = keyed_focus_handle("scoped-story-scroll-focus".into(), window, cx);

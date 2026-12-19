@@ -35,7 +35,7 @@ use gpui::{
 use crate::components::label::{Label, LabelTheme};
 use crate::components::menu::{DropdownMenu, MenuItem};
 use crate::components::popup::PopupPlacement;
-use crate::components::scrollbar::HorizontalScrollbar;
+use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
 use crate::components::tooltip::Tooltip;
 use crate::icons::{Icon, IconName};
 use crate::styling::{
@@ -357,7 +357,7 @@ impl RenderOnce for Tabs {
 #[derive(Default)]
 struct TabsScroll {
     handle: ScrollHandle,
-    scrollbar: HorizontalScrollbar,
+    scrollbar: ScrollContainerState,
     focused: Option<SharedString>,
     rtl: Option<bool>,
 }
@@ -481,7 +481,7 @@ impl Tabs {
             .items_end()
             .gap_x(item_gap);
         list = match &scroll {
-            Some((handle, _, _)) => list.w_full().flex_nowrap().track_scroll(handle),
+            Some(_) => list.w_full().flex_nowrap(),
             None if overflow == TabsOverflow::Collapse => list.flex_nowrap(),
             None => list.flex_wrap(),
         };
@@ -629,7 +629,7 @@ impl Tabs {
         list = list.when_some(more, |list, more| list.child(more));
         let list = if let Some((handle, scrollbar, reveal)) = scroll {
             scrollbar
-                .wrap(list, &handle, &theme, direction)
+                .wrap(list, &handle, ScrollAxes::Horizontal, cx)
                 .when_some(reveal, |strip, (index, changed, previous)| {
                     strip.child(
                         gpui::canvas(
@@ -1096,6 +1096,67 @@ impl TabsMore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn scrolling_tabs_keep_their_height_and_pass_vertical_swipes_to_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Page(ScrollHandle);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(160.)).child(
+                    crate::ScrollContainer::new("page")
+                        .height(px(120.))
+                        .with_scroll_handle(self.0.clone())
+                        .child(
+                            div().flex_none().child(
+                                Tabs::new("strip")
+                                    .active("A")
+                                    .overflow(TabsOverflow::Scroll)
+                                    .items(
+                                        ["A", "B", "C"]
+                                            .map(|name| TabItem::new(name, name).width(px(100.))),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "after-strip".into())
+                                .flex_none()
+                                .h(px(500.)),
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let outer = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Page(outer.clone()));
+        cx.run_until_parked();
+        let swipe = |cx: &mut gpui::VisualTestContext, x: f32, y: f32| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(40.), px(12.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+                touch_phase: gpui::TouchPhase::Started,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        assert_eq!(
+            cx.debug_bounds("after-strip").unwrap().top(),
+            TabsSize::M.item_height()
+        );
+        swipe(cx, -42., -1.);
+        assert_eq!(cx.debug_bounds("tab-A").unwrap().left(), px(-42.));
+        assert_eq!(outer.offset().y, px(0.));
+        assert_eq!(
+            cx.debug_bounds("after-strip").unwrap().top(),
+            TabsSize::M.item_height()
+        );
+        swipe(cx, -1., -24.);
+        assert_eq!(outer.offset().y, px(-24.));
+        assert_eq!(cx.debug_bounds("tab-A").unwrap().left(), px(-42.));
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

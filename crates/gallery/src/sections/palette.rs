@@ -3,8 +3,8 @@ use gpui::{App, Axis, Div, IntoElement, Pixels, ScrollHandle, Window, canvas, pr
 use gravity_uikit::styling::keyboard_focus_ring;
 use gravity_uikit::theme::{direction, spacing};
 use gravity_uikit::{
-    ActiveTheme, HorizontalScrollbar, IconName, Palette, PaletteOption, PaletteSize, Text,
-    TextVariant, h_flex, scroll_horizontal_on_key, v_flex,
+    ActiveTheme, IconName, Palette, PaletteOption, PaletteSize, ScrollAxes, ScrollContainerState,
+    Text, TextVariant, h_flex, scroll_horizontal_on_key, v_flex,
 };
 
 use super::{ExampleInfo, indicator_story_item, indicator_story_row};
@@ -92,7 +92,7 @@ fn columns_story(story: Div, window: &mut Window, cx: &mut App) -> Div {
         .use_keyed_state("palette-columns-scroll", cx, |_, cx| {
             (
                 ScrollHandle::new(),
-                HorizontalScrollbar::default(),
+                ScrollContainerState::default(),
                 cx.focus_handle(),
             )
         })
@@ -125,7 +125,6 @@ fn columns_story(story: Div, window: &mut Window, cx: &mut App) -> Div {
         .relative()
         .w_full()
         .min_w_0()
-        .track_scroll(&scroll)
         .when(overflowing, |viewport| {
             let scroll = scroll.clone();
             let focus = focus.clone();
@@ -162,7 +161,7 @@ fn columns_story(story: Div, window: &mut Window, cx: &mut App) -> Div {
             .size_0(),
         );
     let theme = cx.theme();
-    let region = scrollbar.wrap(viewport, &scroll, theme, direction);
+    let region = scrollbar.wrap(viewport, &scroll, ScrollAxes::Horizontal, cx);
     keyboard_focus_ring(region, &focus, theme.color.line_focus, px(-2.0), window, cx)
 }
 
