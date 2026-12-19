@@ -42,33 +42,53 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
     let rtl = direction(cx).is_rtl();
     let row = indicator_story_row(rtl);
     match id {
-        "default" => row.child(Switch::new("default").label("Label")),
-        "checked" => row.child(Switch::new("checked").checked(true).label("Label")),
-        "size" => row.children(SwitchSize::ALL.map(|size| {
-            Switch::new(format!("size-{}", size.name()))
-                .label(format!("Size {}", size.name()))
-                .size(size)
-        })),
-        "loading" => row.children([("loading-off", false), ("loading-on", true)].map(
-            |(id, checked)| {
-                Switch::new(id)
-                    .label("Loading...")
-                    .size(SwitchSize::L)
-                    .loading(true)
-                    .checked(checked)
-            },
-        )),
-        "disabled" => row.children([("Unchecked", false), ("Checked", true)].map(
-            |(label, checked)| {
-                Switch::new(label)
-                    .label(label)
-                    .disabled(true)
-                    .checked(checked)
-            },
-        )),
+        "default" => row.child(default()),
+        "checked" => row.child(checked()),
+        "size" => size(row),
+        "loading" => loading(row),
+        "disabled" => disabled(row),
         "showcase-story" => showcase(row, rtl),
         _ => unreachable!(),
     }
+}
+
+fn default() -> Switch {
+    Switch::new("default").label("Label")
+}
+
+fn checked() -> Switch {
+    Switch::new("checked").checked(true).label("Label")
+}
+
+fn size(row: Div) -> Div {
+    row.children(SwitchSize::ALL.map(|size| {
+        Switch::new(format!("size-{}", size.name()))
+            .label(format!("Size {}", size.name()))
+            .size(size)
+    }))
+}
+
+fn loading(row: Div) -> Div {
+    row.children(
+        [("loading-off", false), ("loading-on", true)].map(|(id, checked)| {
+            Switch::new(id)
+                .label("Loading...")
+                .size(SwitchSize::L)
+                .loading(true)
+                .checked(checked)
+        }),
+    )
+}
+
+fn disabled(row: Div) -> Div {
+    row.children(
+        [("Unchecked", false), ("Checked", true)].map(|(label, checked)| {
+            Switch::new(label)
+                .label(label)
+                .disabled(true)
+                .checked(checked)
+        }),
+    )
 }
 
 fn story_row(rtl: bool) -> Div {

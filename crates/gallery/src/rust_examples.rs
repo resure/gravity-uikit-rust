@@ -36,6 +36,11 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
     } else {
         "section"
     };
+    let indicator_function = match example {
+        Some("showcase-story") => "showcase",
+        Some(id) => id,
+        None => "section",
+    };
     let (path, text, implementation, function) = match (section, example) {
         (
             "list",
@@ -141,7 +146,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("button", Some("inside-text")) => example_file!("button", "inline_buttons"),
         ("button", _) => example_file!("button", Some("impl Render for ButtonDemo"), "render"),
         ("card", _) => example_file!("card", function),
-        ("checkbox", _) => example_file!("checkbox", function),
+        ("checkbox", _) => example_file!("checkbox", indicator_function),
         ("clipboard_button", _) => example_file!("clipboard_button", function),
         ("clipboard_icon", _) => example_file!("clipboard_icon", "example"),
         ("col", _) => example_file!("layout_stories", "col"),
@@ -228,7 +233,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("portal", Some(_)) => example_file!("portal", "example"),
         ("portal", None) => render_example!("portal", PortalDemo),
         ("progress", _) => example_file!("progress", function),
-        ("radio", _) => example_file!("radio", function),
+        ("radio", _) => example_file!("radio", indicator_function),
         ("radio_group", _) => example_file!("radio_group", function),
         ("row", _) => example_file!("layout_stories", "row"),
         ("scroll_container", _) => example_file!("scroll_container", "section"),
@@ -242,7 +247,7 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("spin", _) => example_file!("spin", function),
         ("stepper", _) => example_file!("stepper", function),
         ("suggest", _) => example_file!("suggest", function),
-        ("switch", _) => example_file!("switch", function),
+        ("switch", _) => example_file!("switch", indicator_function),
         ("table", None) => render_example!("table", TableDemo),
         ("table_column_setup", _) => example_file!("table_column_setup", "example"),
         ("tabs", None) => render_example!("tabs", TabsDemo),
@@ -440,6 +445,42 @@ mod tests {
             let example = source(section, None).unwrap();
             assert_ne!(example.entry, example.text);
             assert!(example.entry.contains(builder), "{section} needs {builder}");
+        }
+    }
+
+    #[test]
+    fn indicator_examples_copy_only_the_selected_variant() {
+        for (section, builder) in [
+            ("checkbox", "Checkbox::new"),
+            ("radio", "Radio::new"),
+            ("switch", "Switch::new"),
+        ] {
+            let section = sections::all()
+                .iter()
+                .find(|item| item.id == section)
+                .unwrap();
+            for example in section.examples() {
+                let source = source(section.id, Some(example.id)).unwrap();
+                assert!(
+                    source.entry.contains(builder),
+                    "{}/{}",
+                    section.id,
+                    example.id
+                );
+                assert!(!source.entry.contains("match id"));
+                assert_ne!(source.entry, source.text);
+                let expected = match example.id {
+                    "default" => ".label(",
+                    "checked" => ".checked(true)",
+                    "indeterminate" => ".indeterminate(true)",
+                    "disabled" => ".disabled(true)",
+                    "loading" => ".loading(true)",
+                    "size" => ".size(size)",
+                    "showcase-story" => "fn showcase(",
+                    id => panic!("{id}"),
+                };
+                assert!(source.entry.contains(expected), "{}", source.entry);
+            }
         }
     }
 

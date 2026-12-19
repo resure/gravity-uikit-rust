@@ -3,7 +3,7 @@
 //! Mirrors the Gravity UI Storybook "Radio" stories: sizes, checked/disabled states and a live
 //! controlled example.
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, IntoElement, Render, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::theme::spacing;
@@ -38,24 +38,35 @@ pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl Int
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
     let row = indicator_story_row(rtl);
     match id {
-        "default" => row.child(Radio::new(id).label("Label").default_checked(false)),
-        "checked" => row.child(Radio::new(id).label("Label").checked(true)),
-        "size" => row
-            .items_center()
-            .gap(spacing::X4)
-            .children(RadioSize::ALL.map(|size| {
-                Radio::new(size.name())
-                    .label(format!("Size {}", size.name()))
-                    .size(size)
-                    .default_checked(false)
-            })),
-        "disabled" => row.children(disabled_radios()),
+        "default" => row.child(default()),
+        "checked" => row.child(checked()),
+        "size" => size(row),
+        "disabled" => row.children(disabled()),
         "showcase-story" => showcase(rtl),
         _ => unreachable!(),
     }
 }
 
-fn disabled_radios() -> [Radio; 2] {
+fn default() -> Radio {
+    Radio::new("default").label("Label").default_checked(false)
+}
+
+fn checked() -> Radio {
+    Radio::new("checked").label("Label").checked(true)
+}
+
+fn size(row: Div) -> Div {
+    row.items_center()
+        .gap(spacing::X4)
+        .children(RadioSize::ALL.map(|size| {
+            Radio::new(size.name())
+                .label(format!("Size {}", size.name()))
+                .size(size)
+                .default_checked(false)
+        }))
+}
+
+fn disabled() -> [Radio; 2] {
     [
         Radio::new("disabled-unchecked")
             .label("Unchecked")
@@ -110,10 +121,7 @@ fn showcase(rtl: bool) -> gpui::Div {
 
     indicator_story_row(rtl)
         .child(indicator_story_item("Size", column().children(size_rows), rtl).gap(px(13.0)))
-        .child(
-            indicator_story_item("Disabled", column().children(disabled_radios()), rtl)
-                .gap(px(13.0)),
-        )
+        .child(indicator_story_item("Disabled", column().children(disabled()), rtl).gap(px(13.0)))
         .child(
             indicator_story_item("Uncontrolled", column().children(states(false)), rtl)
                 .gap(px(13.0)),

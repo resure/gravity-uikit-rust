@@ -42,29 +42,50 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
     let rtl = direction(cx).is_rtl();
     let row = inline_row(rtl).w_full();
     match id {
-        "default" => row.child(Checkbox::new(id).label("Label")),
-        "checked" => row.child(Checkbox::new(id).label("Label").checked(true)),
-        "indeterminate" => row.child(Checkbox::new(id).label("Label").indeterminate(true)),
-        "size" => row
-            .items_center()
-            .gap(spacing::X4)
-            .children(CheckboxSize::ALL.map(|size| {
-                Checkbox::new(size.name())
-                    .label(format!("Size {}", size.name()))
-                    .size(size)
-            })),
-        "disabled" => row.flex_wrap().gap(spacing::X6).children(
-            ["Unchecked", "Checked", "Indeterminate"].map(|label| {
-                Checkbox::new(label)
-                    .label(label)
-                    .checked(label == "Checked")
-                    .indeterminate(label == "Indeterminate")
-                    .disabled(true)
-            }),
-        ),
+        "default" => row.child(default()),
+        "checked" => row.child(checked()),
+        "indeterminate" => row.child(indeterminate()),
+        "size" => size(row),
+        "disabled" => disabled(row),
         "showcase-story" => showcase(row, rtl, cx),
         _ => unreachable!(),
     }
+}
+
+fn default() -> Checkbox {
+    Checkbox::new("default").label("Label")
+}
+
+fn checked() -> Checkbox {
+    Checkbox::new("checked").label("Label").checked(true)
+}
+
+fn indeterminate() -> Checkbox {
+    Checkbox::new("indeterminate")
+        .label("Label")
+        .indeterminate(true)
+}
+
+fn size(row: Div) -> Div {
+    row.items_center()
+        .gap(spacing::X4)
+        .children(CheckboxSize::ALL.map(|size| {
+            Checkbox::new(size.name())
+                .label(format!("Size {}", size.name()))
+                .size(size)
+        }))
+}
+
+fn disabled(row: Div) -> Div {
+    row.flex_wrap()
+        .gap(spacing::X6)
+        .children(["Unchecked", "Checked", "Indeterminate"].map(|label| {
+            Checkbox::new(label)
+                .label(label)
+                .checked(label == "Checked")
+                .indeterminate(label == "Indeterminate")
+                .disabled(true)
+        }))
 }
 
 fn inline_row(rtl: bool) -> Div {
