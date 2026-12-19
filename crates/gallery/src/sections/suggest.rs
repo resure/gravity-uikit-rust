@@ -15,12 +15,12 @@ const PLANETS: [(&str, &str); 12] = [
     ("Jupiter", "Largest planet in the Solar System"),
     ("Mars", "The red planet"),
     ("Mercury", "Closest planet to the Sun"),
-    ("Moon", "Earth’s natural satellite"),
+    ("Moon", "Earth's natural satellite"),
     ("Neptune", "Farthest known planet"),
     ("Pluto", "Dwarf planet in the Kuiper belt"),
     ("Saturn", "Famous for its ring system"),
     ("Sun", "G-type main-sequence star"),
-    ("Uranus", "Ice giant with a tilted axis"),
+    ("Uranus", "Ice giant with tilted axis"),
     ("Venus", "Hottest planet in the Solar System"),
 ];
 
@@ -294,44 +294,13 @@ enum Fixture {
     CustomInput,
 }
 
-impl Fixture {
-    fn placeholder(self) -> &'static str {
-        match self {
-            Self::Default => "Search astronomical bodies…",
-            Self::Width(_, placeholder) => placeholder,
-            Self::Disabled => "Disabled…",
-            Self::Fetch => "Type to trigger simulated fetch…",
-            Self::CustomPopup => "Search with custom popup…",
-            Self::Virtual => "Search 10,000 options…",
-            Self::Long(_) => "Click to compare long options",
-            Self::Loading { .. } | Self::CustomInput => "",
-            _ => "Search…",
-        }
-    }
-
-    fn options(self, value: &str, loaded: bool) -> Vec<SuggestOption> {
-        let query = match self {
-            Self::Virtual => value,
-            _ => value.trim(),
-        }
-        .to_lowercase();
-        match self {
-            Self::Disabled | Self::Loading { more: false } => Vec::new(),
-            Self::Loading { more: true } => PLANETS[..3]
-                .iter()
-                .map(|(name, _)| SuggestOption::new(*name))
-                .collect(),
-            Self::Fetch if !loaded => Vec::new(),
-            Self::Virtual => VIRTUAL_OPTIONS
-                .iter()
-                .filter(|(_, key)| query.is_empty() || key.contains(&query))
-                .map(|(label, _)| SuggestOption::new(label.clone()))
-                .collect(),
-            Self::Long(layout) => reply_options("", layout),
-            Self::CustomInput => reply_options(&query, ReplyLayout::Paragraphs),
-            _ => planet_options(&query, matches!(self, Self::Default | Self::Fetch)),
-        }
-    }
+fn virtual_options(value: &str) -> Vec<SuggestOption> {
+    let query = value.to_lowercase();
+    VIRTUAL_OPTIONS
+        .iter()
+        .filter(|(_, key)| query.is_empty() || key.contains(&query))
+        .map(|(label, _)| SuggestOption::new(label.clone()))
+        .collect()
 }
 
 static VIRTUAL_OPTIONS: LazyLock<Vec<(SharedString, String)>> = LazyLock::new(|| {
@@ -432,112 +401,203 @@ impl SuggestFixture {
             });
         }));
     }
+
+    fn suggest(&self, cx: &Context<Self>) -> Suggest {
+        let update = cx.weak_entity();
+        let select = cx.weak_entity();
+        Suggest::new("field", self.input.clone())
+            .on_update(move |_, _, cx| {
+                let _ = update.update(cx, |_, cx| cx.notify());
+            })
+            .on_option_action(move |value, _, _, cx| {
+                let _ = select.update(cx, |this, cx| {
+                    this.input
+                        .update(cx, |input, cx| input.set_value(value.as_ref(), cx));
+                    cx.notify();
+                });
+            })
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.input.read(cx).value().trim().to_lowercase()
+    }
+
+    fn default_field(&self, cx: &Context<Self>) -> Suggest {
+        self.suggest(cx)
+            .options(planet_options(&self.query(cx), true))
+            .configure_input(|input| input.placeholder("Search astronomical bodies…"))
+    }
+
+    fn sizes(&self, size: TextInputSize, cx: &Context<Self>) -> Suggest {
+        self.suggest(cx)
+            .size(size)
+            .options(planet_options(&self.query(cx), false))
+            .configure_input(|input| input.placeholder("Search…"))
+    }
+
+    fn popup_width(
+        &self,
+        width: SuggestWidth,
+        placeholder: &'static str,
+        cx: &Context<Self>,
+    ) -> Suggest {
+        self.suggest(cx)
+            .popup_width(width)
+            .options(planet_options(&self.query(cx), false))
+            .configure_input(move |input| input.placeholder(placeholder))
+    }
+
+    fn disabled(&self, cx: &Context<Self>) -> Suggest {
+        self.suggest(cx)
+            .disabled(true)
+            .configure_input(|input| input.placeholder("Disabled…"))
+    }
+
+    fn with_clear_button(&self, cx: &Context<Self>) -> Suggest {
+        self.suggest(cx)
+            .options(planet_options(&self.query(cx), false))
+            .configure_input(|input| input.placeholder("Search…").clearable(true))
+    }
+
+    fn with_loading(&self, cx: &Context<Self>) -> Suggest {
+        let story = cx.weak_entity();
+        let options = if self.loaded {
+            planet_options(&self.query(cx), true)
+        } else {
+            Vec::new()
+        };
+        self.suggest(cx)
+            .options(options)
+            .loading(self.fetch.is_some())
+            .configure_input(|input| input.placeholder("Type to trigger simulated fetch…"))
+            .on_update(move |_, window, cx| {
+                let _ = story.update(cx, |this, cx| {
+                    this.fetch(window, cx);
+                    cx.notify();
+                });
+            })
+    }
+
+    fn loading_states(&self, more: bool, cx: &Context<Self>) -> Suggest {
+        let (label, count) = if more {
+            ("Loading more", 3)
+        } else {
+            ("Initial loading", 0)
+        };
+        self.suggest(cx)
+            .open(true)
+            .loading(true)
+            .configure_input(move |input| input.accessibility_label(label))
+            .options(
+                PLANETS[..count]
+                    .iter()
+                    .map(|(name, _)| SuggestOption::new(*name)),
+            )
+    }
+
+    fn custom_popup_content(&self, cx: &Context<Self>) -> Suggest {
+        let options = planet_options(&self.query(cx), false);
+        let option_count = options.len();
+        self.suggest(cx)
+            .options(options)
+            .configure_input(|input| input.placeholder("Search with custom popup…"))
+            .render_empty(|query| {
+                Some(
+                    Text::new(format!("Nothing matched “{query}”"))
+                        .color(TextColor::Secondary)
+                        .into_any_element(),
+                )
+            })
+            .render_popup(move |list| {
+                Some(
+                    v_flex()
+                        .min_h(px(0.0))
+                        .gap(px(4.0))
+                        .p(px(4.0))
+                        .child(div().flex_shrink_0().child(
+                            Text::new("Astronomical bodies").variant(TextVariant::Subheader2),
+                        ))
+                        .children(list)
+                        .child(
+                            div().flex_shrink_0().child(
+                                Text::new(format!(
+                                    "{option_count} result{}",
+                                    if option_count == 1 { "" } else { "s" }
+                                ))
+                                .variant(TextVariant::Caption2)
+                                .color(TextColor::Hint),
+                            ),
+                        )
+                        .into_any_element(),
+                )
+            })
+    }
+
+    fn virtualized(&mut self, window: &Window, cx: &Context<Self>) -> Suggest {
+        let focused = self.input.read(cx).is_focused(window);
+        if focused && !self.focused {
+            self.open = true;
+        }
+        self.focused = focused;
+        let story = cx.weak_entity();
+        self.suggest(cx)
+            .options(virtual_options(self.input.read(cx).value()))
+            .configure_input(|input| input.placeholder("Search 10,000 options…"))
+            .virtualization(ListVirtualization::default())
+            .open(self.open)
+            .on_open_change(move |open, _, _, cx| {
+                let _ = story.update(cx, |fixture, cx| {
+                    fixture.open = open;
+                    cx.notify();
+                });
+            })
+    }
+
+    fn long_options(&self, layout: ReplyLayout, cx: &Context<Self>) -> Suggest {
+        self.suggest(cx)
+            .popup_width(SuggestWidth::Fit)
+            .options(reply_options("", layout))
+            .configure_input(|input| input.placeholder("Click to compare long options"))
+    }
+
+    fn custom_input(&self, cx: &Context<Self>) -> Suggest {
+        self.suggest(cx)
+            .options(reply_options(&self.query(cx), ReplyLayout::Paragraphs))
+            .popup_width(SuggestWidth::Fit)
+            .alt_navigation(true)
+            .render_control(|control| {
+                TextArea::new("reply", control.input.clone())
+                    .min_rows(4)
+                    .max_rows(12)
+                    .disabled(control.disabled)
+                    .on_change(move |value, window, cx| control.update(value, window, cx))
+                    .into_any_element()
+            })
+            .render_empty(|_| {
+                Some(
+                    div()
+                        .p(px(8.0))
+                        .child(Text::new("No matching replies").color(TextColor::Secondary))
+                        .into_any_element(),
+                )
+            })
+    }
 }
 
 impl Render for SuggestFixture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.input.read(cx).is_focused(window);
-        if matches!(self.fixture, Fixture::Virtual) && focused && !self.focused {
-            self.open = true;
-        }
-        self.focused = focused;
-        let options = self
-            .fixture
-            .options(self.input.read(cx).value(), self.loaded);
-        let option_count = options.len();
-        let input = self.input.clone();
-        let fixture = self.fixture;
-        let update = cx.weak_entity();
-        let select = cx.weak_entity();
-        let suggest = Suggest::new("field", input.clone())
-            .options(options)
-            .configure_input(move |input| {
-                input
-                    .placeholder(fixture.placeholder())
-                    .clearable(matches!(fixture, Fixture::Clear))
-            })
-            .on_update(move |_, window, cx| {
-                let _ = update.update(cx, |this, cx| {
-                    if matches!(fixture, Fixture::Fetch) {
-                        this.fetch(window, cx);
-                    }
-                    cx.notify();
-                });
-            })
-            .on_option_action(move |value, _, _, cx| {
-                input.update(cx, |input, cx| input.set_value(value.as_ref(), cx));
-                let _ = select.update(cx, |_, cx| cx.notify());
-            });
-        match fixture {
-            Fixture::Default | Fixture::Clear => suggest,
-            Fixture::Size(size) => suggest.size(size),
-            Fixture::Width(width, _) => suggest.popup_width(width),
-            Fixture::Disabled => suggest.disabled(true),
-            Fixture::Fetch => suggest.loading(self.fetch.is_some()),
-            Fixture::Loading { .. } => suggest.open(true).loading(true),
-            Fixture::CustomPopup => suggest
-                .render_empty(|query| {
-                    Some(
-                        Text::new(format!("Nothing matched “{query}”"))
-                            .color(TextColor::Secondary)
-                            .into_any_element(),
-                    )
-                })
-                .render_popup(move |list| {
-                    Some(
-                        v_flex()
-                            .min_h(px(0.0))
-                            .gap(px(4.0))
-                            .p(px(4.0))
-                            .child(div().flex_shrink_0().child(
-                                Text::new("Astronomical bodies").variant(TextVariant::Subheader2),
-                            ))
-                            .children(list)
-                            .child(
-                                div().flex_shrink_0().child(
-                                    Text::new(format!(
-                                        "{option_count} result{}",
-                                        if option_count == 1 { "" } else { "s" }
-                                    ))
-                                    .variant(TextVariant::Caption2)
-                                    .color(TextColor::Hint),
-                                ),
-                            )
-                            .into_any_element(),
-                    )
-                }),
-            Fixture::Virtual => {
-                let story = cx.weak_entity();
-                suggest
-                    .virtualization(ListVirtualization::default())
-                    .open(self.open)
-                    .on_open_change(move |open, _, _, cx| {
-                        let _ = story.update(cx, |fixture, cx| {
-                            fixture.open = open;
-                            cx.notify();
-                        });
-                    })
-            }
-            Fixture::Long(_) => suggest.popup_width(SuggestWidth::Fit),
-            Fixture::CustomInput => suggest
-                .popup_width(SuggestWidth::Fit)
-                .alt_navigation(true)
-                .render_control(|control| {
-                    TextArea::new("reply", control.input.clone())
-                        .min_rows(4)
-                        .max_rows(12)
-                        .disabled(control.disabled)
-                        .on_change(move |value, window, cx| control.update(value, window, cx))
-                        .into_any_element()
-                })
-                .render_empty(|_| {
-                    Some(
-                        div()
-                            .p(px(8.0))
-                            .child(Text::new("No matching replies").color(TextColor::Secondary))
-                            .into_any_element(),
-                    )
-                }),
+        match self.fixture {
+            Fixture::Default => self.default_field(cx),
+            Fixture::Size(size) => self.sizes(size, cx),
+            Fixture::Width(width, placeholder) => self.popup_width(width, placeholder, cx),
+            Fixture::Disabled => self.disabled(cx),
+            Fixture::Clear => self.with_clear_button(cx),
+            Fixture::Fetch => self.with_loading(cx),
+            Fixture::Loading { more } => self.loading_states(more, cx),
+            Fixture::CustomPopup => self.custom_popup_content(cx),
+            Fixture::Virtual => self.virtualized(window, cx),
+            Fixture::Long(layout) => self.long_options(layout, cx),
+            Fixture::CustomInput => self.custom_input(cx),
         }
     }
 }
@@ -600,7 +660,7 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
 
 #[test]
 fn virtual_suggestions_match_case_insensitively_and_preserve_spaces() {
-    let matches = |query| Fixture::Virtual.options(query, false).len();
+    let matches = |query| virtual_options(query).len();
     assert_eq!(matches(""), 10_000);
     assert_eq!(matches("oPTioN 999"), 11);
     assert_eq!(matches(" 0"), 1);

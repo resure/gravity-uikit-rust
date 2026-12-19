@@ -356,7 +356,22 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("slider", None) => render_example!("slider", SliderDemo),
         ("spin", _) => example_file!("spin", function),
         ("stepper", _) => example_file!("stepper", function),
-        ("suggest", _) => example_file!("suggest", function),
+        ("suggest", Some(id)) => example_file!(
+            "suggest",
+            Some("impl SuggestFixture"),
+            match id {
+                "default" => "default_field",
+                "popup-width" => "popup_width",
+                "with-clear-button" => "with_clear_button",
+                "with-loading" => "with_loading",
+                "loading-states" => "loading_states",
+                "custom-popup-content" => "custom_popup_content",
+                "long-options" => "long_options",
+                "custom-input" => "custom_input",
+                _ => id,
+            }
+        ),
+        ("suggest", None) => example_file!("suggest", "section"),
         ("switch", _) => example_file!("switch", indicator_function),
         ("table", None) => render_example!("table", TableDemo),
         ("table_column_setup", Some("immediate-mode")) => {
@@ -455,6 +470,32 @@ mod tests {
     struct Route {
         section: String,
         example: Option<String>,
+    }
+
+    #[test]
+    fn suggest_examples_show_their_own_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (story, setting) in [
+            ("default", "fn default_field("),
+            ("sizes", ".size("),
+            ("popup-width", ".popup_width("),
+            ("disabled", ".disabled("),
+            ("with-clear-button", ".clearable("),
+            ("with-loading", ".loading("),
+            ("loading-states", ".loading("),
+            ("custom-popup-content", ".render_popup("),
+            ("virtualized", ".virtualization("),
+            ("long-options", "reply_options("),
+            ("custom-input", ".render_control("),
+        ] {
+            let snippet = source("suggest", Some(story)).unwrap();
+            assert!(
+                entries.insert(snippet.entry),
+                "duplicate example for {story}"
+            );
+            assert!(snippet.entry.contains(setting), "{story} missing {setting}");
+        }
+        assert_eq!(entries.len(), sections::examples("suggest").len());
     }
 
     #[test]
