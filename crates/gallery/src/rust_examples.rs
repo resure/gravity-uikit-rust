@@ -200,7 +200,20 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             example_file!("text_entry_stories", "area_theme_column")
         }
         ("typography", Some(_)) => render_example!("typography_stories", TypographyStory),
-        ("accordion", _) => example_file!("accordion", function),
+        ("accordion", Some(id)) => example_file!(
+            "accordion",
+            match id {
+                "default" => "defaults",
+                "playground" => "playground",
+                "disabled" => "disabled",
+                "size" => "sizes",
+                "multiple" => "multiple",
+                "view" => "views",
+                "with-custom-summary" => "custom",
+                _ => return None,
+            }
+        ),
+        ("accordion", None) => example_file!("accordion", "section"),
         ("action_tooltip", _) => example_file!("action_tooltip", tooltip_function),
         ("actions_panel", Some("default")) => example_file!(
             "actions_panel",
@@ -852,6 +865,25 @@ mod tests {
             );
         }
         assert_eq!(entries.len(), sections::examples("stepper").len());
+    }
+
+    #[test]
+    fn accordion_stories_show_the_selected_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (id, setting) in [
+            ("default", "Accordion header 1"),
+            ("playground", "Save Settings"),
+            ("disabled", ".disabled(true)"),
+            ("size", "AccordionSize::Xl"),
+            ("multiple", ".multiple(true)"),
+            ("view", "AccordionView::TopBottom"),
+            ("with-custom-summary", ".custom_summary("),
+        ] {
+            let entry = source("accordion", Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            assert!(entry.contains(setting), "{id}");
+        }
+        assert_eq!(entries.len(), sections::examples("accordion").len());
     }
 
     #[test]

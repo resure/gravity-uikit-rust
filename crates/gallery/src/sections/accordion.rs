@@ -51,7 +51,6 @@ fn item(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Accordio
 fn settings_accordion(id: &'static str, size: AccordionSize) -> Accordion {
     Accordion::new(id)
         .size(size)
-        .default_expanded([] as [&str; 0])
         .item(item("settings", "Settings Configuration").child(Text::new(
             "Configure your application settings and preferences.",
         )))
@@ -70,7 +69,6 @@ fn numbered_items() -> impl Iterator<Item = AccordionItem> {
 
 fn defaults() -> Accordion {
     Accordion::new("gallery-accordion-default")
-        .default_expanded([] as [&str; 0])
         .item(item("item-1", "Accordion header 1").child("Content of the first accordion item."))
         .item(item("item-2", "Accordion header 2").child("Content of the second accordion item."))
         .item(item("item-3", "Accordion header 3").child("Content of the third accordion item."))
@@ -153,7 +151,6 @@ fn sizes() -> impl IntoElement {
 fn multiple() -> Accordion {
     Accordion::new("gallery-accordion-multiple")
         .multiple(true)
-        .default_expanded([] as [&str; 0])
         .items(numbered_items())
 }
 
@@ -176,7 +173,6 @@ fn views(rtl: bool, label_views: bool) -> gpui::Div {
                         Accordion::new(id)
                             .size(AccordionSize::L)
                             .view(view)
-                            .default_expanded([] as [&str; 0])
                             .items(numbered_items()),
                     )
             }),
