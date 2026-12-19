@@ -496,11 +496,7 @@ impl DialogStories {
         let close_custom = cx.entity();
         let select = cx.entity();
         let submit = cx.entity();
-        let select_id = if self.select_open {
-            "dialog-showcase-autofocus-select"
-        } else {
-            "dialog-showcase-initial-select"
-        };
+        let popup = cx.weak_entity();
         dialog
             .width(px(384.).min(preview_width(window, cx)))
             .keep_mounted(true)
@@ -526,7 +522,7 @@ impl DialogStories {
                             h_flex()
                                 .gap(spacing::X2)
                                 .child(
-                                    Select::new(select_id)
+                                    Select::new("dialog-showcase-select")
                                         .filterable(true)
                                         .filter_placeholder("")
                                         .inline(true)
@@ -539,7 +535,13 @@ impl DialogStories {
                                                 .child(parts.list)
                                                 .into_any_element()
                                         })
-                                        .default_open(self.select_open)
+                                        .open(self.select_open)
+                                        .on_open_change(move |open, _, cx| {
+                                            let _ = popup.update(cx, |story, cx| {
+                                                story.select_open = open;
+                                                cx.notify();
+                                            });
+                                        })
                                         .options(options())
                                         .value(self.selection.clone())
                                         .on_change(cx.listener(
@@ -742,5 +744,42 @@ fn dialog_story_releases_previews_after_the_exit_transition(cx: &mut gpui::TestA
             frame(cx, 180);
             cx.update(|_, cx| assert!(page.read(cx).closing.is_none(), "{}", preview.label()));
         }
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn dialog_story_escape_dismisses_the_filter_before_the_dialog(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (page, cx) = cx.add_window_view(|_, cx| DialogStories::new(true, cx));
+    let frame = |cx: &mut gpui::VisualTestContext, ms| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    for _ in 0..2 {
+        cx.update(|_, cx| {
+            page.update(cx, |story, cx| {
+                story.active = Some(DialogPreview::Custom);
+                cx.notify();
+            })
+        });
+        frame(cx, 0);
+        cx.update(|_, cx| assert!(!page.read(cx).select_open));
+        frame(cx, 180);
+        frame(cx, 120);
+        cx.update(|_, cx| assert!(page.read(cx).select_open));
+        cx.simulate_keystrokes("escape");
+        frame(cx, 120);
+        cx.update(|_, cx| {
+            let story = page.read(cx);
+            assert!(story.active == Some(DialogPreview::Custom));
+            assert!(!story.select_open);
+        });
+        cx.simulate_keystrokes("escape");
+        frame(cx, 180);
+        cx.update(|_, cx| assert!(page.read(cx).active.is_none()));
     }
 }
