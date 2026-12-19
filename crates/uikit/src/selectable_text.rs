@@ -508,7 +508,11 @@ impl LinkNodes {
             let Some(area) = area else {
                 continue;
             };
-            let mut node = div().size_0().track_focus(&handle).into_any_element();
+            let mut node = div()
+                .size_0()
+                .key_context(crate::components::link::LINK_CONTEXT)
+                .track_focus(&handle)
+                .into_any_element();
             node.prepaint_as_root(area.origin, size(px(0.0), px(0.0)).into(), window, cx);
             if newly_focused == Some(slot) && keyboard_focus_visible(&handle, window, cx) {
                 window.request_autoscroll(area);

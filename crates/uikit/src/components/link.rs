@@ -62,6 +62,8 @@ impl LinkView {
     }
 }
 
+pub(crate) const LINK_CONTEXT: &str = "GravityLink";
+
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// A Gravity text link.
@@ -224,7 +226,9 @@ impl RenderOnce for Link {
             .rounded(px(2.0))
             .text_color(rest)
             .cursor_pointer()
-            .when_some(focus.as_ref(), |link, (handle, _)| link.track_focus(handle))
+            .when_some(focus.as_ref(), |link, (handle, _)| {
+                link.key_context(LINK_CONTEXT).track_focus(handle)
+            })
             .hover(move |style| style.text_color(hover))
             .children(children);
 

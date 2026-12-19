@@ -616,6 +616,22 @@ pub fn scroll_panel_on_key(
     vertical_scroll_on_key(scroll, event, false, window, cx);
 }
 
+pub(super) fn is_scroll_key(event: &KeyDownEvent) -> bool {
+    matches!(
+        event.keystroke.key.as_str(),
+        "up" | "down" | "left" | "right" | "space" | "pageup" | "pagedown" | "home" | "end"
+    )
+}
+
+pub(super) fn link_scroll_key(event: &KeyDownEvent, window: &Window) -> bool {
+    is_scroll_key(event)
+        && !window.default_prevented()
+        && window
+            .context_stack()
+            .last()
+            .is_some_and(|context| context.contains(super::link::LINK_CONTEXT))
+}
+
 pub fn focused_scroll_panel_on_key(
     scroll: &ScrollHandle,
     focus: &gpui::FocusHandle,
@@ -623,7 +639,8 @@ pub fn focused_scroll_panel_on_key(
     window: &mut Window,
     cx: &mut App,
 ) {
-    vertical_scroll_on_key(scroll, event, focus.is_focused(window), window, cx);
+    let focused = focus.is_focused(window) || link_scroll_key(event, window);
+    vertical_scroll_on_key(scroll, event, focused, window, cx);
 }
 
 pub(super) fn focused_two_axis_scroll_on_key(
@@ -637,7 +654,7 @@ pub(super) fn focused_two_axis_scroll_on_key(
         return;
     }
     if matches!(event.keystroke.key.as_str(), "left" | "right") {
-        if focus.is_focused(window) {
+        if focus.is_focused(window) || link_scroll_key(event, window) {
             scroll_horizontal_on_key(scroll, event, window, cx);
         }
     } else {

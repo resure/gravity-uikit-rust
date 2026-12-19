@@ -27,6 +27,21 @@ impl ScrollAxes {
         self != Self::Vertical
     }
 
+    fn handle_key(
+        self,
+        scroll: &ScrollHandle,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.vertical() {
+            super::scrollbar::vertical_scroll_on_key(scroll, event, true, window, cx);
+        }
+        if self.horizontal() {
+            super::scrollbar::scroll_horizontal_on_key(scroll, event, window, cx);
+        }
+    }
+
     fn delta(self, delta: Point<Pixels>) -> Point<Pixels> {
         point(
             if self.horizontal() {
@@ -191,6 +206,7 @@ impl RenderOnce for ScrollContainer {
             .when_some(self.max_height, Styled::max_h)
             .children(self.children);
         let keys = scroll.clone();
+        let action_keys = keys.clone();
         let key_focus = focus.clone();
         let scroll_for_reveal = scroll.clone();
         let panel_focus = focus.clone();
@@ -214,30 +230,15 @@ impl RenderOnce for ScrollContainer {
             .track_focus(&focus)
             .child(reveal)
             .on_key_down(move |event, window, cx| {
-                if key_focus.is_focused(window)
-                    && matches!(
-                        event.keystroke.key.as_str(),
-                        "up" | "down"
-                            | "left"
-                            | "right"
-                            | "pageup"
-                            | "pagedown"
-                            | "home"
-                            | "end"
-                            | "space"
-                    )
-                {
+                if key_focus.is_focused(window) && super::scrollbar::is_scroll_key(event) {
                     key_focus.dispatch_action(&ScrollPanelKey(event.clone()), window, cx);
+                } else if super::scrollbar::link_scroll_key(event, window) {
+                    axes.handle_key(&keys, event, window, cx);
                 }
             })
             .on_action(move |action: &ScrollPanelKey, window, cx| {
                 cx.propagate();
-                if axes.vertical() {
-                    super::scrollbar::vertical_scroll_on_key(&keys, &action.0, true, window, cx);
-                }
-                if axes.horizontal() {
-                    super::scrollbar::scroll_horizontal_on_key(&keys, &action.0, window, cx);
-                }
+                axes.handle_key(&action_keys, &action.0, window, cx);
             });
         if overflow {
             crate::styling::keyboard_focus_ring(
@@ -365,10 +366,11 @@ fn reveal_axis(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels 
 mod tests {
     use super::*;
 
-    struct Actions(ScrollHandle, gpui::FocusHandle);
+    struct Actions(ScrollHandle, gpui::FocusHandle, Rc<Cell<usize>>);
 
     impl Render for Actions {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let clicks = self.2.clone();
             ScrollContainer::new("actions")
                 .height(px(80.0))
                 .with_scroll_handle(self.0.clone())
@@ -378,16 +380,52 @@ mod tests {
                 .child(
                     crate::Link::new("help")
                         .with_focus_handle(self.1.clone())
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
                         .child("Help"),
                 )
         }
     }
 
     #[gpui::test]
+    fn link_page_keys_scroll_but_button_space_does_not(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let scroll = ScrollHandle::new();
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) =
+            cx.add_window_view(|_, cx| Actions(scroll.clone(), cx.focus_handle(), clicks.clone()));
+        for _ in 0..2 {
+            cx.update(|window, _| window.focus_next());
+            cx.run_until_parked();
+        }
+        let button_offset = scroll.offset();
+        cx.simulate_keystrokes("space");
+        assert_eq!(scroll.offset(), button_offset);
+        cx.update(|window, _| window.focus_next());
+        cx.run_until_parked();
+        let bottom = scroll.offset().y;
+        cx.simulate_keystrokes("shift-space");
+        assert_eq!(scroll.offset().y, bottom + px(70.));
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert_eq!(clicks.get(), 0);
+        assert_eq!(scroll.offset().y, bottom);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(clicks.get(), 1);
+        cx.simulate_keystrokes("up");
+        assert_eq!(scroll.offset().y, bottom + px(40.));
+    }
+
+    #[gpui::test]
     fn reveal_action_controls(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
         let scroll = ScrollHandle::new();
-        let (_, cx) = cx.add_window_view(|_, cx| Actions(scroll.clone(), cx.focus_handle()));
+        let (_, cx) =
+            cx.add_window_view(|_, cx| Actions(scroll.clone(), cx.focus_handle(), Rc::default()));
         let tab = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _| window.focus_next());
             cx.run_until_parked();
