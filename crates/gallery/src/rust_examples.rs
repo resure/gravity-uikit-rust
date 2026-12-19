@@ -254,9 +254,20 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("dialog", _) => example_file!("dialog", Some("impl Render for DialogDemo"), "render"),
         ("disclosure", _) => example_file!("disclosure", function),
         ("divider", _) => example_file!("divider", function),
-        ("drawer", Some(_)) => {
-            example_file!("drawer", Some("impl Render for DrawerStory"), "render")
-        }
+        ("drawer", Some(id)) => example_file!(
+            "drawer",
+            Some("impl DrawerStory"),
+            match id {
+                "default" => "default_drawer",
+                "disable-transition" => "disable_transition",
+                "disable-portal" => "disable_portal",
+                "hide-veil" => "hide_veil",
+                "resizable" => "resizable",
+                "content-overflow" => "content_overflow",
+                "initial-auto-focus" => "auto_focus",
+                _ => return None,
+            }
+        ),
         ("drawer", None) => example_file!("drawer", Some("impl Render for DrawerDemo"), "render"),
         ("drop_zone", _) => example_file!("file_hooks", "drop_example"),
         ("dropdown_menu", _) => example_file!("legacy_menu", "dropdown_example"),
@@ -470,6 +481,28 @@ mod tests {
     struct Route {
         section: String,
         example: Option<String>,
+    }
+
+    #[test]
+    fn drawer_examples_show_their_own_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (story, setting) in [
+            ("default", "Drawer::new("),
+            ("disable-transition", ".disable_transition("),
+            ("disable-portal", ".container("),
+            ("hide-veil", ".hide_veil("),
+            ("resizable", ".on_resize("),
+            ("content-overflow", ".scrollable(true)"),
+            ("initial-auto-focus", ".initial_focus("),
+        ] {
+            let snippet = source("drawer", Some(story)).unwrap();
+            assert!(
+                entries.insert(snippet.entry),
+                "duplicate example for {story}"
+            );
+            assert!(snippet.entry.contains(setting), "{story} missing {setting}");
+        }
+        assert_eq!(entries.len(), sections::examples("drawer").len());
     }
 
     #[test]

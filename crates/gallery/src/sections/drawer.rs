@@ -149,12 +149,10 @@ impl DrawerStory {
                     ),
             ))
     }
-}
 
-impl Render for DrawerStory {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn drawer(&self, cx: &Context<Self>) -> Drawer {
         let close = cx.weak_entity();
-        let mut drawer = Drawer::new("example-drawer")
+        Drawer::new("example-drawer")
             .open(self.open)
             .placement(self.placement)
             .on_close(move |_, cx| {
@@ -162,30 +160,40 @@ impl Render for DrawerStory {
                     story.open = false;
                     cx.notify();
                 });
-            });
-        if self.story == Story::InitialAutoFocus {
-            return self.auto_focus(drawer, window, cx);
-        }
-        let sample = self.story.sample();
-        if matches!(self.story, Story::Default | Story::ContentOverflow) {
-            let content = div()
-                .flex_shrink_0()
-                .px(spacing::X4)
-                .py(if self.story == Story::Default {
-                    spacing::X2
-                } else {
-                    spacing::X4
-                })
-                .child(Text::new(sample));
-            return div().child(
-                Drawer::new("example-drawer")
-                    .open(true)
-                    .placement(self.placement)
-                    .scrollable(true)
-                    .child(content),
-            );
-        }
+            })
+    }
 
+    fn default_drawer(&self) -> Div {
+        div().child(
+            Drawer::new("example-drawer")
+                .open(true)
+                .scrollable(true)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(spacing::X4)
+                        .py(spacing::X2)
+                        .child(Text::new(Story::Default.sample())),
+                ),
+        )
+    }
+
+    fn content_overflow(&self) -> Div {
+        div().child(
+            Drawer::new("example-drawer")
+                .open(true)
+                .placement(DrawerPlacement::Right)
+                .scrollable(true)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .p(spacing::X4)
+                        .child(Text::new(Story::ContentOverflow.sample())),
+                ),
+        )
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> Div {
         let story = self.story;
         let option = match story {
             Story::DisableTransition => "Disable animation",
@@ -196,8 +204,7 @@ impl Render for DrawerStory {
         };
         let rtl = direction(cx).is_rtl();
         let line = cx.theme().color.line_generic;
-        let brand = cx.theme().color.line_brand;
-        let header = h_flex()
+        h_flex()
             .when(rtl, |row| row.flex_row_reverse())
             .items_center()
             .flex_wrap()
@@ -229,40 +236,12 @@ impl Render for DrawerStory {
                             });
                         }
                     }),
-            );
+            )
+    }
 
-        let vertical = matches!(
-            self.placement,
-            DrawerPlacement::Top | DrawerPlacement::Bottom
-        );
-        match story {
-            Story::DisableTransition => drawer = drawer.disable_transition(self.checked),
-            Story::DisablePortal => {
-                drawer = drawer.scrollable(true);
-                if vertical {
-                    drawer = drawer.size(px(300.0));
-                }
-                if self.checked
-                    && let Some(bounds) = self.container.get()
-                {
-                    drawer = drawer.container(bounds);
-                }
-            }
-            Story::HideVeil => drawer = drawer.hide_veil(self.checked),
-            Story::Resizable if self.checked => {
-                let resize = cx.weak_entity();
-                drawer = drawer
-                    .resizable(true)
-                    .size(self.size)
-                    .on_resize(move |size, _, cx| {
-                        let _ = resize.update(cx, |story, cx| {
-                            story.size = size;
-                            cx.notify();
-                        });
-                    });
-            }
-            _ => {}
-        }
+    fn content(&self, cx: &mut Context<Self>) -> Div {
+        let story = self.story;
+        let sample = story.sample();
         let mut content = v_flex()
             .px(spacing::X4)
             .py(spacing::X2)
@@ -292,11 +271,56 @@ impl Render for DrawerStory {
                     })),
             );
         }
-        let drawer = drawer.child(content.flex_shrink_0());
-        let root = v_flex().child(header);
-        if story != Story::DisablePortal {
-            return root.child(drawer);
+        content.flex_shrink_0()
+    }
+
+    fn disable_transition(&self, cx: &mut Context<Self>) -> Div {
+        let drawer = self
+            .drawer(cx)
+            .disable_transition(self.checked)
+            .child(self.content(cx));
+        v_flex().child(self.header(cx)).child(drawer)
+    }
+
+    fn hide_veil(&self, cx: &mut Context<Self>) -> Div {
+        let drawer = self
+            .drawer(cx)
+            .hide_veil(self.checked)
+            .child(self.content(cx));
+        v_flex().child(self.header(cx)).child(drawer)
+    }
+
+    fn resizable(&self, cx: &mut Context<Self>) -> Div {
+        let resize = cx.weak_entity();
+        let drawer = self
+            .drawer(cx)
+            .resizable(self.checked)
+            .when(self.checked, |drawer| drawer.size(self.size))
+            .on_resize(move |size, _, cx| {
+                let _ = resize.update(cx, |story, cx| {
+                    story.size = size;
+                    cx.notify();
+                });
+            })
+            .child(self.content(cx));
+        v_flex().child(self.header(cx)).child(drawer)
+    }
+
+    fn disable_portal(&self, cx: &mut Context<Self>) -> Div {
+        let mut drawer = self.drawer(cx).scrollable(true).child(self.content(cx));
+        if matches!(
+            self.placement,
+            DrawerPlacement::Top | DrawerPlacement::Bottom
+        ) {
+            drawer = drawer.size(px(300.));
         }
+        if self.checked
+            && let Some(bounds) = self.container.get()
+        {
+            drawer = drawer.container(bounds);
+        }
+        let brand = cx.theme().color.line_brand;
+        let root = v_flex().child(self.header(cx));
         let container = self.container.clone();
         root.child(
             div()
@@ -329,6 +353,20 @@ impl Render for DrawerStory {
                     |container| container.child(drawer),
                 ),
         )
+    }
+}
+
+impl Render for DrawerStory {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.story {
+            Story::Default => self.default_drawer(),
+            Story::ContentOverflow => self.content_overflow(),
+            Story::InitialAutoFocus => self.auto_focus(self.drawer(cx), window, cx),
+            Story::DisableTransition => self.disable_transition(cx),
+            Story::DisablePortal => self.disable_portal(cx),
+            Story::HideVeil => self.hide_veil(cx),
+            Story::Resizable => self.resizable(cx),
+        }
     }
 }
 
@@ -379,6 +417,7 @@ struct DrawerDemo {
     placement: DrawerPlacement,
     size: Pixels,
     resizable: bool,
+    auto_size: bool,
     hide_veil: bool,
     keep_mounted: bool,
     long_content: bool,
@@ -398,15 +437,21 @@ impl Render for DrawerDemo {
         let close = cx.weak_entity();
         let resize = cx.weak_entity();
         let resizable = cx.weak_entity();
+        let fit = cx.weak_entity();
         let veil = cx.weak_entity();
         let keep_mounted = cx.weak_entity();
         let overflow = cx.weak_entity();
         let wide = cx.weak_entity();
         let panel = v_flex()
+            .debug_selector(|| "demo-drawer-panel".into())
             .gap(spacing::X3)
             .p(spacing::X5)
             .child(Text::new("Drawer").variant(TextVariant::Subheader3))
-            .child(Text::new("Drag the edge to resize the drawer.").color(TextColor::Secondary))
+            .when(self.resizable, |panel| {
+                panel.child(
+                    Text::new("Drag the edge to resize the drawer.").color(TextColor::Secondary),
+                )
+            })
             .child(
                 Checkbox::new("drawer-resizable")
                     .label("Resizable")
@@ -414,6 +459,23 @@ impl Render for DrawerDemo {
                     .on_change(move |value, _, cx| {
                         let _ = resizable.update(cx, |this, cx| {
                             this.resizable = value;
+                            if value {
+                                this.auto_size = false;
+                            }
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                Checkbox::new("drawer-fit")
+                    .label("Fit content")
+                    .checked(self.auto_size)
+                    .on_change(move |value, _, cx| {
+                        let _ = fit.update(cx, |this, cx| {
+                            this.auto_size = value;
+                            if value {
+                                this.resizable = false;
+                            }
                             cx.notify();
                         });
                     }),
@@ -514,6 +576,7 @@ impl Render for DrawerDemo {
                     .open(self.open)
                     .placement(self.placement)
                     .size(self.size)
+                    .when(self.auto_size, Drawer::auto_size)
                     .resizable(self.resizable)
                     .hide_veil(self.hide_veil)
                     .keep_mounted(self.keep_mounted)
@@ -561,9 +624,53 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         placement: DrawerPlacement::Right,
         size: px(500.0),
         resizable: true,
+        auto_size: false,
         hide_veil: false,
         keep_mounted: false,
         long_content: false,
         wide_content: false,
     })
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn drawer_fit_toggle_restores_the_resize_width(cx: &mut gpui::TestAppContext) {
+    struct Demo;
+    impl Render for Demo {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            section(window, cx)
+        }
+    }
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (_, cx) = cx.add_window_view(|_, _| Demo);
+    cx.simulate_resize(gpui::size(px(880.), px(630.)));
+    cx.run_until_parked();
+    for ms in [0, 320] {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    let original = cx.debug_bounds("demo-drawer-panel").unwrap();
+    assert_eq!(original.size.width, px(500.));
+    cx.simulate_click(
+        original.origin + gpui::point(px(28.), px(125.)),
+        Default::default(),
+    );
+    cx.run_until_parked();
+    let fitted = cx.debug_bounds("demo-drawer-panel").unwrap();
+    assert!(
+        fitted.size.width < original.size.width && fitted.size.width > px(160.),
+        "{fitted:?}"
+    );
+    cx.simulate_click(
+        fitted.origin + gpui::point(px(28.), px(64.)),
+        Default::default(),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("demo-drawer-panel").unwrap().size.width,
+        original.size.width
+    );
 }
