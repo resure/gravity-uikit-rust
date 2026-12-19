@@ -29,7 +29,7 @@ use gpui::{
 };
 
 use crate::components::checkbox::{ChangeHandler, resolve_checked};
-use crate::components::control_label::{ControlLabelLayout, ControlLabelSize};
+use crate::components::control_label::{ControlLabelLayout, ControlLabelSize, LabelFocus};
 use crate::components::overlay::{OverlayEasing, OverlayMotion};
 use crate::styling::{
     ColorMotion, keyboard_focus_ring, keyed_focus_handle, pointer_focus, with_alpha,
@@ -193,6 +193,7 @@ impl Switch {
 }
 
 struct SwitchMotion {
+    label_focus: LabelFocus,
     hovered: bool,
     space_pressed: bool,
     slide: OverlayMotion,
@@ -224,6 +225,7 @@ impl RenderOnce for Switch {
         let (focus_handle, _) = keyed_focus_handle(element_id.clone(), window, cx);
         let focus_handle = focus_handle.tab_stop(true);
         let motion = window.use_keyed_state(element_id.clone(), cx, |_, _| SwitchMotion {
+            label_focus: LabelFocus::default(),
             hovered: false,
             space_pressed: false,
             slide: OverlayMotion::settled(checked),
@@ -375,7 +377,11 @@ impl RenderOnce for Switch {
             root = root.child(layout.text(disabled).child(label));
         }
 
-        let mut root = root.id(element_id);
+        let mut root = motion
+            .read(cx)
+            .label_focus
+            .reveal(root, enabled.then_some(&focus_handle), window, cx)
+            .id(element_id);
         if enabled {
             let focus_for_click = focus_handle.clone();
             root = root

@@ -53,6 +53,33 @@ impl ControlLabelSize {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct LabelFocus(std::cell::Cell<bool>);
+
+impl LabelFocus {
+    pub(crate) fn reveal(
+        &self,
+        row: Div,
+        focus: Option<&gpui::FocusHandle>,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let focused =
+            focus.is_some_and(|handle| crate::styling::keyboard_focus_visible(handle, window, cx));
+        if self.0.replace(focused) || !focused {
+            return row;
+        }
+        row.relative().child(
+            gpui::canvas(
+                |bounds, window, _| window.request_autoscroll(bounds),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+}
+
 pub(crate) struct ControlLabelLayout {
     text_metrics: TextMetrics,
     pub(crate) indicator_top: Pixels,
@@ -235,5 +262,73 @@ mod tests {
         assert_eq!((tall.indicator_top, tall.text_top), (Pixels::ZERO, px(3.0)));
         assert_eq!(xl.text_metrics, theme.typography.body_2);
         assert_eq!((xl.indicator_top, xl.text_top), (Pixels::ZERO, px(2.5)));
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    use crate::{
+        Checkbox, RadioGroup, RadioGroupDirection, RadioGroupOption, ScrollContainer, Switch,
+    };
+    use gpui::{Context, Render, ScrollHandle};
+
+    struct Form(ScrollHandle);
+
+    impl Render for Form {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            ScrollContainer::new("form")
+                .height(px(60.))
+                .with_scroll_handle(self.0.clone())
+                .child(
+                    div().flex_shrink_0().child(
+                        RadioGroup::new("choices")
+                            .direction(RadioGroupDirection::Vertical)
+                            .default_value("First")
+                            .options(
+                                ["First", "Second", "Third", "Fourth", "Last"]
+                                    .into_iter()
+                                    .map(|label| RadioGroupOption::new(label, label))
+                                    .collect(),
+                            ),
+                    ),
+                )
+                .child(div().h(px(100.)).flex_shrink_0())
+                .child(Checkbox::new("check").label("Check"))
+                .child(div().h(px(100.)).flex_shrink_0())
+                .child(Switch::new("switch").label("Switch"))
+        }
+    }
+
+    #[gpui::test]
+    fn reveal_labeled_controls_when_keyboard_focus_moves(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Form(scroll.clone()));
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.focus_next());
+            cx.run_until_parked();
+        };
+        tab(cx);
+        tab(cx);
+        cx.simulate_keystrokes("up");
+        let last_radio = scroll.offset().y;
+        assert!(last_radio < Pixels::ZERO);
+        cx.simulate_keystrokes("down");
+        assert_eq!(scroll.offset().y, Pixels::ZERO);
+        tab(cx);
+        assert!(scroll.offset().y < last_radio);
+        tab(cx);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        cx.update(|window, _| {
+            scroll.set_offset(gpui::point(Pixels::ZERO, Pixels::ZERO));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, Pixels::ZERO);
+        cx.update(|window, _| window.focus_prev());
+        cx.run_until_parked();
+        assert!(scroll.offset().y < last_radio);
+        assert!(scroll.offset().y > -scroll.max_offset().height);
     }
 }

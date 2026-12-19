@@ -31,7 +31,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::components::control_label::{ControlLabelLayout, ControlLabelSize};
+use crate::components::control_label::{ControlLabelLayout, ControlLabelSize, LabelFocus};
 use crate::components::overlay::{OverlayEasing, OverlayMotion};
 use crate::styling::{ColorMotion, keyboard_focus_ring, keyed_focus_handle, pointer_focus};
 use crate::theme::{ActiveTheme, direction};
@@ -190,6 +190,7 @@ impl Radio {
 }
 
 struct IndicatorMotion {
+    label_focus: LabelFocus,
     background: ColorMotion,
     opacity: OverlayMotion,
     scale: OverlayMotion,
@@ -236,6 +237,7 @@ impl RenderOnce for Radio {
             })
         });
         let motion = window.use_keyed_state(element_id.clone(), cx, |_, _| IndicatorMotion {
+            label_focus: LabelFocus::default(),
             background: ColorMotion::default(),
             opacity: OverlayMotion::settled(checked),
             scale: OverlayMotion::settled(checked),
@@ -365,7 +367,11 @@ impl RenderOnce for Radio {
             root = root.child(layout.text(disabled).child(label));
         }
 
-        let mut root = root.id(element_id);
+        let mut root = motion
+            .read(cx)
+            .label_focus
+            .reveal(root, focus_handle.as_ref(), window, cx)
+            .id(element_id);
         if let Some(focus_for_click) = focus_handle {
             let handler = on_change;
             root = root
