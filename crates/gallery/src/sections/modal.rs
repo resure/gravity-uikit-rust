@@ -354,10 +354,21 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
     window.use_keyed_state("modal-default-story", cx, |_, cx| ModalStories::new(cx))
 }
 
-fn story_paragraphs() -> impl Iterator<Item = gpui::Div> {
-    include_str!("../../../../assets/gravity/modal-story-paragraphs.txt")
-        .lines()
-        .map(|paragraph| div().p(px(10.0)).child(Text::new(paragraph)))
+#[derive(IntoElement)]
+struct StoryParagraphs;
+
+impl RenderOnce for StoryParagraphs {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .debug_selector(|| "large-modal-body".into())
+            .children(
+                include_str!("../../../../assets/gravity/modal-story-paragraphs.txt")
+                    .lines()
+                    .map(|paragraph| div().p(px(10.0)).child(Text::new(paragraph))),
+            )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -495,7 +506,7 @@ impl ModalStories {
             ModalPreview::Small => modal.child(simple_content()),
             ModalPreview::Large => modal
                 .width(width)
-                .children(story_paragraphs()),
+                .child(StoryParagraphs),
             ModalPreview::Toast => modal.child(padded_content(width).child(
                 Button::new("modal-story-create-toast")
                     .label("Create toast")
@@ -619,28 +630,77 @@ fn modal_settings_resize_and_close(cx: &mut gpui::TestAppContext) {
 }
 
 #[cfg(test)]
+fn settle_modal(cx: &mut gpui::VisualTestContext) {
+    cx.run_until_parked();
+    for _ in 0..3 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
+
+#[cfg(test)]
 #[gpui::test]
 fn modal_previews_dismiss_on_escape(cx: &mut gpui::TestAppContext) {
     cx.update(gravity_uikit::init);
     let (page, cx) = cx.add_window_view(|_, cx| ModalStories::new(cx));
     cx.simulate_resize(gpui::size(px(320.), px(530.)));
-    let settle = |cx: &mut gpui::VisualTestContext| {
-        cx.run_until_parked();
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(200));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-    };
     for preview in ModalStories::ALL {
         cx.update(|_, cx| page.update(cx, |page, cx| page.open(preview, cx)));
-        settle(cx);
+        settle_modal(cx);
         assert!(cx.read(|cx| page.read(cx).active == Some(preview)));
         cx.simulate_keystrokes("escape");
-        settle(cx);
+        settle_modal(cx);
         assert!(
             cx.read(|cx| page.read(cx).active.is_none() && page.read(cx).timer.is_none()),
             "{}",
             preview.label()
         );
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+#[ignore]
+fn modal_closed_cost(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (page, cx) = cx.add_window_view(|_, cx| ModalStories::new(cx));
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            let mut samples = Vec::new();
+            for _ in 0..501 {
+                let start = std::time::Instant::now();
+                std::hint::black_box(page.render(window, cx));
+                samples.push(start.elapsed());
+            }
+            samples.sort();
+            eprintln!("closed median {:?} p95 {:?}", samples[250], samples[475]);
+        })
+    });
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn modal_large_story_scrolls_to_both_edges(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (page, cx) = cx.add_window_view(|_, cx| ModalStories::new(cx));
+    cx.simulate_resize(gpui::size(px(320.), px(530.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("large-modal-body").is_none());
+    cx.update(|_, cx| page.update(cx, |page, cx| page.open(ModalPreview::Large, cx)));
+    cx.run_until_parked();
+    settle_modal(cx);
+    let body = cx.debug_bounds("large-modal-body").unwrap();
+    assert_eq!(body.top(), px(20.));
+    assert!(body.bottom() > px(530.));
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("large-modal-body").unwrap().bottom(),
+        px(510.)
+    );
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("large-modal-body").unwrap(), body);
 }
