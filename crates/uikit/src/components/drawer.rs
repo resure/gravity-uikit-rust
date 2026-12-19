@@ -28,11 +28,7 @@
 //! * Browser ARIA attributes have no GPUI equivalent.
 //! * `disableLayer` is irrelevant (there is no layer manager).
 
-use std::{
-    fmt,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{fmt, rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, Entity,
@@ -43,8 +39,8 @@ use gpui::{
 
 use crate::components::overlay::{
     FloatingMotion, InlineLayer, LayerFocus, OverlayEasing, OverlayFocusOptions, OverlayScope,
-    OverlayTransition, TransitionHandler, is_escape, layer, overlay_is_hidden, sync_overlay_focus,
-    window_layer, with_hidden_overlay,
+    OverlayTransition, TransitionHandler, is_escape, layer, overlay_is_hidden,
+    prefers_reduced_motion, sync_overlay_focus, window_layer, with_hidden_overlay,
 };
 use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
 use crate::components::scrollbar::focused_two_axis_scroll_on_key;
@@ -462,11 +458,11 @@ impl RenderOnce for Drawer {
             window.use_keyed_state(ElementId::Name(format!("{id}-slide").into()), cx, |_, _| {
                 FloatingMotion::default()
             });
-        let frame = motion.update(cx, |motion, _| {
+        let frame = motion.update(cx, |motion, cx| {
             motion.update(
                 open,
                 !hidden_by_ancestor && !disable_transition && (open || !children.is_empty()),
-                Instant::now(),
+                cx.background_executor().now(),
                 SLIDE_DURATION,
                 OverlayEasing::Ease,
             )
@@ -653,8 +649,11 @@ impl RenderOnce for Drawer {
             content_size = content_size.min((extent - gutter).max(px(0.0)));
         }
         let panel_size = content_size + gutter;
+        let fade_panel = progress < 1.0 && prefers_reduced_motion(cx);
         // Drawer.scss uses the placement class for the translation sign in both directions.
-        let offset = if edge == placement {
+        let offset = if fade_panel {
+            Pixels::ZERO
+        } else if edge == placement {
             panel_size * (progress - 1.0)
         } else {
             panel_size * (1.0 - progress)
@@ -663,6 +662,7 @@ impl RenderOnce for Drawer {
             .id(ElementId::Name(format!("{id}-panel").into()))
             .absolute()
             .bg(panel_background)
+            .when(fade_panel, |panel| panel.opacity(progress))
             .occlude()
             .flex()
             .flex_col()
@@ -885,6 +885,57 @@ impl Element for ContainedDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn drawer_reduced_motion_keeps_the_panel_in_place(cx: &mut gpui::TestAppContext) {
+        struct Page(bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Drawer::new("animated")
+                        .open(self.0)
+                        .size(px(240.))
+                        .child(div().size_full().debug_selector(|| "panel-content".into())),
+                )
+            }
+        }
+        cx.update(crate::init);
+        for preference in [
+            crate::MotionPreference::Full,
+            crate::MotionPreference::Reduced,
+        ] {
+            cx.update(|cx| crate::set_motion_preference(cx, preference));
+            let (page, cx) = cx.add_window_view(|_, _| Page(true));
+            cx.run_until_parked();
+            let frame = |cx: &mut gpui::VisualTestContext, ms| {
+                cx.executor().advance_clock(Duration::from_millis(ms));
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+            };
+            frame(cx, 0);
+            frame(cx, 100);
+            let entering = cx.debug_bounds("panel-content").unwrap().left();
+            frame(cx, 210);
+            assert_eq!(cx.debug_bounds("panel-content").unwrap().left(), px(0.));
+            cx.update(|_, cx| {
+                page.update(cx, |page, cx| {
+                    page.0 = false;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            frame(cx, 100);
+            let leaving = cx.debug_bounds("panel-content").unwrap().left();
+            for x in [entering, leaving] {
+                if preference == crate::MotionPreference::Reduced {
+                    assert_eq!(x, px(0.));
+                } else {
+                    assert!(x > px(-240.) && x < px(0.), "{x:?}");
+                }
+            }
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
