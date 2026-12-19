@@ -38,9 +38,10 @@ use gpui::{
 };
 
 use crate::components::overlay::{
-    FloatingMotion, InlineLayer, LayerFocus, OverlayEasing, OverlayFocusOptions, OverlayScope,
-    OverlayTransition, TransitionHandler, is_escape, layer, overlay_is_hidden,
-    prefers_reduced_motion, sync_overlay_focus, window_layer, with_hidden_overlay,
+    FloatingMotion, InlineLayer, LayerFocus, OverlayEasing, OverlayFocusOptions,
+    OverlayFocusReturn, OverlayScope, OverlayTransition, TransitionHandler, is_escape, layer,
+    overlay_is_hidden, prefers_reduced_motion, sync_overlay_focus, window_layer,
+    with_hidden_overlay,
 };
 use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
 use crate::components::scrollbar::focused_two_axis_scroll_on_key;
@@ -224,6 +225,8 @@ pub struct Drawer {
     hide_veil: bool,
     trap_focus: bool,
     initial_focus: Option<FocusHandle>,
+    return_focus: OverlayFocusReturn,
+    accessibility_label: Option<gpui::SharedString>,
     keep_mounted: bool,
     disable_transition: bool,
     on_transition: Option<TransitionHandler>,
@@ -264,6 +267,8 @@ impl Drawer {
             hide_veil: false,
             trap_focus: true,
             initial_focus: None,
+            return_focus: OverlayFocusReturn::Previous,
+            accessibility_label: None,
             keep_mounted: false,
             disable_transition: false,
             on_transition: None,
@@ -277,6 +282,21 @@ impl Drawer {
     /// Controlled visibility (Gravity `open`).
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn return_focus(mut self, handle: FocusHandle) -> Self {
+        self.return_focus = OverlayFocusReturn::Target(handle);
+        self
+    }
+
+    pub fn restore_focus(mut self, enabled: bool) -> Self {
+        self.return_focus = OverlayFocusReturn::restore_previous(enabled);
         self
     }
 
@@ -437,6 +457,8 @@ impl RenderOnce for Drawer {
             hide_veil,
             trap_focus,
             initial_focus,
+            return_focus,
+            accessibility_label,
             keep_mounted,
             disable_transition,
             on_transition,
@@ -456,7 +478,7 @@ impl RenderOnce for Drawer {
             OverlayFocusOptions {
                 trap: trap_focus,
                 initial: initial_focus,
-                ..OverlayFocusOptions::default()
+                return_to: return_focus,
             },
             window,
             cx,
@@ -662,7 +684,15 @@ impl RenderOnce for Drawer {
             .flex()
             .flex_col()
             .when(hide_veil, |panel| panel.shadow(shadow))
-            .when(open, |panel| panel.track_focus(&focus.surface))
+            .when(open, |panel| {
+                panel
+                    .track_focus(&focus.surface)
+                    .role(gpui::Role::Dialog)
+                    .when_some(accessibility_label, |panel, label| panel.aria_label(label))
+                    .when(trap_focus, |panel| {
+                        panel.a11y_synthetic_children(|tree| tree.parent_node().set_modal())
+                    })
+            })
             .when(!open, |panel| {
                 panel
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
@@ -912,6 +942,84 @@ impl Element for ContainedDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn drawer_dialog_name_and_focus_return(cx: &mut gpui::TestAppContext) {
+        struct Page {
+            launcher: FocusHandle,
+            target: FocusHandle,
+            policy: Option<bool>,
+            open: bool,
+        }
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let page = cx.entity();
+                let drawer = Drawer::new("settings")
+                    .accessibility_label("Account settings")
+                    .open(self.open)
+                    .keep_mounted(true)
+                    .disable_transition(true)
+                    .trap_focus(self.policy != Some(false))
+                    .on_close(move |_, cx| {
+                        page.update(cx, |page, cx| {
+                            page.open = false;
+                            cx.notify();
+                        })
+                    });
+                let drawer = match self.policy {
+                    None => drawer.return_focus(self.target.clone()),
+                    Some(enabled) => drawer.restore_focus(enabled),
+                };
+                div()
+                    .child(div().track_focus(&self.launcher))
+                    .child(div().track_focus(&self.target))
+                    .child(drawer.child(div().child("Settings")))
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, cx| Page {
+            launcher: cx.focus_handle(),
+            target: cx.focus_handle(),
+            policy: None,
+            open: false,
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        for policy in [None, Some(true), Some(false)] {
+            cx.update(|window, cx| {
+                page.update(cx, |page, cx| {
+                    window.focus(&page.launcher, cx);
+                    page.policy = policy;
+                    page.open = true;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            assert!(tree.contains(r#""role": "Dialog""#));
+            assert!(tree.contains(r#""label": "Account settings""#));
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let page = page.read(cx);
+                assert!(!page.open);
+                assert!(
+                    !window
+                        .debug_a11y_tree_json()
+                        .unwrap()
+                        .contains(r#""role": "Dialog""#)
+                );
+                match policy {
+                    None => assert!(page.target.is_focused(window)),
+                    Some(true) => assert!(page.launcher.is_focused(window)),
+                    Some(false) => assert!(window.focused(cx).is_none()),
+                }
+            });
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

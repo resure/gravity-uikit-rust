@@ -956,6 +956,7 @@ impl Render for Gallery {
                 let close = cx.weak_entity();
                 gallery.child(
                     Drawer::new("gallery-narrow-navigation")
+                        .accessibility_label("Component navigation")
                         .open(compact && self.navigation_open)
                         .placement(DrawerPlacement::Left)
                         .size(px(SIDEBAR_WIDTH))

@@ -153,6 +153,14 @@ impl DrawerStory {
     fn drawer(&self, cx: &Context<Self>) -> Drawer {
         let close = cx.weak_entity();
         Drawer::new("example-drawer")
+            .accessibility_label(match self.story {
+                Story::DisableTransition => "Drawer transitions",
+                Story::DisablePortal => "Drawer placement",
+                Story::HideVeil => "Drawer backdrop",
+                Story::Resizable => "Resizable drawer",
+                Story::InitialAutoFocus => "Auto Focus Example",
+                Story::Default | Story::ContentOverflow => "Drawer",
+            })
             .open(self.open)
             .placement(self.placement)
             .on_close(move |_, cx| {
@@ -166,6 +174,7 @@ impl DrawerStory {
     fn default_drawer(&self) -> Div {
         div().child(
             Drawer::new("example-drawer")
+                .accessibility_label("Drawer")
                 .open(true)
                 .scrollable(true)
                 .child(
@@ -181,6 +190,7 @@ impl DrawerStory {
     fn content_overflow(&self) -> Div {
         div().child(
             Drawer::new("example-drawer")
+                .accessibility_label("Scrollable drawer")
                 .open(true)
                 .placement(DrawerPlacement::Right)
                 .scrollable(true)
@@ -573,6 +583,7 @@ impl Render for DrawerDemo {
             )
             .child(
                 Drawer::new("gallery-drawer")
+                    .accessibility_label("Drawer")
                     .open(self.open)
                     .placement(self.placement)
                     .size(self.size)
