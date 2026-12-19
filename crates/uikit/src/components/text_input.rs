@@ -117,6 +117,8 @@ actions!(
         SelectWordLeft,
         SelectWordRight,
         DeleteWordBackward,
+        DeleteWordForward,
+        DeleteLineBackward,
         Up,
         Down,
         SelectUp,
@@ -173,7 +175,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-alt-left", SelectWordLeft, context),
         KeyBinding::new("shift-alt-right", SelectWordRight, context),
         KeyBinding::new("alt-backspace", DeleteWordBackward, context),
-        KeyBinding::new("cmd-backspace", DeleteWordBackward, context),
+        KeyBinding::new("alt-delete", DeleteWordForward, context),
+        KeyBinding::new("cmd-backspace", DeleteLineBackward, context),
         KeyBinding::new("up", Up, context),
         KeyBinding::new("down", Down, context),
         KeyBinding::new("shift-up", SelectUp, context),
@@ -750,6 +753,7 @@ impl EditBuffer {
             DeleteDirection::Backward => previous_boundary(&self.text, cursor)..cursor,
             DeleteDirection::Forward => cursor..next_boundary(&self.text, cursor),
             DeleteDirection::WordBackward => previous_word_boundary(&self.text, cursor)..cursor,
+            DeleteDirection::WordForward => cursor..next_word_boundary(&self.text, cursor),
         }
     }
 
@@ -835,6 +839,7 @@ enum DeleteDirection {
     Backward,
     Forward,
     WordBackward,
+    WordForward,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -849,7 +854,8 @@ enum EditKind {
 impl EditKind {
     fn can_follow(self, open: Self) -> bool {
         match self {
-            Self::Atomic | Self::Delete(DeleteDirection::WordBackward) => false,
+            Self::Atomic
+            | Self::Delete(DeleteDirection::WordBackward | DeleteDirection::WordForward) => false,
             Self::Composition | Self::Delete(DeleteDirection::Backward) => self == open,
             _ => open != Self::Composition,
         }
@@ -2489,6 +2495,9 @@ impl TextInputState {
     }
 
     fn visual_line_range(&self, offset: usize) -> Range<usize> {
+        if !self.config.multiline {
+            return 0..self.edit.text.len();
+        }
         match self.last_layout.as_ref() {
             Some(layout) => {
                 layout.visual_line_range(self.display_offset(offset), self.caret_affinity)
@@ -3965,6 +3974,8 @@ impl Render for TextInputState {
             .on_action(cx.listener(Self::on_select_word_left))
             .on_action(cx.listener(Self::on_select_word_right))
             .on_action(cx.listener(Self::on_delete_word_backward))
+            .on_action(cx.listener(Self::on_delete_word_forward))
+            .on_action(cx.listener(Self::on_delete_line_backward))
             .on_action(cx.listener(Self::on_up))
             .on_action(cx.listener(Self::on_down))
             .on_action(cx.listener(Self::on_select_up))
@@ -4069,6 +4080,36 @@ impl TextInputState {
         cx: &mut Context<Self>,
     ) {
         self.delete(DeleteDirection::WordBackward, window, cx);
+    }
+
+    fn on_delete_word_forward(
+        &mut self,
+        _: &DeleteWordForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete(DeleteDirection::WordForward, window, cx);
+    }
+
+    fn on_delete_line_backward(
+        &mut self,
+        _: &DeleteLineBackward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editable() {
+            return;
+        }
+        self.end_composition(cx);
+        let cursor = self.edit.cursor();
+        let range = if self.edit.has_selection() {
+            self.edit.selection.clone()
+        } else {
+            self.visual_line_range(cursor).start..cursor
+        };
+        if !range.is_empty() {
+            self.splice("", range, None, EditKind::Atomic, window, cx);
+        }
     }
 
     fn on_up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
@@ -5222,6 +5263,61 @@ impl PasswordInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn keyboard_edit_selection_and_undo(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let state = TextInputState::new(cx, "before 🦀 after");
+            state.focus(window);
+            state
+        });
+        cx.simulate_keystrokes("alt-left left shift-left cmd-backspace");
+        cx.update(|_, cx| assert_eq!(input.read(cx).value(), "before  after"));
+        cx.simulate_keystrokes("cmd-z");
+        cx.update(|_, cx| {
+            let state = input.read(cx);
+            assert_eq!(state.value(), "before 🦀 after");
+            assert_eq!(state.edit.selected_text(), "🦀");
+        });
+    }
+
+    #[gpui::test]
+    fn keyboard_edit_masked_end(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut state = TextInputState::new(cx, "🦀🦀");
+            state.config.password = true;
+            state.focus(window);
+            state
+        });
+        cx.simulate_keystrokes("home shift-end");
+        cx.update(|_, cx| assert_eq!(input.read(cx).edit.selection, 0..8));
+    }
+
+    #[gpui::test]
+    fn keyboard_edit_line_and_word(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut state = TextInputState::new(cx, "first\nnext two words");
+            state.config.multiline = true;
+            state.focus(window);
+            state
+        });
+        cx.simulate_keystrokes("alt-left cmd-backspace");
+        cx.update(|_, cx| assert_eq!(input.read(cx).value(), "first\nwords"));
+        cx.simulate_keystrokes("alt-delete");
+        cx.update(|_, cx| assert_eq!(input.read(cx).value(), "first\n"));
+    }
 
     fn buffer(text: &str) -> EditBuffer {
         EditBuffer::new(text)

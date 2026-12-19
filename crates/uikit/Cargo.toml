@@ -10,3 +10,6 @@ description = "Gravity UI design system components for GPUI (Rust desktop apps)"
 gpui.workspace = true
 lyon = "1"
 unicode-bidi = "0.3"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
