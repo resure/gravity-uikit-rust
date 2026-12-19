@@ -53,33 +53,6 @@ impl ControlLabelSize {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct LabelFocus(std::cell::Cell<bool>);
-
-impl LabelFocus {
-    pub(crate) fn reveal(
-        &self,
-        row: Div,
-        focus: Option<&gpui::FocusHandle>,
-        window: &Window,
-        cx: &App,
-    ) -> Div {
-        let focused =
-            focus.is_some_and(|handle| crate::styling::keyboard_focus_visible(handle, window, cx));
-        if self.0.replace(focused) || !focused {
-            return row;
-        }
-        row.relative().child(
-            gpui::canvas(
-                |bounds, window, _| window.request_autoscroll(bounds),
-                |_, (), _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-    }
-}
-
 pub(crate) struct ControlLabelLayout {
     text_metrics: TextMetrics,
     pub(crate) indicator_top: Pixels,

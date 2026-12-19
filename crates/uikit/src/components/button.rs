@@ -961,6 +961,7 @@ enum PressSource {
 
 #[derive(Default)]
 struct ButtonMotion {
+    focus_reveal: crate::styling::FocusReveal,
     hovered: bool,
     background: ColorMotion,
     text: ColorMotion,
@@ -1312,6 +1313,10 @@ impl RenderOnce for Button {
         if remove_right {
             root = root.border_r_0();
         }
+        root = motion
+            .read(cx)
+            .focus_reveal
+            .reveal(root, focus_handle.as_ref(), window, cx);
         if let Some(focus_handle) = focus_handle.as_ref() {
             root = root.track_focus(focus_handle);
             root = if styled_focus {

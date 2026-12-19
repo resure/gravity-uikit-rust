@@ -365,6 +365,50 @@ fn reveal_axis(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels 
 mod tests {
     use super::*;
 
+    struct Actions(ScrollHandle, gpui::FocusHandle);
+
+    impl Render for Actions {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            ScrollContainer::new("actions")
+                .height(px(80.0))
+                .with_scroll_handle(self.0.clone())
+                .child(div().h(px(160.0)).flex_shrink_0())
+                .child(crate::Button::new("save").label("Save"))
+                .child(div().h(px(160.0)).flex_shrink_0())
+                .child(
+                    crate::Link::new("help")
+                        .with_focus_handle(self.1.clone())
+                        .child("Help"),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn reveal_action_controls(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, cx| Actions(scroll.clone(), cx.focus_handle()));
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.focus_next());
+            cx.run_until_parked();
+        };
+        tab(cx);
+        tab(cx);
+        assert!(scroll.offset().y <= px(-80.0));
+        tab(cx);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        cx.update(|window, _| {
+            scroll.set_offset(Point::default());
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, Pixels::ZERO);
+        cx.update(|window, _| window.focus_prev());
+        cx.run_until_parked();
+        assert!(scroll.offset().y <= px(-80.0));
+        assert!(scroll.offset().y > -scroll.max_offset().height);
+    }
+
     #[test]
     fn reveal_nearest_edge_only_when_needed() {
         let delta = |start, end| reveal_axis(px(start), px(end), px(20.0), px(120.0));

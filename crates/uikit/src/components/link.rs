@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::selectable_text::{is_link_activation, selectable_plain_text};
-use crate::styling::{keyboard_focus_ring, keyed_focus_handle};
+use crate::styling::{FocusReveal, keyboard_focus_ring};
 use crate::theme::{ActiveTheme, Theme, direction};
 
 /// The colour of a link, mirroring Gravity's `view` prop.
@@ -184,10 +184,17 @@ impl RenderOnce for Link {
         } = self;
 
         let element_id = ElementId::Name(id.clone());
-        let focus_handle = focusable.then(|| {
-            focus_handle
-                .unwrap_or_else(|| keyed_focus_handle(element_id.clone(), window, cx).0)
-                .tab_stop(true)
+        let state = focusable.then(|| {
+            window.use_keyed_state(element_id.clone(), cx, |_, cx| {
+                (cx.focus_handle(), FocusReveal::default())
+            })
+        });
+        let focus = state.as_ref().map(|state| {
+            let (default_focus, reveal) = state.read(cx);
+            let handle = focus_handle
+                .unwrap_or_else(|| default_focus.clone())
+                .tab_stop(true);
+            (handle, reveal)
         });
         let theme = cx.theme();
         let (rest, hover) = view.colors(theme, visitable && visited);
@@ -217,7 +224,7 @@ impl RenderOnce for Link {
             .rounded(px(2.0))
             .text_color(rest)
             .cursor_pointer()
-            .when_some(focus_handle.as_ref(), |link, focus| link.track_focus(focus))
+            .when_some(focus.as_ref(), |link, (handle, _)| link.track_focus(handle))
             .hover(move |style| style.text_color(hover))
             .children(children);
 
@@ -239,8 +246,9 @@ impl RenderOnce for Link {
                 }
             });
         }
-        root.when_some(focus_handle, |root, focus| {
-            keyboard_focus_ring(root, &focus, theme.color.line_focus, px(1.0), window, cx)
+        root.when_some(focus, |root, (handle, reveal)| {
+            let root = reveal.reveal(root, Some(&handle), window, cx);
+            keyboard_focus_ring(root, &handle, theme.color.line_focus, px(1.0), window, cx)
         })
     }
 }

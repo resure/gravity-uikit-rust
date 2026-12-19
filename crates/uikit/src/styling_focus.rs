@@ -62,6 +62,32 @@ pub fn keyboard_focus_visible(focus: &FocusHandle, window: &Window, cx: &App) ->
             .is_some_and(|focus| focus.0.contains(&window.window_handle().window_id()))
 }
 
+#[derive(Default)]
+pub(crate) struct FocusReveal(std::cell::Cell<bool>);
+
+impl FocusReveal {
+    pub(crate) fn reveal<T: ParentElement + Styled>(
+        &self,
+        element: T,
+        focus: Option<&FocusHandle>,
+        window: &Window,
+        cx: &App,
+    ) -> T {
+        let focused = focus.is_some_and(|handle| keyboard_focus_visible(handle, window, cx));
+        if self.0.replace(focused) || !focused {
+            return element;
+        }
+        element.relative().child(
+            canvas(
+                |bounds, window, _| window.request_autoscroll(bounds),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+}
+
 pub fn keyboard_focus_ring<T>(
     element: T,
     focus: &FocusHandle,

@@ -33,10 +33,10 @@ use gpui::{
     Styled, Window, canvas, div, point, prelude::*, px,
 };
 
-use crate::components::control_label::{ControlLabelLayout, ControlLabelSize, LabelFocus};
+use crate::components::control_label::{ControlLabelLayout, ControlLabelSize};
 use crate::components::overlay::{OverlayEasing, OverlayMotion};
 use crate::styling::{
-    ColorMotion, keyboard_focus_ring, keyed_focus_handle, pointer_focus, with_alpha,
+    ColorMotion, FocusReveal, keyboard_focus_ring, keyed_focus_handle, pointer_focus, with_alpha,
 };
 use crate::theme::{ActiveTheme, direction};
 use crate::typography::TextVariant;
@@ -230,7 +230,7 @@ impl Checkbox {
 }
 
 struct CheckboxMotion {
-    label_focus: LabelFocus,
+    focus_reveal: FocusReveal,
     hovered: bool,
     space_pressed: bool,
     background: ColorMotion,
@@ -241,7 +241,7 @@ struct CheckboxMotion {
 impl CheckboxMotion {
     fn new(selected: bool) -> Self {
         Self {
-            label_focus: LabelFocus::default(),
+            focus_reveal: FocusReveal::default(),
             hovered: false,
             space_pressed: false,
             background: ColorMotion::default(),
@@ -422,7 +422,7 @@ impl RenderOnce for Checkbox {
 
         let mut root = motion
             .read(cx)
-            .label_focus
+            .focus_reveal
             .reveal(root, enabled.then_some(&focus_handle), window, cx)
             .id(element_id);
         if enabled {
