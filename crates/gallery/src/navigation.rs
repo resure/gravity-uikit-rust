@@ -1,4 +1,4 @@
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::LazyLock};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::LazyLock};
 
 use gpui::{
     AnyElement, Context, ElementId, FocusHandle, Focusable, HighlightStyle, Hsla, ImageSource,
@@ -235,11 +235,18 @@ struct SearchHit {
     example: Option<sections::ExampleInfo>,
 }
 
+impl SearchHit {
+    fn title(&self) -> &'static str {
+        self.example.map_or("Docs", |example| example.title)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SearchCache {
     query: String,
     hits: Rc<[SearchHit]>,
     geometry: Rc<RefCell<Option<Rc<SearchGeometry>>>>,
+    heights: Rc<RefCell<HashMap<&'static str, Pixels>>>,
 }
 
 impl SearchCache {
@@ -274,15 +281,17 @@ impl SearchGeometry {
         hits: Rc<[SearchHit]>,
         style: SearchLayoutStyle,
         scroll: &ScrollHandle,
+        heights: &mut HashMap<&'static str, Pixels>,
     ) -> Option<Self> {
         let mut edges = Vec::with_capacity(hits.len() + 1);
         edges.push(Pixels::ZERO);
         let mut end = Pixels::ZERO;
-        for index in 0..hits.len() {
+        for (index, hit) in hits.iter().enumerate() {
             let height = scroll.bounds_for_item(index)?.size.height;
             if height <= Pixels::ZERO {
                 return None;
             }
+            heights.insert(hit.title(), height);
             end += height;
             edges.push(end);
         }
@@ -948,14 +957,25 @@ impl Gallery {
         items: impl Iterator<Item = SearchHit>,
         query: &str,
         mounted: Option<&MountedSearchRows>,
+        reuse_below: Option<Pixels>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let (match_color, selected, hovered) = theme_control::search_colors(theme.mode);
+        let heights = self.search_cache.heights.borrow();
+        let mut earliest_top = Pixels::ZERO;
         items
             .enumerate()
             .map(|(index, hit)| {
-                if let Some(height) = mounted.and_then(|rows| rows.placeholder_height(index)) {
+                let placeholder = if let Some(bottom) = reuse_below {
+                    let height = heights.get(hit.title()).copied();
+                    let offscreen = earliest_top >= bottom;
+                    earliest_top += height.unwrap_or(Pixels::ZERO);
+                    height.filter(|_| offscreen)
+                } else {
+                    mounted.and_then(|rows| rows.placeholder_height(index))
+                };
+                if let Some(height) = placeholder {
                     return div().h(height).flex_shrink_0().into_any_element();
                 }
                 let item = hit.section;
@@ -1035,12 +1055,7 @@ impl Gallery {
                                     .text_variant(TextVariant::BodyShort, &theme)
                                     .text_size(px(14.0))
                                     .child(result_path(
-                                        hit.example
-                                            .map_or(
-                                                if recent { item.title } else { "Docs" },
-                                                |example| example.title,
-                                            )
-                                            .to_owned(),
+                                        if recent { item.title } else { hit.title() }.to_owned(),
                                         query,
                                         match_color.into(),
                                     )),
@@ -1175,15 +1190,19 @@ impl Gallery {
                 caption_family: theme.text_font_family(TextVariant::Caption2),
             });
         let layout = layout_style.as_ref().and_then(|style| {
-            self.search_cache
-                .geometry
-                .borrow()
+            let geometry = self.search_cache.geometry.borrow();
+            if !geometry
+                .as_ref()
+                .is_some_and(|geometry| geometry.style == *style)
+            {
+                self.search_cache.heights.borrow_mut().clear();
+                return None;
+            }
+            geometry
                 .as_ref()
                 .filter(|geometry| {
-                    geometry.style == *style
-                        && hits
-                            .as_ref()
-                            .is_some_and(|hits| Rc::ptr_eq(&geometry.hits, hits))
+                    hits.as_ref()
+                        .is_some_and(|hits| Rc::ptr_eq(&geometry.hits, hits))
                 })
                 .cloned()
         });
@@ -1196,14 +1215,22 @@ impl Gallery {
             geometry.mount(scroll, window.viewport_size().height, self.search_cursor)
         });
         let measure = layout_style.filter(|_| mounted.is_none()).zip(hits.clone());
+        let reuse_below = (measure.is_some()
+            && self.search_cursor.is_none()
+            && scroll.offset().y == Pixels::ZERO)
+            .then(|| window.viewport_size().height + SEARCH_OVERSCAN);
         let mut entries = v_flex()
             .when_some(measure, |entries, (style, hits)| {
                 let geometry = self.search_cache.geometry.clone();
+                let heights = self.search_cache.heights.clone();
                 let scroll = scroll.clone();
                 entries.on_children_prepainted(move |_, _, _| {
-                    if let Some(new_geometry) =
-                        SearchGeometry::measure(hits.clone(), style.clone(), &scroll)
-                    {
+                    if let Some(new_geometry) = SearchGeometry::measure(
+                        hits.clone(),
+                        style.clone(),
+                        &scroll,
+                        &mut heights.borrow_mut(),
+                    ) {
                         *geometry.borrow_mut() = Some(Rc::new(new_geometry));
                     }
                 })
@@ -1274,6 +1301,7 @@ impl Gallery {
                 results.iter().copied(),
                 &query,
                 mounted.as_ref(),
+                reuse_below,
                 cx,
             ));
         }
@@ -1612,6 +1640,62 @@ mod tests {
             .into_iter()
             .map(|item| item.id)
             .collect()
+    }
+
+    #[gpui::test]
+    fn search_heights_survive_reordering_and_reset_on_resize(cx: &mut gpui::TestAppContext) {
+        cx.update(gravity_uikit::init);
+        cx.update(gravity_uikit::text_input::init);
+        let (gallery, cx) =
+            cx.add_window_view(|window, cx| Gallery::new(crate::Options::default(), window, cx));
+        cx.simulate_resize(gpui::size(px(1024.0), px(600.0)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        });
+        let edges = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                gallery
+                    .read(cx)
+                    .search_cache
+                    .geometry
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .edges
+                    .clone()
+            })
+        };
+        cx.simulate_keystrokes("t");
+        let initial = edges(cx);
+        cx.simulate_keystrokes("backspace e backspace t");
+        assert_eq!(edges(cx), initial);
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(gallery.read(cx).search_scroll.offset().y < px(-100.0)));
+        cx.simulate_resize(gpui::size(px(540.0), px(600.0)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                gallery
+                    .read(cx)
+                    .search_cache
+                    .geometry
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .style
+                    .compact
+            )
+        });
     }
 
     #[test]
