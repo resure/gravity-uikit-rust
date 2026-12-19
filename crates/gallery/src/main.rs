@@ -1256,6 +1256,8 @@ fn gallery_search_redraw(cx: &mut gpui::TestAppContext) {
                 let elapsed = start.elapsed();
                 samples.push(elapsed);
                 by_prefix[index].push(elapsed);
+            } else if index == 0 {
+                eprintln!("first search result layout {:?}", start.elapsed());
             }
         }
         cx.update(|_, cx| assert_eq!(gallery.read(cx).search.read(cx).value(), "textinput"));

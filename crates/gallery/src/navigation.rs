@@ -23,6 +23,43 @@ pub(super) const COMPACT_WIDTH: f32 = 600.0;
 const SEARCH_LAYOUT_THRESHOLD: usize = 64;
 const SEARCH_OVERSCAN: Pixels = px(96.0);
 
+const RESULT_ICON: Pixels = px(14.);
+const RESULT_ICON_TOP: Pixels = px(2.);
+const RESULT_PADDING: Pixels = px(7.);
+const RESULT_CAPTION: Pixels = px(12.);
+
+fn result_row() -> gpui::Div {
+    h_flex()
+        .flex_shrink_0()
+        .items_start()
+        .gap(px(6.))
+        .px(spacing::X2)
+        .py(RESULT_PADDING)
+}
+
+fn result_title(theme: &gravity_uikit::Theme) -> gpui::Div {
+    div()
+        .text_variant(TextVariant::BodyShort, theme)
+        .text_size(px(14.))
+}
+
+fn measure_result(title: &'static str, theme: &gravity_uikit::Theme) -> gpui::Div {
+    result_row()
+        .child(
+            div()
+                .flex_none()
+                .w(RESULT_ICON)
+                .h(RESULT_ICON + RESULT_ICON_TOP),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(result_title(theme).child(StyledText::new(title)))
+                .child(div().h(RESULT_CAPTION)),
+        )
+}
+
 fn tree_row() -> gpui::Div {
     h_flex()
         .min_h(px(28.0))
@@ -1001,15 +1038,20 @@ impl Gallery {
         items
             .enumerate()
             .map(|(index, hit)| {
-                let placeholder = if let Some(bottom) = reuse_below {
+                if let Some(bottom) = reuse_below {
                     let height = heights.get(hit.title()).copied();
                     let offscreen = earliest_top >= bottom;
-                    earliest_top += height.unwrap_or(Pixels::ZERO);
-                    height.filter(|_| offscreen)
-                } else {
-                    mounted.and_then(|rows| rows.placeholder_height(index))
-                };
-                if let Some(height) = placeholder {
+                    earliest_top +=
+                        height.unwrap_or(RESULT_ICON + RESULT_ICON_TOP + RESULT_PADDING * 2.);
+                    if offscreen {
+                        return match height {
+                            Some(height) => div().h(height).flex_shrink_0(),
+                            None => measure_result(hit.title(), &theme),
+                        }
+                        .into_any_element();
+                    }
+                } else if let Some(height) = mounted.and_then(|rows| rows.placeholder_height(index))
+                {
                     return div().h(height).flex_shrink_0().into_any_element();
                 }
                 let item = hit.section;
@@ -1033,13 +1075,8 @@ impl Gallery {
                     || ElementId::Name(item.id.into()),
                     |example| ElementId::Name(format!("{}-{}", item.id, example.id).into()),
                 );
-                h_flex()
+                result_row()
                     .id(id)
-                    .flex_shrink_0()
-                    .items_start()
-                    .gap(px(6.0))
-                    .px(spacing::X2)
-                    .py(px(7.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .when(self.search_cursor == Some(index), |row| row.bg(selected))
@@ -1065,7 +1102,7 @@ impl Gallery {
                         )
                     }))
                     .child(
-                        div().flex_shrink_0().mt(px(2.0)).child(
+                        div().flex_shrink_0().mt(RESULT_ICON_TOP).child(
                             if component {
                                 Icon::new(IconName::LayoutCells).color(theme.color.base_info_heavy)
                             } else if hit.example.is_some() {
@@ -1073,7 +1110,7 @@ impl Gallery {
                             } else {
                                 Icon::new(IconName::FileText).color(theme.color.text_warning_heavy)
                             }
-                            .size(px(14.0)),
+                            .size(RESULT_ICON),
                         ),
                     )
                     .child(
@@ -1081,26 +1118,23 @@ impl Gallery {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                div()
-                                    .text_variant(TextVariant::BodyShort, &theme)
-                                    .text_size(px(14.0))
-                                    .child(result_path(
-                                        if component || standalone {
-                                            item.title
-                                        } else {
-                                            hit.title()
-                                        }
-                                        .to_owned(),
-                                        query,
-                                        match_color.into(),
-                                    )),
+                                result_title(&theme).child(result_path(
+                                    if component || standalone {
+                                        item.title
+                                    } else {
+                                        hit.title()
+                                    }
+                                    .to_owned(),
+                                    query,
+                                    match_color.into(),
+                                )),
                             )
                             .child(
                                 div()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .text_variant(TextVariant::Caption2, &theme)
-                                    .line_height(px(12.0))
+                                    .line_height(RESULT_CAPTION)
                                     .child(result_path(path, query, match_color.into())),
                             ),
                     )
@@ -1827,6 +1861,19 @@ mod tests {
         };
         cx.simulate_keystrokes("t");
         let initial = edges(cx);
+        cx.update(|_, cx| {
+            gallery.update(cx, |gallery, cx| {
+                gallery.search_cache.geometry.borrow_mut().take();
+                gallery.search_cursor = Some(0);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            edges(cx),
+            initial,
+            "offscreen measurements must match fully rendered rows"
+        );
         cx.simulate_keystrokes("backspace e backspace t");
         assert_eq!(edges(cx), initial);
         cx.simulate_keystrokes("end");
