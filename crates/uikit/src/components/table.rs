@@ -559,17 +559,6 @@ impl RenderOnce for Table {
                     .read(cx)
                     .clone()
             });
-        let wrap = |table: gpui::Stateful<Div>| {
-            if let Some(scroll) = &scroll {
-                ScrollContainer::new(format!("{id}-viewport"))
-                    .axes(ScrollAxes::Horizontal)
-                    .with_scroll_handle(scroll.clone())
-                    .child(table)
-                    .into_any_element()
-            } else {
-                table.into_any_element()
-            }
-        };
         let surface: Hsla = theme.color.base_background.into();
         let minimum_width = columns
             .iter()
@@ -578,6 +567,24 @@ impl RenderOnce for Table {
         let fit_columns = fit_columns
             && !columns.is_empty()
             && columns.iter().all(|column| column.width.is_some());
+        let wrap = |table: gpui::Stateful<Div>| {
+            if minimum_width == Pixels::ZERO && scroll.is_none() {
+                return table.into_any_element();
+            }
+            div()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .child(
+                    ScrollContainer::new(format!("{id}-viewport"))
+                        .axes(ScrollAxes::Horizontal)
+                        .when_some(scroll.clone(), |container, handle| {
+                            container.with_scroll_handle(handle)
+                        })
+                        .child(table.when(fit_columns && rtl, |table| table.ml_auto())),
+                )
+                .into_any_element()
+        };
         let mut table = v_flex()
             .id(ElementId::Name(id.clone()))
             .font_family(theme.body_font())
@@ -818,6 +825,57 @@ impl RenderOnce for Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn wide_table_scrolls_horizontally_inside_vertical_page(cx: &mut gpui::TestAppContext) {
+        struct Page(ScrollHandle);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(200.)).child(
+                    ScrollContainer::new("page")
+                        .height(px(140.))
+                        .with_scroll_handle(self.0.clone())
+                        .child(
+                            Table::new("records")
+                                .columns([
+                                    TableColumn::new("Name").width(px(120.)),
+                                    TableColumn::new("Region").min_width(px(200.)),
+                                ])
+                                .row(TableRow::new("record").cells([
+                                    TableCell::text("Name"),
+                                    TableCell::element(
+                                        div().size(px(12.)).debug_selector(|| "region".into()),
+                                    ),
+                                ])),
+                        )
+                        .child(div().h(px(400.)).flex_none()),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let page = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Page(page.clone()));
+        cx.run_until_parked();
+        assert!(page.max_offset().y >= px(330.));
+        let start = cx.debug_bounds("region").unwrap().left();
+        let swipe = |cx: &mut gpui::VisualTestContext, x, y| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(30.), px(30.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+                touch_phase: gpui::TouchPhase::Started,
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        };
+        swipe(cx, -55., -1.);
+        assert_eq!(cx.debug_bounds("region").unwrap().left(), start - px(55.));
+        assert_eq!(page.offset().y, px(0.));
+        swipe(cx, -1., -20.);
+        assert_eq!(page.offset().y, px(-20.));
+        assert_eq!(cx.debug_bounds("region").unwrap().left(), start - px(55.));
+    }
 
     #[test]
     fn alignment_names_match_legacy_table_classes() {

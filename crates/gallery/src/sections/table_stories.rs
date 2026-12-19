@@ -12,7 +12,6 @@ use gravity_uikit::{
     TableColumnSetupWidth, TableRow,
 };
 
-use super::table_frame;
 use crate::sections::ExampleInfo;
 
 pub const EXAMPLES: &[ExampleInfo] = &[
@@ -449,7 +448,7 @@ fn adaptive() -> impl IntoElement {
             ),
         ]
         .map(|(id, flexible)| {
-            let table = plain_table(id, 2).columns(Column::ALL.into_iter().enumerate().map(
+            plain_table(id, 2).columns(Column::ALL.into_iter().enumerate().map(
                 |(index, column)| {
                     let width = px(column_width(column, index == 0, index == 5, false));
                     let column = data_column(column);
@@ -459,8 +458,7 @@ fn adaptive() -> impl IntoElement {
                         column.width(width)
                     }
                 },
-            ));
-            table_frame(id, table)
+            ))
         }),
     )
 }
@@ -809,7 +807,7 @@ fn actions_story(cx: &mut Context<StoryState>) -> impl IntoElement {
                 .gap(px(16.0))
                 .pt(px(12.0))
                 .child(Text::new(caption).variant(TextVariant::Subheader2))
-                .child(table_frame(id, table))
+                .child(table)
         }),
     )
 }
@@ -819,29 +817,19 @@ impl Render for StoryState {
         let close = cx.weak_entity();
         let apply = close.clone();
         let content = match self.story {
-            "default" => table_frame(
-                "legacy-default",
-                plain_table("legacy-default-table", PEOPLE.len()),
-            )
-            .into_any_element(),
-            "empty-default" | "empty-custom" => table_frame(
-                "legacy-empty",
-                plain_table("legacy-empty-table", 0).when(self.story == "empty-custom", |table| {
+            "default" => plain_table("legacy-default-table", PEOPLE.len()).into_any_element(),
+            "empty-default" | "empty-custom" => plain_table("legacy-empty-table", 0)
+                .when(self.story == "empty-custom", |table| {
                     table.empty_label(r"No data at all ¯\_(ツ)_/¯")
-                }),
-            )
-            .into_any_element(),
-            "row-interactive" => table_frame(
-                "legacy-interactive",
-                plain_table("legacy-interactive-table", PEOPLE.len()).rows(
-                    PEOPLE.iter().enumerate().map(|(index, person)| {
-                        TableRow::new(person.name)
-                            .interactive(true)
-                            .cells(Column::ALL.map(|column| person_cell(person, index, column)))
-                    }),
-                ),
-            )
-            .into_any_element(),
+                })
+                .into_any_element(),
+            "row-interactive" => plain_table("legacy-interactive-table", PEOPLE.len())
+                .rows(PEOPLE.iter().enumerate().map(|(index, person)| {
+                    TableRow::new(person.name)
+                        .interactive(true)
+                        .cells(Column::ALL.map(|column| person_cell(person, index, column)))
+                }))
+                .into_any_element(),
             "on-row-click" => {
                 let story = cx.weak_entity();
                 let alert = move |id: SharedString, _: &mut Window, cx: &mut App| {
@@ -852,27 +840,17 @@ impl Render for StoryState {
                         });
                     }
                 };
-                table_frame(
-                    "legacy-row-click",
-                    plain_table("legacy-row-click-table", PEOPLE.len())
-                        .on_row_click(alert.clone())
-                        .on_row_middle_click(alert),
-                )
-                .into_any_element()
+                plain_table("legacy-row-click-table", PEOPLE.len())
+                    .on_row_click(alert.clone())
+                    .on_row_middle_click(alert)
+                    .into_any_element()
             }
             "adaptive" => adaptive().into_any_element(),
             "hoc-with-table-actions" => actions_story(cx).into_any_element(),
-            "hoc-with-table-copy" => {
-                table_frame("legacy-copy", copy_table(&self.copy_focus, window, cx))
-                    .into_any_element()
-            }
-            "hoc-with-table-selection" => {
-                table_frame("legacy-selection", self.selection_table(cx)).into_any_element()
-            }
-            "hoc-with-table-sorting" => {
-                table_frame("legacy-sorting", self.sorting_table(cx)).into_any_element()
-            }
-            _ => table_frame("legacy-settings", self.settings_table(cx)).into_any_element(),
+            "hoc-with-table-copy" => copy_table(&self.copy_focus, window, cx).into_any_element(),
+            "hoc-with-table-selection" => self.selection_table(cx).into_any_element(),
+            "hoc-with-table-sorting" => self.sorting_table(cx).into_any_element(),
+            _ => self.settings_table(cx).into_any_element(),
         };
         v_flex()
             .w_full()

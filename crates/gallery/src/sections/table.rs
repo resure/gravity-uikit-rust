@@ -241,7 +241,7 @@ impl Render for TableDemo {
                     .child(caption(
                         "Selectable + striped + hover (custom element cells, disabled row)",
                     ))
-                    .child(table_frame("service-table-viewport", services)),
+                    .child(services),
             )
             .child(table_frame("table-variants-viewport", variants))
             .child(table_frame("table-text-overflow-viewport", text_overflow))
