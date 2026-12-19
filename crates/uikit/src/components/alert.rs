@@ -757,6 +757,10 @@ impl RenderOnce for Alert {
         }
 
         let content = v_flex()
+            .debug_selector(|| format!("alert-content-{}", self.id))
+            .when(horizontal && self.actions.is_some(), |content| {
+                content.flex_basis(message.font_size * 12.)
+            })
             .flex_grow_1()
             .flex_shrink(1.0)
             .min_w_0()
@@ -780,6 +784,7 @@ impl RenderOnce for Alert {
         });
         let mut main = if horizontal {
             h_flex()
+                .flex_wrap()
                 .when(rtl, |main| main.flex_row_reverse())
                 .justify_between()
                 .when(center, |main| main.items_center())
@@ -811,13 +816,16 @@ impl RenderOnce for Alert {
                     AlertView::Outlined => ButtonView::Normal,
                 };
                 main = main.child(
-                    row.mt(alignment.actions)
+                    row.min_w_0()
+                        .max_w_full()
+                        .mt(alignment.actions)
                         .gap(style.actions_gap.unwrap_or(px(12.0)))
                         .children(actions.into_iter().enumerate().map(|(index, action)| {
                             Button::new(format!("{}-action-{index}", self.id))
                                 .label(action.text)
                                 .view(action.view.unwrap_or(view))
                                 .width(action.width)
+                                .max_width_full()
                                 .size(size.action_button_size())
                                 .disabled(action.disabled)
                                 .when_some(action.handler, |button, handler| {
@@ -831,6 +839,8 @@ impl RenderOnce for Alert {
             Some(AlertActionsContent::Custom(element)) => {
                 main = main.child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
                         .mt(alignment.actions)
                         .when(rtl && !horizontal, |actions| {
                             // A reversed cross axis keeps auto-width actions stretched.
@@ -851,6 +861,7 @@ impl RenderOnce for Alert {
                     .size(px(18.0))
                     .color(theme.color.text_secondary),
             )
+            .accessibility_label("Close")
             .view(ButtonView::Flat)
             .size(size.close_button_size())
             .on_click(move |event, window, cx| handler(event, window, cx));
@@ -914,6 +925,51 @@ fn builtin_icon(theme: AlertTheme, view: AlertView) -> Option<IconName> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn horizontal_actions_wrap_before_the_message_is_squeezed(cx: &mut gpui::TestAppContext) {
+        struct Page(bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                Alert::new("notice")
+                    .layout(AlertLayout::Horizontal)
+                    .title("Where will you go, hero?")
+                    .message("Choose wisely: the end of the fairy tale depends on your decision")
+                    .actions([
+                        AlertAction::new("First action"),
+                        AlertAction::new("Second action"),
+                    ])
+                    .on_close(cx.listener(|page, _, _, _| page.0 = true))
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Page(false));
+        cx.simulate_accessibility_activation();
+        for width in [620., 264., 620., 216.] {
+            cx.simulate_resize(gpui::size(px(width), px(500.)));
+            cx.run_until_parked();
+            let content = cx.debug_bounds("alert-content-notice").unwrap();
+            let action = cx.debug_bounds("button-notice-action-0").unwrap();
+            let close = cx.debug_bounds("button-notice-close").unwrap();
+            assert!(close.right() <= px(width));
+            assert!(action.right() <= close.left());
+            if width < 300. {
+                assert!(action.top() >= content.bottom(), "{action:?} {content:?}");
+                assert!(content.size.width >= px(width - 100.));
+            } else {
+                assert!(action.left() >= content.right());
+            }
+        }
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(tree.contains(r#""label": "Close""#), "{tree}");
+        let close = cx.debug_bounds("button-notice-close").unwrap();
+        cx.simulate_click(close.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(page.read(cx).0));
+    }
 
     #[test]
     fn baseline_aligns_the_title_to_the_first_action_and_close_button() {
