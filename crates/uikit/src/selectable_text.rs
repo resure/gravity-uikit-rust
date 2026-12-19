@@ -181,6 +181,7 @@ struct Gesture {
     anchor: usize,
     end: usize,
     vertical_goal: Option<(usize, Pixels)>,
+    reveal_end: bool,
     press: Point<Pixels>,
     held: bool,
     selected: bool,
@@ -378,7 +379,7 @@ impl Geometry {
         }
     }
 
-    fn extend_vertical(&self, active: &mut Gesture, down: bool) {
+    fn endpoint(&self, active: &Gesture) -> Option<(usize, Pixels)> {
         let caret = |row: &Row| {
             row.cells.iter().find_map(|cell| {
                 if cell.range.end == active.end {
@@ -390,15 +391,21 @@ impl Geometry {
                 }
             })
         };
-        let current = active
+        active
             .vertical_goal
-            .filter(|(index, _)| self.rows.get(*index).and_then(caret).is_some())
+            .and_then(|(index, _)| self.rows.get(index).and_then(caret).map(|x| (index, x)))
             .or_else(|| {
                 self.rows
                     .iter()
                     .enumerate()
                     .find_map(|(index, row)| caret(row).map(|x| (index, x)))
-            });
+            })
+    }
+
+    fn extend_vertical(&self, active: &mut Gesture, down: bool) {
+        let current = self
+            .endpoint(active)
+            .map(|(index, x)| (index, active.vertical_goal.map_or(x, |(_, goal)| goal)));
         let target = current.and_then(|(index, x)| {
             let next = if down {
                 index + 1
@@ -653,12 +660,21 @@ impl SelectionPaint {
         };
         let state = window_selection(window, cx);
         {
-            let selection = state.borrow();
-            if selection
+            let mut selection = state.borrow_mut();
+            if let Some(active) = selection
                 .active
-                .as_ref()
-                .is_some_and(|active| active.owner == owner && active.selected)
+                .as_mut()
+                .filter(|active| active.owner == owner && active.selected)
             {
+                if std::mem::take(&mut active.reveal_end)
+                    && let Some((index, x)) = geometry.endpoint(active)
+                {
+                    let row = geometry.rows[index].bounds;
+                    window.request_autoscroll(Bounds::new(
+                        point(x, row.top()),
+                        size(px(1.), row.size.height),
+                    ));
+                }
                 window.set_focus_handle(&selection.focus, cx);
             }
         }
@@ -764,6 +780,7 @@ impl SelectionPaint {
                     end,
                     initial,
                     vertical_goal: None,
+                    reveal_end: false,
                     press: event.position,
                     held: true,
                     selected,
@@ -900,7 +917,9 @@ impl SelectionPaint {
                     window.refresh();
                 }
                 (_, key @ ("up" | "down")) if stroke.modifiers == Modifiers::shift() => {
+                    let previous = active.end;
                     geometry.extend_vertical(active, key == "down");
+                    active.reveal_end |= previous != active.end;
                     window.refresh();
                 }
                 (_, key @ ("left" | "right")) if stroke.modifiers.shift => {
@@ -922,7 +941,9 @@ impl SelectionPaint {
                         (true, true) => next_word_boundary,
                     };
                     active.vertical_goal = None;
-                    active.end = boundary(&text, active.end);
+                    let end = boundary(&text, active.end);
+                    active.reveal_end |= active.end != end;
+                    active.end = end;
                     window.refresh();
                 }
                 (_, "escape") if !stroke.modifiers.modified() => {
@@ -1324,6 +1345,85 @@ mod tests {
     }
 
     #[gpui::test]
+    fn keyboard_selection_reveals_long_lines_horizontally(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+        struct Page(gpui::ScrollHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(72.)).child(
+                    crate::ScrollContainer::new("code")
+                        .axes(crate::ScrollAxes::Horizontal)
+                        .with_scroll_handle(self.0.clone())
+                        .child(
+                            div().w(px(360.)).child(
+                                crate::Text::new("one two three four five six seven").nowrap(),
+                            ),
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Page(scroll.clone()));
+        let start = point(px(2.), px(8.));
+        let end = point(px(19.), px(8.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        cx.simulate_keystrokes("shift-alt-right shift-alt-right shift-alt-right");
+        cx.run_until_parked();
+        assert!(scroll.offset().x < px(0.));
+        assert_eq!(scroll.offset().y, px(0.));
+        cx.simulate_keystrokes("shift-alt-left shift-alt-left shift-alt-left shift-alt-left");
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().x, px(0.));
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_reveals_endpoint_once(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+        struct Page(gpui::ScrollHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                crate::ScrollContainer::new("page")
+                    .with_scroll_handle(self.0.clone())
+                    .height(px(48.))
+                    .child(
+                        div().flex_none().child(
+                            crate::Text::new("one\ntwo\nthree\nfour\nfive\nsix")
+                                .white_space(crate::TextWhiteSpace::BreakSpaces),
+                        ),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Page(scroll.clone()));
+        let position = point(px(8.), px(8.));
+        cx.simulate_event(MouseDownEvent {
+            position,
+            click_count: 2,
+            button: MouseButton::Left,
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+        cx.simulate_keystrokes("shift-down shift-down shift-down shift-down shift-down");
+        cx.run_until_parked();
+        assert!(scroll.max_offset().y > px(0.));
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        scroll.set_offset(point(px(0.), px(0.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(0.));
+        cx.simulate_keystrokes("shift-left");
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        cx.simulate_keystrokes("shift-up shift-up shift-up shift-up shift-up");
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(0.));
+    }
+
+    #[gpui::test]
     fn copy_after_scroll_preserves_the_selected_word(cx: &mut gpui::TestAppContext) {
         use gpui::prelude::*;
         struct Page(gpui::ScrollHandle);
@@ -1383,6 +1483,7 @@ mod tests {
             anchor: 6,
             end: 10,
             vertical_goal: None,
+            reveal_end: false,
             press: point(px(0.0), px(0.0)),
             held: true,
             selected: true,
