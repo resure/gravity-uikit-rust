@@ -353,7 +353,7 @@ impl RenderOnce for Checkbox {
         let hover_background = palette.base_brand_hover;
         let keyboard_focused =
             enabled && focus_handle.is_focused(window) && window.is_window_active();
-        let (background, opacity, slide, moving) = motion.update(cx, |motion, _| {
+        let (background, opacity, slide, moving) = motion.update(cx, |motion, cx| {
             motion.hovered &= enabled;
             motion.space_pressed &= keyboard_focused;
             let target = match (disabled, selected, motion.hovered) {
@@ -362,7 +362,7 @@ impl RenderOnce for Checkbox {
                 (false, true, false) => brand_background.into(),
                 _ => Hsla::transparent_black(),
             };
-            motion.sample(target, selected, Instant::now())
+            motion.sample(target, selected, cx.background_executor().now())
         });
 
         let group_name: SharedString = format!("checkbox-{id}").into();

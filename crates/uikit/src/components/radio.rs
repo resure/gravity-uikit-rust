@@ -21,10 +21,7 @@
 //! # }
 //! ```
 
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     App, ElementId, FocusHandle, Hsla, Pixels, RenderOnce, SharedString, Styled, Window, div,
@@ -262,11 +259,11 @@ impl RenderOnce for Radio {
         } else {
             Hsla::transparent_black()
         };
+        let now = cx.background_executor().now();
         let (background, opacity, scale, moving) = motion.update(cx, |motion, _| {
             motion.space_pressed &= enabled
                 && window.is_window_active()
                 && focus_handle.as_ref().is_some_and(|f| f.is_focused(window));
-            let now = Instant::now();
             let (background, changing_background) =
                 motion
                     .background
@@ -291,7 +288,7 @@ impl RenderOnce for Radio {
                 scale,
                 changing_background
                     || motion.opacity.is_transitioning()
-                    || motion.scale.is_transitioning(),
+                    || (opacity > 0.0 && motion.scale.is_transitioning()),
             )
         });
 
@@ -322,6 +319,7 @@ impl RenderOnce for Radio {
             indicator = indicator.child(
                 div()
                     .flex_shrink_0()
+                    .debug_selector(|| format!("radio-disc-{id}"))
                     .w(disc_size)
                     .h(disc_size)
                     .rounded(px(100.0))
@@ -412,6 +410,47 @@ impl RenderOnce for Radio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn disc_grows_for_200ms_and_fades_out_in_100ms(cx: &mut gpui::TestAppContext) {
+        struct Choice(bool);
+        impl gpui::Render for Choice {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Radio::new("choice").size(RadioSize::Xl).checked(self.0)
+            }
+        }
+        cx.update(crate::init);
+        let (choice, cx) = cx.add_window_view(|_, _| Choice(false));
+        cx.run_until_parked();
+        let toggle = |cx: &mut gpui::VisualTestContext| {
+            choice.update(cx, |choice, cx| {
+                choice.0 = !choice.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let disc = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds("radio-disc-choice")
+                .map(|bounds| bounds.size.width)
+        };
+        toggle(cx);
+        for (ms, width) in [(50, 3.74), (50, 6.58), (100, 8.)] {
+            let actual = disc(cx, ms).unwrap();
+            assert!((actual - px(width)).abs() <= px(1.), "{actual:?}");
+        }
+        toggle(cx);
+        assert!(disc(cx, 50).is_some());
+        assert!(disc(cx, 50).is_none());
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        toggle(cx);
+        assert!(disc(cx, 20).is_some());
+    }
 
     #[test]
     fn sizes_match_the_scss() {

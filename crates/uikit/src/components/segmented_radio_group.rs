@@ -28,10 +28,7 @@
 //! # }
 //! ```
 
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     AlignSelf, AnyView, App, BorderStyle, ClickEvent, Corners, Edges, Hsla, IntoElement, Pixels,
@@ -379,6 +376,7 @@ impl RenderOnce for SegmentedRadioGroup {
 
         let mut root =
             navigation.bind_group(root, id.clone(), accessibility_label, true, direction);
+        let now = cx.background_executor().now();
         let mut previous_checked = false;
         for (index, option) in options.into_iter().enumerate() {
             let checked = value.as_ref() == Some(&option.value);
@@ -426,7 +424,6 @@ impl RenderOnce for SegmentedRadioGroup {
                 motion.space_pressed &= window.is_window_active()
                     && handle.as_ref().is_some_and(|h| h.is_focused(window));
                 let hovered = motion.hovered && !is_disabled && !checked;
-                let now = Instant::now();
                 let duration = Duration::from_millis(150);
                 let (background, background_moving) = motion.background.color(
                     if hovered {

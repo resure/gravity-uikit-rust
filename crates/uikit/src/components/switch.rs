@@ -18,10 +18,7 @@
 //! # }
 //! ```
 
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     App, Bounds, ClickEvent, ElementId, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce,
@@ -247,20 +244,19 @@ impl RenderOnce for Switch {
         let enabled = !disabled;
         let keyboard_focused =
             enabled && focus_handle.is_focused(window) && window.is_window_active();
-        let (slide, track_color, moving) = motion.update(cx, |motion, _| {
+        let (slide, track_color, moving) = motion.update(cx, |motion, cx| {
             motion.hovered &= enabled;
             motion.space_pressed &= keyboard_focused;
-            let now = Instant::now();
+            let now = cx.background_executor().now();
             let slide = motion.slide.progress(
                 checked,
-                !disabled,
+                true,
                 now,
                 Duration::from_millis(150),
                 OverlayEasing::EaseOut,
             );
             let target = match (checked, disabled, motion.hovered) {
-                (true, true, _) => with_alpha(checked_track, 0.5),
-                (true, false, _) => checked_track.into(),
+                (true, _, _) => checked_track.into(),
                 (false, true, _) => disabled_track.into(),
                 (false, false, true) => hover_track.into(),
                 (false, false, false) => unchecked_track.into(),
@@ -268,10 +264,14 @@ impl RenderOnce for Switch {
             let (track, track_moving) =
                 motion
                     .track
-                    .color(target, now, Duration::from_millis(100), !disabled);
+                    .color(target, now, Duration::from_millis(100), true);
             (
                 slide,
-                track,
+                if disabled && checked {
+                    with_alpha(track, 0.5)
+                } else {
+                    track
+                },
                 motion.slide.is_transitioning() || track_moving,
             )
         });
@@ -290,6 +290,7 @@ impl RenderOnce for Switch {
 
         // `.g-switch__slider` — a white circle on the track.
         let mut thumb = div()
+            .debug_selector(|| format!("switch-thumb-{id}"))
             .absolute()
             .top(inset)
             .flex()
@@ -444,6 +445,51 @@ fn paint_ring(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mut W
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn controlled_thumb_reverses_from_its_visible_position_even_when_disabled(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Form(bool);
+        impl gpui::Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(Switch::new("live").checked(self.0))
+                    .child(Switch::new("locked").checked(self.0).disabled(true))
+            }
+        }
+        cx.update(crate::init);
+        let (form, cx) = cx.add_window_view(|_, _| Form(false));
+        let position = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let x = cx.debug_bounds("switch-thumb-live").unwrap().left();
+            assert_eq!(cx.debug_bounds("switch-thumb-locked").unwrap().left(), x);
+            x
+        };
+        let initial = position(cx, 0);
+        let toggle = |cx: &mut gpui::VisualTestContext| {
+            form.update(cx, |form, cx| {
+                form.0 = !form.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        toggle(cx);
+        assert_eq!(position(cx, 0), initial);
+        let midpoint = position(cx, 60);
+        assert!((midpoint - initial - px(9.14)).abs() <= px(1.));
+        toggle(cx);
+        assert_eq!(position(cx, 0), midpoint);
+        assert!(position(cx, 40) < midpoint);
+        assert_eq!(position(cx, 50), initial);
+        toggle(cx);
+        assert_eq!(position(cx, 150), initial + px(16.));
+    }
 
     #[gpui::test]
     fn loading_switch_frames_follow_visibility_and_motion_preference(
