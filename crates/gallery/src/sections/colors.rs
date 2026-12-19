@@ -541,6 +541,8 @@ fn color_panel(
                 .border_color(theme.color.line_generic)
                 .child(
                     v_flex()
+                        .flex_1()
+                        .min_w_0()
                         .gap(spacing::X3)
                         .when(rtl, Styled::text_right)
                         .child(
@@ -557,31 +559,34 @@ fn color_panel(
                         }),
                 )
                 .child(
-                    div().flex_shrink_0().child(
-                        ActionTooltip::new("Switch background").trigger(
-                            "switch-background-help",
-                            Button::icon("switch-background", IconName::Bulb)
-                                .size(ButtonSize::S)
-                                .view(if contrast {
-                                    ButtonView::ContrastLight
-                                } else {
-                                    ButtonView::Outlined
-                                })
-                                .on_click(move |_, _, cx| {
-                                    demo.update(cx, |this, cx| {
-                                        this.backgrounds.insert(
-                                            key,
-                                            BackgroundTransition {
-                                                source: surface,
-                                                target: background.next(),
-                                                started: Instant::now(),
-                                            },
-                                        );
-                                        cx.notify();
-                                    });
-                                }),
+                    div()
+                        .debug_selector(|| format!("color-switch-{}", panel.title))
+                        .flex_shrink_0()
+                        .child(
+                            ActionTooltip::new("Switch background").trigger(
+                                "switch-background-help",
+                                Button::icon("switch-background", IconName::Bulb)
+                                    .size(ButtonSize::S)
+                                    .view(if contrast {
+                                        ButtonView::ContrastLight
+                                    } else {
+                                        ButtonView::Outlined
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        demo.update(cx, |this, cx| {
+                                            this.backgrounds.insert(
+                                                key,
+                                                BackgroundTransition {
+                                                    source: surface,
+                                                    target: background.next(),
+                                                    started: Instant::now(),
+                                                },
+                                            );
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
                         ),
-                    ),
                 ),
         );
     let rows = v_flex().gap(spacing::X3).children(panel.entries.iter().map(
@@ -621,11 +626,15 @@ fn color_panel(
                                 .when(rtl, Styled::flex_row_reverse)
                                 .items_center()
                                 .min_w_0()
-                                .overflow_hidden()
-                                .gap(spacing::X2)
+                                .debug_selector(|| format!("color-heading-{name}"))
+                                .flex_wrap()
+                                .gap_x(spacing::X2)
+                                .gap_y(spacing::X1)
                                 .child(
                                     div()
-                                        .flex_shrink_0()
+                                        .debug_selector(|| format!("color-title-{name}"))
+                                        .max_w_full()
+                                        .whitespace_normal()
                                         .text_variant(TextVariant::Subheader3, theme)
                                         .text_color(title_color)
                                         .child(selectable_styled_text(
@@ -845,6 +854,38 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn background_panel_reflows_without_losing_its_controls(cx: &mut gpui::TestAppContext) {
+        cx.update(gravity_uikit::init);
+        cx.update(gravity_uikit::text_input::init);
+        let options = crate::Options {
+            section: Some("colors".into()),
+            example: Some("backgrounds".into()),
+            bare: true,
+            ..Default::default()
+        };
+        let (_, cx) = cx.add_window_view(|window, cx| crate::Gallery::new(options, window, cx));
+        for width in [980., 320., 980.] {
+            cx.simulate_resize(gpui::size(px(width), px(1400.)));
+            cx.run_until_parked();
+            let switch = cx.debug_bounds("color-switch-Basic").unwrap();
+            let heading = cx
+                .debug_bounds("color-heading---g-color-base-generic-medium-hover")
+                .unwrap();
+            let title = cx
+                .debug_bounds("color-title---g-color-base-generic-medium-hover")
+                .unwrap();
+            assert!(switch.right() <= px(width) && switch.bottom() <= heading.top());
+            assert!(title.left() >= heading.left() && title.right() <= heading.right());
+            if width < 400. {
+                assert!(heading.bottom() - title.bottom() >= px(24.));
+            } else {
+                assert_eq!(heading.size.height, px(24.));
+            }
+        }
+    }
 
     #[test]
     fn palette_cells_follow_each_themes_declarations() {
