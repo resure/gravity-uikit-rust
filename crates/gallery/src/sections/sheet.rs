@@ -46,20 +46,29 @@ fn sheet_logo() -> Arc<Image> {
     .clone()
 }
 
-fn menu_rows(id: &'static str, height: Pixels) -> Menu {
-    Menu::new(id)
-        .max_height(height.max(Pixels::ZERO))
-        .items(
-            (1..=3).map(|index| {
+#[derive(IntoElement)]
+struct SheetMenu {
+    id: &'static str,
+    height: Pixels,
+}
+
+fn menu_rows(id: &'static str, height: Pixels) -> SheetMenu {
+    SheetMenu { id, height }
+}
+
+impl gpui::RenderOnce for SheetMenu {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self { id, height } = self;
+        Menu::new(id)
+            .max_height(height.max(Pixels::ZERO))
+            .items((1..=3).map(|index| {
                 MenuItem::new(format!("first-{index}"), format!("menu item 1.{index}"))
-            }),
-        )
-        .divider()
-        .items(
-            (0..50).map(|index| {
+            }))
+            .divider()
+            .items((0..50).map(|index| {
                 MenuItem::new(format!("second-{index}"), format!("menu item 2.{index}"))
-            }),
-        )
+            }))
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -104,7 +113,8 @@ fn centered_checkbox(checkbox: Checkbox) -> impl IntoElement {
 }
 
 impl SheetStory {
-    fn default_sheet(&self, sheet: Sheet, cx: &mut Context<Self>) -> Sheet {
+    fn default_sheet(&self, cx: &mut Context<Self>) -> Sheet {
+        let sheet = self.sheet(cx);
         let extra_state = cx.weak_entity();
         let overflow_state = cx.weak_entity();
         let extra_text = match self.extra {
@@ -221,14 +231,10 @@ impl SheetStory {
             controls.into_any_element()
         }
     }
-}
 
-impl Render for SheetStory {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = window.viewport_size();
+    fn sheet(&self, cx: &Context<Self>) -> Sheet {
         let close_main = cx.weak_entity();
-        let close_more = cx.weak_entity();
-        let sheet = Sheet::new("sheet-story")
+        Sheet::new("sheet-story")
             .open(self.open)
             .return_focus(self.opener.clone())
             .on_close(move |_, cx| {
@@ -237,7 +243,79 @@ impl Render for SheetStory {
                     this.more_open = false;
                     cx.notify();
                 });
-            });
+            })
+    }
+
+    fn multiple_sheets(&self, width: Pixels, cx: &mut Context<Self>) -> gpui::Div {
+        let close_more = cx.weak_entity();
+        v_flex()
+            .w_full()
+            .child(
+                self.sheet(cx)
+                    .accessibility_label("Gravity UI illustration")
+                    .child(
+                        img(sheet_logo())
+                            .size((width - px(20.0)).max(px(0.0)))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div().py(px(20.0)).child(
+                            Button::new("sheet-story-more-opener")
+                                .label("Show one more modal")
+                                .size(ButtonSize::Xl)
+                                .width(ButtonWidth::Max)
+                                .with_focus_handle(self.more_opener.clone())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.more_open = true;
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            )
+            .child(
+                Sheet::new("sheet-story-more")
+                    .accessibility_label("Additional details")
+                    .open(self.more_open)
+                    .return_focus(self.more_opener.clone())
+                    .on_close(move |_, cx| {
+                        let _ = close_more.update(cx, |this, cx| {
+                            this.more_open = false;
+                            cx.notify();
+                        });
+                    })
+                    .child(Text::new(STACK_TEXT).word_break(TextWordBreak::Normal))
+                    .child(
+                        div().py(px(20.0)).child(
+                            Button::new("sheet-story-more-close")
+                                .label("Close")
+                                .size(ButtonSize::Xl)
+                                .width(ButtonWidth::Max)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.more_open = false;
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            )
+    }
+
+    fn with_menu(&self, height: Pixels, cx: &Context<Self>) -> Sheet {
+        let margin = px(10.0);
+        let body = height * SHEET_MAX_HEIGHT_COEFFICIENT - SHEET_TOP_BAR_HEIGHT;
+        self.sheet(cx)
+            .accessibility_label("Menu")
+            .content_padding(margin - spacing::X1)
+            .child(
+                div()
+                    .pt(margin + px(1.0))
+                    .child(menu_rows("sheet-story-menu", body - margin - px(1.0))),
+            )
+    }
+}
+
+impl Render for SheetStory {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
         let root = v_flex().w_full().child(
             h_flex()
                 .justify_center()
@@ -260,69 +338,9 @@ impl Render for SheetStory {
         match self.variant {
             "default" => root
                 .child(self.default_controls(viewport.height, cx))
-                .child(self.default_sheet(sheet, cx)),
-            "multiple-sheets" => root
-                .child(
-                    sheet
-                        .accessibility_label("Gravity UI illustration")
-                        .child(
-                            img(sheet_logo())
-                                .size((viewport.width - px(20.0)).max(px(0.0)))
-                                .flex_shrink_0(),
-                        )
-                        .child(
-                            div().py(px(20.0)).child(
-                                Button::new("sheet-story-more-opener")
-                                    .label("Show one more modal")
-                                    .size(ButtonSize::Xl)
-                                    .width(ButtonWidth::Max)
-                                    .with_focus_handle(self.more_opener.clone())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.more_open = true;
-                                        cx.notify();
-                                    })),
-                            ),
-                        ),
-                )
-                .child(
-                    Sheet::new("sheet-story-more")
-                        .accessibility_label("Additional details")
-                        .open(self.more_open)
-                        .return_focus(self.more_opener.clone())
-                        .on_close(move |_, cx| {
-                            let _ = close_more.update(cx, |this, cx| {
-                                this.more_open = false;
-                                cx.notify();
-                            });
-                        })
-                        .child(Text::new(STACK_TEXT).word_break(TextWordBreak::Normal))
-                        .child(
-                            div().py(px(20.0)).child(
-                                Button::new("sheet-story-more-close")
-                                    .label("Close")
-                                    .size(ButtonSize::Xl)
-                                    .width(ButtonWidth::Max)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.more_open = false;
-                                        cx.notify();
-                                    })),
-                            ),
-                        ),
-                ),
-            "with-menu-showcase" => {
-                let margin = px(10.0);
-                let body = viewport.height * SHEET_MAX_HEIGHT_COEFFICIENT - SHEET_TOP_BAR_HEIGHT;
-                root.child(
-                    sheet
-                        .accessibility_label("Menu")
-                        .content_padding(margin - spacing::X1)
-                        .child(
-                            div()
-                                .pt(margin + px(1.0))
-                                .child(menu_rows("sheet-story-menu", body - margin - px(1.0))),
-                        ),
-                )
-            }
+                .child(self.default_sheet(cx)),
+            "multiple-sheets" => root.child(self.multiple_sheets(viewport.width, cx)),
+            "with-menu-showcase" => root.child(self.with_menu(viewport.height, cx)),
             _ => unreachable!(),
         }
     }
@@ -570,4 +588,47 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         long: false,
         input: cx.new(TextInputState::empty),
     })
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn sheet_menu_opens_scrolls_and_unmounts(cx: &mut gpui::TestAppContext) {
+    struct Page;
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            example("with-menu-showcase", window, cx)
+        }
+    }
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (_, cx) = cx.add_window_view(|_, _| Page);
+    cx.simulate_resize(gpui::size(px(400.), px(500.)));
+    cx.run_until_parked();
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(320));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    assert!(cx.debug_bounds("menu-row-first-1").is_none());
+    cx.simulate_click(gpui::point(px(200.), px(14.)), Default::default());
+    settle(cx);
+    let first = cx.debug_bounds("menu-row-first-1").unwrap();
+    assert!(first.top() >= px(70.) && first.bottom() <= px(500.));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: first.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-3000.))),
+        touch_phase: gpui::TouchPhase::Started,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let last = cx.debug_bounds("menu-row-second-49").unwrap();
+    assert!(
+        last.top() > first.top() && last.bottom() <= px(500.),
+        "{last:?}"
+    );
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("menu-row-second-49").is_none());
 }

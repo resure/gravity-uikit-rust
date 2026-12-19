@@ -359,7 +359,16 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("scroll_container", _) => example_file!("scroll_container", "section"),
         ("segmented_radio_group", _) => example_file!("segmented_radio_group", indicator_function),
         ("select", None) => render_example!("select", SelectDemo),
-        ("sheet", Some(_)) => render_example!("sheet", SheetStory),
+        ("sheet", Some(id)) => example_file!(
+            "sheet",
+            Some("impl SheetStory"),
+            match id {
+                "default" => "default_sheet",
+                "multiple-sheets" => "multiple_sheets",
+                "with-menu-showcase" => "with_menu",
+                _ => return None,
+            }
+        ),
         ("sheet", None) => render_example!("sheet", SheetDemo),
         ("skeleton", _) => example_file!("skeleton", function),
         ("slider", Some("default")) => example_file!("slider", "default_slider"),
@@ -481,6 +490,24 @@ mod tests {
     struct Route {
         section: String,
         example: Option<String>,
+    }
+
+    #[test]
+    fn sheet_examples_show_their_own_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (story, setting) in [
+            ("default", "TextInput::new("),
+            ("multiple-sheets", ".return_focus(self.more_opener.clone())"),
+            ("with-menu-showcase", "menu_rows("),
+        ] {
+            let snippet = source("sheet", Some(story)).unwrap();
+            assert!(
+                entries.insert(snippet.entry),
+                "duplicate example for {story}"
+            );
+            assert!(snippet.entry.contains(setting), "{story} missing {setting}");
+        }
+        assert_eq!(entries.len(), sections::examples("sheet").len());
     }
 
     #[test]
@@ -666,7 +693,7 @@ mod tests {
                 "list_item_view.rs",
                 "fn slots(",
             ),
-            ("sheet", Some("default"), "sheet.rs", "fn render("),
+            ("sheet", Some("default"), "sheet.rs", "fn default_sheet("),
             (
                 "list",
                 Some("drag-and-drop"),
