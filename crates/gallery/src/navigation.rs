@@ -318,6 +318,17 @@ fn story_path(section: &sections::SectionInfo, example: Option<sections::Example
     path
 }
 
+fn compact_path<'a>(path: &'a str, title: &str, mut fits: impl FnMut(&str) -> bool) -> &'a str {
+    let mut label = path;
+    while label != title && !fits(label) {
+        let Some((_, suffix)) = label.split_once(" / ") else {
+            break;
+        };
+        label = suffix;
+    }
+    label
+}
+
 impl SearchHit {
     fn accessible_name(&self) -> gpui::SharedString {
         let mut path = story_path(&self.section, self.example);
@@ -1024,9 +1035,37 @@ impl Gallery {
         &self,
         section: &sections::SectionInfo,
         example: Option<sections::ExampleInfo>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let path = story_path(section, example);
+        let path: SharedString = story_path(section, example).into();
+        let title = example.map_or(section.title, |example| example.title);
+        let size = ButtonSize::S;
+        let available = window.viewport_size().width
+            - spacing::X2 * 3
+            - size.height()
+            - size.padding() * 2
+            - size.icon_space()
+            - size.icon_offset();
+        let theme = cx.theme();
+        let metrics = theme.typography.body_1;
+        let mut run = window.text_style().to_run(0);
+        run.font = gpui::font(theme.font_family(metrics.font_family));
+        run.font.weight = metrics.font_weight;
+        let label = compact_path(&path, title, |candidate| {
+            run.len = candidate.len();
+            window
+                .text_system()
+                .shape_line(
+                    candidate.to_owned().into(),
+                    metrics.font_size,
+                    std::slice::from_ref(&run),
+                    None,
+                )
+                .width
+                .ceil()
+                <= available
+        });
         h_flex()
             .h(px(COMPACT_TOOLBAR_HEIGHT))
             .flex_shrink_0()
@@ -1039,7 +1078,13 @@ impl Gallery {
             .child(
                 div().min_w_0().child(
                     Button::new("gallery-components")
-                        .label(path)
+                        .label(label.to_owned())
+                        .accessibility_label(path.clone())
+                        .when(label != path.as_ref(), |button| {
+                            button.tooltip(move |window, cx| {
+                                Tooltip::new(path.clone()).build(window, cx)
+                            })
+                        })
                         .start_icon(IconName::LayoutSideContentLeft)
                         .view(ButtonView::Flat)
                         .size(ButtonSize::S)
@@ -2117,6 +2162,31 @@ mod tests {
         assert_eq!(pin[0].example.unwrap().id, "pin");
         assert!(!Rc::ptr_eq(&loading, &pin));
         assert!(Rc::ptr_eq(&pin, &cache.hits("Button / Pin")));
+    }
+
+    #[test]
+    fn compact_path_preserves_the_active_story_when_space_runs_out() {
+        let path = "Components / Utils / ClipboardButton / With Custom Icon Position";
+        let title = "With Custom Icon Position";
+        for expected in [
+            path,
+            "Utils / ClipboardButton / With Custom Icon Position",
+            "ClipboardButton / With Custom Icon Position",
+            title,
+        ] {
+            assert_eq!(
+                compact_path(path, title, |label| label.len() <= expected.len()),
+                expected
+            );
+        }
+        assert_eq!(
+            compact_path(
+                "Foundations / Typography / Word Break",
+                "Typography / Word Break",
+                |_| false
+            ),
+            "Typography / Word Break"
+        );
     }
 
     #[test]

@@ -950,7 +950,7 @@ impl Render for Gallery {
             )
             .when(compact && !self.preview_full_screen, |gallery| {
                 let (section, example) = self.current_story();
-                gallery.child(self.compact_toolbar(section, example, cx))
+                gallery.child(self.compact_toolbar(section, example, window, cx))
             })
             .when(self.options.section.is_none(), |gallery| {
                 let close = cx.weak_entity();
