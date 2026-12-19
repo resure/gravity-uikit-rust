@@ -17,8 +17,6 @@
 //!   accordion has to know every item to implement single-open mode and keyboard navigation.
 //! * A custom summary supplies the full visual content while the accordion owns focus and activation.
 //! * Details appear and disappear immediately, matching the overrides in `Accordion.scss`.
-//! * `aria-*` semantics (region/heading roles/levels) are not exposed; the trigger row is a
-//!   focusable button-like element with Enter/Space activation.
 
 use std::rc::Rc;
 
@@ -34,6 +32,7 @@ use crate::styling::{
 };
 use crate::theme::{ActiveTheme, TextMetrics, Theme, control_heights, direction, spacing};
 use crate::typography::TextStyled as _;
+use gpui_base::A11yDisabledExt;
 
 /// Size of an [`Accordion`], mirroring Gravity's `size` prop.
 ///
@@ -274,7 +273,9 @@ pub struct Accordion {
     id: SharedString,
     items: Vec<AccordionItem>,
     expanded: Option<Vec<SharedString>>,
-    default_expanded: Option<Vec<SharedString>>,
+    default_expanded: Vec<SharedString>,
+    accessibility_label: SharedString,
+    heading_level: usize,
     multiple: bool,
     size: AccordionSize,
     view: AccordionView,
@@ -290,7 +291,9 @@ impl Accordion {
             id: id.into(),
             items: Vec::new(),
             expanded: None,
-            default_expanded: None,
+            default_expanded: Vec::new(),
+            accessibility_label: "Accordion".into(),
+            heading_level: 3,
             multiple: false,
             size: AccordionSize::M,
             view: AccordionView::Solid,
@@ -298,6 +301,16 @@ impl Accordion {
             disabled: false,
             on_change: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = label.into();
+        self
+    }
+
+    pub fn heading_level(mut self, level: usize) -> Self {
+        self.heading_level = level.max(1);
+        self
     }
 
     /// Add one item.
@@ -318,12 +331,11 @@ impl Accordion {
         self
     }
 
-    /// Enable internal state, starting with these keys (Gravity's `defaultValue`).
     pub fn default_expanded(
         mut self,
         keys: impl IntoIterator<Item = impl Into<SharedString>>,
     ) -> Self {
-        self.default_expanded = Some(keys.into_iter().map(Into::into).collect());
+        self.default_expanded = keys.into_iter().map(Into::into).collect();
         self
     }
 
@@ -415,6 +427,8 @@ impl RenderOnce for Accordion {
             items,
             expanded,
             default_expanded,
+            accessibility_label,
+            heading_level,
             multiple,
             size,
             view,
@@ -423,17 +437,13 @@ impl RenderOnce for Accordion {
             on_change,
         } = self;
 
-        let state = if expanded.is_none() {
-            default_expanded.map(|keys| {
-                window.use_keyed_state(
-                    ElementId::Name(format!("{id}-expanded").into()),
-                    cx,
-                    |_, _| keys,
-                )
-            })
-        } else {
-            None
-        };
+        let state = expanded.is_none().then(|| {
+            window.use_keyed_state(
+                ElementId::Name(format!("{id}-expanded").into()),
+                cx,
+                |_, _| default_expanded,
+            )
+        });
         let expanded = Rc::new(
             expanded
                 .or_else(|| state.as_ref().map(|state| state.read(cx).clone()))
@@ -492,7 +502,13 @@ impl RenderOnce for Accordion {
             let previous = std::mem::replace(previous, focused_item);
             focused_item.filter(|_| previous != focused_item)
         });
-        let mut root = v_flex();
+        let mut root = v_flex()
+            .id(id.clone())
+            .role(gpui::Role::Region)
+            .aria_label(accessibility_label);
+        let mut enabled_index = 0;
+        let expanded_set =
+            (expanded.len() > 1).then(|| expanded.iter().collect::<std::collections::HashSet<_>>());
         for (index, item) in items.into_iter().enumerate() {
             let AccordionItem {
                 id: item_id,
@@ -505,7 +521,10 @@ impl RenderOnce for Accordion {
                 details,
             } = item;
             let item_disabled = disabled || item_disabled;
-            let is_expanded = expanded.iter().any(|value| value == &item_id);
+            let is_expanded = expanded_set.as_ref().map_or_else(
+                || expanded.first() == Some(&item_id),
+                |set| set.contains(&item_id),
+            );
             let handle = focus_handles.get(index).cloned().flatten();
             let trigger_id = ElementId::Name(format!("{id}-item-{item_id}").into());
             let details_id = ElementId::NamedInteger(format!("{id}-item-{item_id}").into(), 1);
@@ -520,7 +539,15 @@ impl RenderOnce for Accordion {
 
             let compact_trigger =
                 custom_summary.is_none() && arrow_position == AccordionArrowPosition::Start;
-            let mut trigger = div().id(trigger_id).rounded(px(2.0));
+            let mut trigger = div()
+                .id(trigger_id)
+                .role(gpui::Role::Button)
+                .aria_label(title.clone())
+                .aria_expanded(is_expanded)
+                .when_some(description.clone(), |trigger, text| {
+                    trigger.aria_description(text)
+                })
+                .rounded(px(2.0));
             if let Some(custom_summary) = custom_summary {
                 trigger = trigger.child(custom_summary);
             } else {
@@ -532,6 +559,7 @@ impl RenderOnce for Accordion {
                     cx,
                 );
                 let mut title_row = h_flex()
+                    .min_w_0()
                     .when(rtl, |title| {
                         title.flex_row_reverse().text_align(TextAlign::Center)
                     })
@@ -540,9 +568,10 @@ impl RenderOnce for Accordion {
                 if let Some(icon) = icon {
                     title_row = title_row.child(Icon::new(icon).size_16());
                 }
-                let content = v_flex().min_w_0().child(title_row.child(title)).when_some(
-                    description,
-                    |content, description| {
+                let content = v_flex()
+                    .min_w_0()
+                    .child(title_row.child(div().min_w_0().child(title)))
+                    .when_some(description, |content, description| {
                         content.child(
                             div()
                                 .text_metrics(body_metrics, &theme)
@@ -554,8 +583,7 @@ impl RenderOnce for Accordion {
                                 })
                                 .child(description),
                         )
-                    },
-                );
+                    });
                 trigger = trigger
                     .flex()
                     .flex_row()
@@ -589,23 +617,29 @@ impl RenderOnce for Accordion {
                 if let Some(handle) = handle.as_ref() {
                     trigger = trigger.track_focus(handle);
                 }
-                trigger = trigger.cursor_pointer().on_click(move |_, window, cx| {
-                    let current = state
-                        .as_ref()
-                        .map(|state| state.read(cx).as_slice())
-                        .unwrap_or(expanded_snapshot.as_slice());
-                    let next = Accordion::toggle_key(current, &toggle_id, multiple);
-                    if let Some(state) = state.as_ref() {
-                        state.update(cx, |value, cx| {
-                            value.clone_from(&next);
-                            cx.notify();
-                        });
-                        window.refresh();
-                    }
-                    if let Some(handler) = handler.as_ref() {
-                        handler(&next, window, cx);
-                    }
-                });
+                trigger = crate::styling::on_activation(
+                    trigger.cursor_pointer(),
+                    handle.as_ref(),
+                    Default::default(),
+                    window,
+                    Rc::new(move |_, window, cx| {
+                        let current = state
+                            .as_ref()
+                            .map(|state| state.read(cx).as_slice())
+                            .unwrap_or(expanded_snapshot.as_slice());
+                        let next = Accordion::toggle_key(current, &toggle_id, multiple);
+                        if let Some(state) = state.as_ref() {
+                            state.update(cx, |value, cx| {
+                                value.clone_from(&next);
+                                cx.notify();
+                            });
+                            window.refresh();
+                        }
+                        if let Some(handler) = handler.as_ref() {
+                            handler(&next, window, cx);
+                        }
+                    }),
+                );
                 if let Some(focus_handle) = handle {
                     trigger = keyboard_focus_ring(
                         trigger,
@@ -616,10 +650,8 @@ impl RenderOnce for Accordion {
                         cx,
                     );
                     let enabled = enabled.clone();
-                    let current_index = enabled
-                        .iter()
-                        .position(|handle| handle == &focus_handle)
-                        .unwrap();
+                    let current_index = enabled_index;
+                    enabled_index += 1;
                     trigger = trigger.on_key_down(move |event: &KeyDownEvent, window, cx| {
                         let target = match event.keystroke.key.as_str() {
                             "down" => Some((current_index + 1) % enabled.len()),
@@ -655,15 +687,15 @@ impl RenderOnce for Accordion {
             if item_disabled {
                 item_root = item_root.bg(disabled_bg);
             }
-            let trigger = if compact_trigger {
-                h_flex()
-                    .when(rtl, |row| row.flex_row_reverse())
-                    .child(trigger)
-                    .into_any_element()
-            } else {
-                trigger.into_any_element()
-            };
-            item_root = item_root.child(trigger);
+            let heading = div()
+                .id(ElementId::NamedInteger(item_id, 2))
+                .role(gpui::Role::Heading)
+                .aria_level(heading_level)
+                .when(compact_trigger, |row| {
+                    row.flex().when(rtl, |row| row.flex_row_reverse())
+                })
+                .child(trigger.a11y_disabled(item_disabled));
+            item_root = item_root.child(heading);
             if is_expanded || keep_mounted {
                 item_root = item_root.child(
                     v_flex()
@@ -736,5 +768,118 @@ mod tests {
         assert_eq!(next, vec![first.clone(), second.clone()]);
         let next = Accordion::toggle_key(&next, &first, true);
         assert_eq!(next, vec![second]);
+    }
+
+    #[gpui::test]
+    fn accordion_without_initial_keys_toggles_and_skips_disabled_headings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Accordion::new("settings")
+                    .accessibility_label("Preferences")
+                    .heading_level(2)
+                    .item(AccordionItem::new("first", "General").child("General settings"))
+                    .item(AccordionItem::new("second", "Locked").disabled(true))
+                    .item(AccordionItem::new("third", "Advanced").child("Advanced settings"))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let initial = tree(cx);
+        assert!(initial.contains("Preferences"), "{initial}");
+        assert_eq!(initial.matches(r#""level": 2"#).count(), 3);
+        assert_eq!(
+            initial.matches(r#""role": "Heading""#).count(),
+            3,
+            "{initial}"
+        );
+        assert_eq!(
+            initial.matches(r#""expanded": false"#).count(),
+            3,
+            "{initial}"
+        );
+        for (keys, open) in [
+            ("enter", 1),
+            ("down enter", 1),
+            ("end enter", 0),
+            ("up space", 1),
+            ("home enter", 0),
+        ] {
+            cx.simulate_keystrokes(keys);
+            let key = keys.split_whitespace().last().unwrap();
+            if key == "enter" {
+                assert_eq!(tree(cx).matches(r#""expanded": true"#).count(), open);
+            } else {
+                assert_eq!(tree(cx).matches(r#""expanded": true"#).count(), 0);
+            }
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            let snapshot = tree(cx);
+            assert_eq!(
+                snapshot.matches(r#""expanded": true"#).count(),
+                open,
+                "{keys}: {snapshot}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn controlled_accordion_waits_for_parent(cx: &mut gpui::TestAppContext) {
+        struct Page(Rc<std::cell::Cell<usize>>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let calls = self.0.clone();
+                Accordion::new("controlled")
+                    .item(AccordionItem::new("one", "General").child("Settings"))
+                    .expanded(["one"])
+                    .on_change(move |next, _, _| {
+                        assert!(next.is_empty());
+                        calls.set(calls.get() + 1);
+                    })
+            }
+        }
+        cx.update(crate::init);
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Page(calls.clone()));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter enter");
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn narrow_summary_grows_to_fit_wrapped_title(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .debug_selector(|| "narrow-summary".into())
+                    .w(px(145.))
+                    .child(
+                        Accordion::new("narrow")
+                            .size(AccordionSize::L)
+                            .item(AccordionItem::new("config", "Settings Configuration")),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.run_until_parked();
+        let summary = cx.debug_bounds("narrow-summary").unwrap();
+        assert!(
+            summary.size.height > AccordionSize::L.summary_height() + px(2.),
+            "{summary:?}"
+        );
     }
 }
