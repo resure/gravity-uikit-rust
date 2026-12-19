@@ -28,7 +28,7 @@ use gpui::{
 };
 
 use crate::components::{ArrowToggle, ArrowToggleDirection, Button, overlay::OverlayEasing};
-use crate::styling::{h_flex, keyboard_focus_ring, keyed_focus_handle, v_flex};
+use crate::styling::{FocusReveal, h_flex, keyboard_focus_ring, keyed_focus_handle, v_flex};
 use crate::theme::{ActiveTheme, TextMetrics, Theme, direction, spacing};
 use crate::typography::TextStyled as _;
 
@@ -321,9 +321,10 @@ impl RenderOnce for Disclosure {
         }
 
         let element_id = ElementId::Name(id.clone());
-        let focus_handle = keyed_focus_handle(element_id.clone(), window, cx)
-            .0
-            .tab_stop(!disabled);
+        let focus_state = window.use_keyed_state(element_id.clone(), cx, |_, cx| {
+            (cx.focus_handle(), FocusReveal::default())
+        });
+        let focus_handle = focus_state.read(cx).0.clone().tab_stop(!disabled);
         let details_id = ElementId::NamedInteger(id.clone(), 1);
         let details_focus = keyed_focus_handle(details_id.clone(), window, cx).0;
         if !expanded && details_focus.contains_focused(window, cx) {
@@ -395,8 +396,9 @@ impl RenderOnce for Disclosure {
                     })
                     .size(size.arrow_size()),
             );
-            let content =
-                summary_element.unwrap_or_else(|| summary.unwrap_or_default().into_any_element());
+            let content = div().min_w_0().child(
+                summary_element.unwrap_or_else(|| summary.unwrap_or_default().into_any_element()),
+            );
             let trigger = gpui_base::AccordionTrigger::new(element_id)
                 .open(expanded)
                 .disabled(disabled)
@@ -407,7 +409,8 @@ impl RenderOnce for Disclosure {
                 .when(rtl, |trigger| {
                     trigger.flex_row_reverse().text_align(TextAlign::Center)
                 })
-                .flex_shrink_0()
+                .min_w_0()
+                .max_w_full()
                 .items_center()
                 .gap(spacing::X2)
                 .text_metrics(size.metrics(theme), theme)
@@ -424,6 +427,11 @@ impl RenderOnce for Disclosure {
             if disabled {
                 trigger.cursor_default().into_any_element()
             } else {
+                let trigger =
+                    focus_state
+                        .read(cx)
+                        .1
+                        .reveal(trigger, Some(&focus_handle), window, cx);
                 keyboard_focus_ring(
                     trigger
                         .cursor_pointer()
@@ -729,5 +737,54 @@ mod tests {
         assert_eq!(DisclosureSize::M.metrics(&theme).font_size, px(13.0));
         assert_eq!(DisclosureSize::L.metrics(&theme).font_size, px(15.0));
         assert_eq!(DisclosureSize::Xl.metrics(&theme).font_size, px(17.0));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn focus_reveals_wrapped_summary_and_keeps_accessory_visible(cx: &mut gpui::TestAppContext) {
+        struct Panel(gpui::ScrollHandle);
+        impl gpui::Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(170.)).child(
+                    crate::ScrollContainer::new("panel")
+                        .height(px(120.))
+                        .with_scroll_handle(self.0.clone())
+                        .child(div().flex_shrink_0().h(px(180.)))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .debug_selector(|| "summary-row".into())
+                                .child(
+                                    Disclosure::new("advanced")
+                                        .summary("Advanced configuration options")
+                                        .summary_accessory(
+                                            div()
+                                                .debug_selector(|| "accessory".into())
+                                                .size(px(14.))
+                                                .flex_shrink_0(),
+                                        ),
+                                ),
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Panel(scroll.clone()));
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            if scroll.offset().y < px(0.) {
+                break;
+            }
+        }
+        let bounds = cx.debug_bounds("summary-row").unwrap();
+        assert!(
+            bounds.size.height > px(18.) && bounds.bottom() <= px(120.),
+            "{bounds:?}"
+        );
+        let accessory = cx.debug_bounds("accessory").unwrap();
+        assert!(accessory.right() <= px(170.), "{accessory:?}");
     }
 }
