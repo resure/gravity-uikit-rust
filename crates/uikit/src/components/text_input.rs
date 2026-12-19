@@ -85,6 +85,7 @@ use crate::components::{
     tooltip::ActionTooltip,
 };
 use crate::icons::{Icon, IconName};
+use crate::selectable_text::{SelectionUnit, selection_endpoints};
 use crate::styling::{CornerRadii, RoundCorners as _};
 use crate::theme::{
     ActiveTheme, DEFAULT_SCROLLBAR_WIDTH, Direction, FontFamily, TextMetrics, Theme,
@@ -640,9 +641,14 @@ fn next_word_boundary(text: &str, offset: usize) -> usize {
 
 /// The word (or separator run) around `offset`, used for double-click selection.
 pub(crate) fn word_range_at(text: &str, offset: usize) -> Range<usize> {
-    if text.is_empty() {
-        return 0..0;
+    let offset = clip_to_char_boundary(text, offset);
+    let base = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let limit = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+    if base == limit {
+        return base..(base + 1).min(text.len());
     }
+    let text = &text[base..limit];
+    let offset = offset - base;
     let boundaries = grapheme_boundaries(text);
     let char_at = |index: usize| text[boundaries[index]..].chars().next();
     let probe = boundaries
@@ -650,7 +656,7 @@ pub(crate) fn word_range_at(text: &str, offset: usize) -> Range<usize> {
         .saturating_sub(1)
         .min(boundaries.len() - 2);
     let word = char_at(probe).is_some_and(is_word_char);
-    let same_run = |index| char_at(index).is_some_and(|c| c != '\n' && is_word_char(c) == word);
+    let same_run = |index| char_at(index).is_some_and(|c| is_word_char(c) == word);
     let (mut start, mut end) = (probe, probe + 1);
     while start > 0 && same_run(start - 1) {
         start -= 1;
@@ -658,7 +664,7 @@ pub(crate) fn word_range_at(text: &str, offset: usize) -> Range<usize> {
     while end < boundaries.len() - 1 && same_run(end) {
         end += 1;
     }
-    boundaries[start]..boundaries[end]
+    base + boundaries[start]..base + boundaries[end]
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1999,7 +2005,7 @@ pub struct TextInputState {
     edit: EditBuffer,
     history: EditHistory,
     marked_range: Option<Range<usize>>,
-    selecting: bool,
+    selection_drag: Option<(SelectionUnit, Range<usize>)>,
     drag_position: Option<Point<Pixels>>,
     drag_task: Option<Task<()>>,
     scroll: Point<Pixels>,
@@ -2042,7 +2048,7 @@ impl TextInputState {
             edit: EditBuffer::new(initial),
             history: EditHistory::default(),
             marked_range: None,
-            selecting: false,
+            selection_drag: None,
             drag_position: None,
             drag_task: None,
             scroll: Point::default(),
@@ -2108,6 +2114,7 @@ impl TextInputState {
 
     /// Replace the value programmatically and reset edit history. Does not run the change callback.
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
+        self.stop_selection_drag();
         self.edit = EditBuffer::new(value);
         self.history = EditHistory::default();
         self.scroll = Point::default();
@@ -2323,6 +2330,7 @@ impl TextInputState {
             removed: removed.to_owned(),
             inserted: text.to_owned(),
         });
+        self.stop_selection_drag();
         self.edit.replace_range(range, text);
         if let Some(selection) = selected_range {
             let end = selection.end.min(self.edit.text.len());
@@ -2381,6 +2389,7 @@ impl TextInputState {
             return;
         }
         self.end_composition(cx);
+        self.stop_selection_drag();
         if self.history.restore(&mut self.edit, redo) {
             self.page_scroll = None;
             self.cursor_visible = true;
@@ -2782,6 +2791,7 @@ impl TextInputState {
         if !self.editable() {
             return;
         }
+        self.stop_selection_drag();
         self.edit = EditBuffer::new("");
         self.history = EditHistory::default();
         self.marked_range = None;
@@ -2821,17 +2831,22 @@ impl TextInputState {
         self.focus_handle.focus(window);
         self.history.break_group();
         let (offset, affinity) = self.caret_for_window_point(position);
-        if extend {
+        let (unit, initial) = if extend {
+            let anchor = if self.edit.reversed {
+                self.edit.selection.end
+            } else {
+                self.edit.selection.start
+            };
             self.edit.select_to(offset);
-        } else if click_count >= 3 {
-            self.edit.select_all();
-        } else if click_count == 2 {
-            let range = word_range_at(&self.edit.text, offset);
-            self.edit.selection = range;
-            self.edit.reversed = false;
+            (SelectionUnit::Character, anchor..anchor)
         } else {
-            self.edit.move_to(offset);
-        }
+            let unit = SelectionUnit::from_click_count(click_count);
+            let initial = unit.range_at(&self.edit.text, offset);
+            self.edit.selection = initial.clone();
+            self.edit.reversed = false;
+            (unit, initial)
+        };
+        self.selection_drag = Some((unit, initial));
         self.goal_x = None;
         self.caret_affinity = affinity;
         self.cursor_visible = true;
@@ -2839,7 +2854,7 @@ impl TextInputState {
     }
 
     fn stop_selection_drag(&mut self) {
-        self.selecting = false;
+        self.selection_drag = None;
         self.drag_position = None;
         self.drag_task = None;
     }
@@ -2886,7 +2901,13 @@ impl TextInputState {
     fn extend_selection_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.history.break_group();
         let (offset, affinity) = self.caret_for_window_point(position);
-        self.edit.select_to(offset);
+        let Some((unit, initial)) = &self.selection_drag else {
+            return;
+        };
+        let target = unit.range_at(&self.edit.text, offset);
+        let (anchor, end) = selection_endpoints(initial, target);
+        self.edit.move_to(anchor);
+        self.edit.select_to(end);
         self.goal_x = None;
         self.caret_affinity = affinity;
         cx.notify();
@@ -3778,7 +3799,7 @@ impl Element for InputElement {
             if phase != DispatchPhase::Bubble || !event.dragging() {
                 return;
             }
-            if !state.read(cx).selecting {
+            if state.read(cx).selection_drag.is_none() {
                 return;
             }
             state.update(cx, |state, cx| state.drag_selection(event.position, cx));
@@ -3788,7 +3809,7 @@ impl Element for InputElement {
             if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                 return;
             }
-            if state.read(cx).selecting {
+            if state.read(cx).selection_drag.is_some() {
                 state.update(cx, |state, _cx| state.stop_selection_drag());
             }
         });
@@ -4251,7 +4272,6 @@ impl TextInputState {
             return;
         }
         self.stop_selection_drag();
-        self.selecting = true;
         self.focus_and_place_cursor(
             event.position,
             event.click_count,
@@ -5325,6 +5345,52 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn pointer_edit_drag_by_word_and_paragraph(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut state = TextInputState::new(cx, "one two three\nnext line\nlast");
+            state.config.multiline = true;
+            state.config.rows = Some(4);
+            state.focus(window);
+            state
+        });
+        let [first, middle, third, next, last] = cx.update(|_, cx| {
+            let state = input.read(cx);
+            let bounds = state.last_bounds.unwrap();
+            let layout = state.last_layout.as_ref().unwrap();
+            [1, 5, 9, 15, 25].map(|offset| {
+                bounds.origin
+                    + layout.cursor_point_with_affinity(offset, None)
+                    + point(px(0.), state.config.padding_block + px(4.))
+            })
+        });
+        let press = |position, click_count| MouseDownEvent {
+            position,
+            click_count,
+            button: MouseButton::Left,
+            ..Default::default()
+        };
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| input.read(cx).edit.selected_text().to_owned())
+        };
+        cx.simulate_event(press(middle, 2));
+        assert_eq!(selected(cx), "two");
+        cx.simulate_mouse_move(third, MouseButton::Left, Default::default());
+        assert_eq!(selected(cx), "two three");
+        cx.simulate_mouse_move(first, MouseButton::Left, Default::default());
+        assert_eq!(selected(cx), "one two");
+        cx.simulate_mouse_up(first, MouseButton::Left, Default::default());
+        cx.simulate_event(press(next, 3));
+        assert_eq!(selected(cx), "next line\n");
+        cx.simulate_mouse_move(last, MouseButton::Left, Default::default());
+        assert_eq!(selected(cx), "next line\nlast");
+        cx.simulate_mouse_up(last, MouseButton::Left, Default::default());
+    }
+
+    #[gpui::test]
     fn pointer_edit_drag_scrolls_until_release(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             crate::init(cx);
@@ -6018,6 +6084,9 @@ mod tests {
         assert_eq!(word_range_at("hello world", 7), 6..11);
         assert_eq!(word_range_at("hello world", 3), 0..5);
         assert_eq!(word_range_at("a   b", 2), 1..4);
+        assert_eq!(word_range_at("one\ntwo\nthree", 7), 4..7);
+        assert_eq!(word_range_at("one\n\nthree", 4), 4..5);
+        assert_eq!(word_range_at("one\n", 4), 4..4);
     }
 
     #[test]

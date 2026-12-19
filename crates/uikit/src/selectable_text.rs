@@ -121,14 +121,14 @@ impl Owner {
 }
 
 #[derive(Clone, Copy)]
-enum SelectionUnit {
+pub(crate) enum SelectionUnit {
     Character,
     Word,
     Paragraph,
 }
 
 impl SelectionUnit {
-    fn from_click_count(count: usize) -> Self {
+    pub(crate) fn from_click_count(count: usize) -> Self {
         match count {
             0 | 1 => Self::Character,
             2 => Self::Word,
@@ -142,13 +142,18 @@ impl SelectionUnit {
                 .hit(position)
                 .map_or_else(|| geometry.index(position), |hit| hit.start)
         };
+        let offset = match self {
+            Self::Character => geometry.index(position),
+            _ => hit(),
+        };
+        self.range_at(&geometry.text, offset)
+    }
+
+    pub(crate) fn range_at(self, text: &str, offset: usize) -> Range<usize> {
         match self {
-            Self::Character => {
-                let caret = geometry.index(position);
-                caret..caret
-            }
-            Self::Word => word_range_at(&geometry.text, hit()),
-            Self::Paragraph => paragraph_range_at(&geometry.text, hit()),
+            Self::Character => offset..offset,
+            Self::Word => word_range_at(text, offset),
+            Self::Paragraph => paragraph_range_at(text, offset),
         }
     }
 }
@@ -159,6 +164,14 @@ fn paragraph_range_at(text: &str, offset: usize) -> Range<usize> {
         .find('\n')
         .map_or(text.len(), |newline| offset + newline + 1);
     start..end
+}
+
+pub(crate) fn selection_endpoints(initial: &Range<usize>, target: Range<usize>) -> (usize, usize) {
+    if target.start < initial.start {
+        (initial.end, target.start)
+    } else {
+        (initial.start, initial.end.max(target.end))
+    }
 }
 
 struct Gesture {
@@ -175,11 +188,7 @@ struct Gesture {
 
 impl Gesture {
     fn extend(&mut self, target: Range<usize>) -> bool {
-        let (anchor, end) = if target.start < self.initial.start {
-            (self.initial.end, target.start)
-        } else {
-            (self.initial.start, self.initial.end.max(target.end))
-        };
+        let (anchor, end) = selection_endpoints(&self.initial, target);
         if (self.anchor, self.end) == (anchor, end) {
             return false;
         }
