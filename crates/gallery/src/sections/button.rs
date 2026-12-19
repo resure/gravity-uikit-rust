@@ -68,12 +68,6 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
     },
 ];
 
-const BASIC_PINS: [(ButtonPin, &str); 3] = [
-    (ButtonPin::RoundRound, "Round"),
-    (ButtonPin::CircleCircle, "Circle"),
-    (ButtonPin::BrickBrick, "Brick"),
-];
-
 fn row(rtl: bool) -> gpui::Div {
     h_flex().when(rtl, Styled::flex_row_reverse)
 }
@@ -127,16 +121,24 @@ fn icons(rtl: bool) -> impl IntoElement {
         )
         .child(
             Button::icon("icon-copy", IconName::Copy)
+                .accessibility_label("Copy")
                 .tooltip(|window, cx| Tooltip::new("Copy").build(window, cx)),
         )
 }
 
 fn basic_pins(rtl: bool) -> impl IntoElement {
-    showcase_row(rtl).children(BASIC_PINS.map(|(pin, title)| {
-        Button::new(format!("pin-{}", pin.name()))
-            .label(title)
-            .pin(pin)
-    }))
+    showcase_row(rtl).children(
+        [
+            (ButtonPin::RoundRound, "Round"),
+            (ButtonPin::CircleCircle, "Circle"),
+            (ButtonPin::BrickBrick, "Brick"),
+        ]
+        .map(|(pin, title)| {
+            Button::new(format!("pin-{}", pin.name()))
+                .label(title)
+                .pin(pin)
+        }),
+    )
 }
 
 fn pins(rtl: bool) -> impl IntoElement {
@@ -144,7 +146,12 @@ fn pins(rtl: bool) -> impl IntoElement {
         row(rtl).flex_wrap().gap(px(8.0)).children(
             ButtonPin::ALL
                 .into_iter()
-                .filter(|pin| !BASIC_PINS.iter().any(|(basic_pin, _)| basic_pin == pin))
+                .filter(|pin| {
+                    !matches!(
+                        pin,
+                        ButtonPin::RoundRound | ButtonPin::CircleCircle | ButtonPin::BrickBrick
+                    )
+                })
                 .map(|pin| {
                     Button::new(format!("pin-{}", pin.name()))
                         .label(pin.name())
@@ -230,7 +237,10 @@ fn inline_buttons(rtl: bool) -> impl IntoElement {
                 .gap(px(4.0))
                 .items_baseline()
                 .child(Text::new("sit"))
-                .child(Button::icon("inside-text-icon", IconName::Globe))
+                .child(
+                    Button::icon("inside-text-icon", IconName::Globe)
+                        .accessibility_label("Icon button inside text"),
+                )
                 .child(Text::new("amet")),
         )
 }
@@ -368,12 +378,42 @@ fn link_button() -> Button {
         .href("https://gravity-ui.com")
 }
 
-fn state_button(example: &'static str) -> Button {
-    Button::new(example)
-        .label("Button")
-        .disabled(example == "disabled")
-        .selected(example == "selected")
-        .loading(example == "loading")
+fn disabled_button() -> Button {
+    Button::new("disabled").label("Button").disabled(true)
+}
+
+fn selected_button() -> Button {
+    Button::new("selected").label("Button").selected(true)
+}
+
+fn loading_button() -> Button {
+    Button::new("loading").label("Button").loading(true)
+}
+
+fn custom_button(palette: &Theme) -> Button {
+    let background = palette.color.base_brand.into();
+    let text = palette.color.private_white_1000_solid.into();
+    Button::new("fancy")
+        .label("Fancy Button")
+        .style_overrides(ButtonStyleOverrides {
+            background: Some(background),
+            background_hover: Some(palette.color.base_brand_hover.into()),
+            text: Some(text),
+            text_hover: Some(text),
+            height: Some(px(60.0)),
+            padding: Some(px(36.0)),
+            font_size: Some(px(20.0)),
+            corners: Some(CornerRadii {
+                top_left: px(40.0),
+                top_right: px(20.0),
+                bottom_right: px(40.0),
+                bottom_left: px(20.0),
+            }),
+            dotted_border_width: Some(px(5.0)),
+            focus_color: Some(background),
+            focus_offset: Some(px(4.0)),
+            ..Default::default()
+        })
 }
 
 impl Render for ButtonDemo {
@@ -386,45 +426,16 @@ impl Render for ButtonDemo {
                 "view" => view_matrix(&theme, direction(cx), window, cx).into_any_element(),
                 "size" => sizes(rtl).into_any_element(),
                 "icon" => icons(rtl).into_any_element(),
-                "disabled" | "selected" | "loading" => {
-                    row(rtl).child(state_button(example)).into_any_element()
-                }
+                "disabled" => row(rtl).child(disabled_button()).into_any_element(),
+                "selected" => row(rtl).child(selected_button()).into_any_element(),
+                "loading" => row(rtl).child(loading_button()).into_any_element(),
                 "width" => widths(&theme, rtl).into_any_element(),
                 "pin" => basic_pins(rtl).into_any_element(),
                 "link" => row(rtl).child(link_button()).into_any_element(),
                 "inside-text" => inline_buttons(rtl).into_any_element(),
                 "custom" => {
                     let palette = self.custom_palette.as_ref().unwrap().theme(theme.mode);
-                    let background = palette.color.base_brand.into();
-                    let text = palette.color.private_white_1000_solid.into();
-                    row(rtl)
-                        .child(Button::new("fancy").label("Fancy Button").style_overrides(
-                            ButtonStyleOverrides {
-                                background: Some(background),
-                                background_hover: Some(palette.color.base_brand_hover.into()),
-                                text: Some(text),
-                                text_hover: Some(text),
-                                height: Some(px(60.0)),
-                                padding: Some(px(36.0)),
-                                font_size: Some(px(20.0)),
-                                icon_offset: None,
-                                corners: Some(CornerRadii {
-                                    top_left: px(40.0),
-                                    top_right: px(20.0),
-                                    bottom_right: px(40.0),
-                                    bottom_left: px(20.0),
-                                }),
-                                border_color: None,
-                                border_width: None,
-                                border_style: None,
-                                dotted_border_width: Some(px(5.0)),
-                                focus_color: Some(background),
-                                focus_offset: Some(px(4.0)),
-                                focus_width: None,
-                                focus_style: None,
-                            },
-                        ))
-                        .into_any_element()
+                    row(rtl).child(custom_button(&palette)).into_any_element()
                 }
                 _ => unreachable!(),
             };

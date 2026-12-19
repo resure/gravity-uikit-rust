@@ -146,9 +146,10 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("button", Some("view")) => example_file!("button", "view_matrix"),
         ("button", Some("size")) => example_file!("button", "sizes"),
         ("button", Some("icon")) => example_file!("button", "icons"),
-        ("button", Some("disabled" | "selected" | "loading")) => {
-            example_file!("button", "state_button")
-        }
+        ("button", Some("disabled")) => example_file!("button", "disabled_button"),
+        ("button", Some("selected")) => example_file!("button", "selected_button"),
+        ("button", Some("loading")) => example_file!("button", "loading_button"),
+        ("button", Some("custom")) => example_file!("button", "custom_button"),
         ("button", Some("width")) => example_file!("button", "widths"),
         ("button", Some("pin")) => example_file!("button", "basic_pins"),
         ("button", Some("link")) => example_file!("button", "link_button"),
@@ -503,6 +504,31 @@ mod tests {
                 };
                 assert!(source.entry.contains(expected), "{}", source.entry);
             }
+        }
+    }
+
+    #[test]
+    fn button_stories_show_their_own_builders() {
+        let mut lines = std::collections::HashSet::new();
+        for story in crate::sections::examples("button") {
+            let source = source("button", Some(story.id)).unwrap();
+            assert!(lines.insert(source.line), "{}", story.id);
+            let setting = match story.id {
+                "default" => ".on_click(",
+                "view" => ".view(view)",
+                "size" => ".size(size)",
+                "icon" => ".start_icon(",
+                "disabled" => ".disabled(true)",
+                "selected" => ".selected(true)",
+                "loading" => ".loading(true)",
+                "width" => ".width(ButtonWidth::Max)",
+                "pin" => "ButtonPin::CircleCircle",
+                "link" => ".href(",
+                "inside-text" => ".accessibility_label(",
+                "custom" => ".style_overrides(",
+                id => panic!("{id}"),
+            };
+            assert!(source.entry.contains(setting), "{}", story.id);
         }
     }
 
