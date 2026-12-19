@@ -1479,6 +1479,11 @@ impl Gallery {
                             && row.bottom() + offset <= viewport.bottom()
                     }))
         };
+        let (expand_focus, expanding) =
+            keyed_focus_handle("gallery-expand-groups-focus".into(), window, cx);
+        let navigating = !expanding
+            && self.focused_row.is_some()
+            && self.sidebar_focus.contains_focused(window, cx);
         let mut tree_rows = Vec::new();
         for &(group, ref items) in groups {
             if group != FOUNDATIONS
@@ -1515,6 +1520,7 @@ impl Gallery {
                                 "gallery-expand-groups",
                                 Icon::new(icon).size_16().color(theme.color.text_secondary),
                             )
+                            .with_focus_handle(expand_focus.clone())
                             .accessibility_label(label)
                             .view(ButtonView::Flat)
                             .size(ButtonSize::Xs)
@@ -1539,7 +1545,8 @@ impl Gallery {
             if focused {
                 focused_row = Some(TreeRow::Group(group));
             }
-            let focus = focus.tab_stop(true);
+            let contains_selection = !open && items.iter().any(|item| item.id == self.selected);
+            let focus = focus.tab_stop(focused || (!navigating && contains_selection));
             entries = entries.child(keyboard_focus_ring(
                 tree_row()
                     .id(group_id)
@@ -1610,7 +1617,7 @@ impl Gallery {
                         .aria_selected(active)
                         .when(has_examples, |row| row.aria_expanded(examples_open))
                         .when(reveal, |row| row.child(reveal_tree_row(scroll)))
-                        .track_focus(&focus.clone().tab_stop(true))
+                        .track_focus(&focus.clone().tab_stop(focused || (!navigating && active)))
                         .pl(if has_examples { px(8.0) } else { px(22.0) })
                         .cursor_pointer()
                         .when(active, |row| {
@@ -1702,7 +1709,9 @@ impl Gallery {
                             .aria_level(3)
                             .aria_selected(active)
                             .when(reveal, |row| row.child(reveal_tree_row(scroll)))
-                            .track_focus(&focus.clone().tab_stop(true))
+                            .track_focus(
+                                &focus.clone().tab_stop(focused || (!navigating && active)),
+                            )
                             .when(active, |row| row.debug_selector(|| "selected-story".into()))
                             .pl(px(44.0))
                             .cursor_pointer()
@@ -1861,6 +1870,58 @@ mod tests {
         cx.simulate_resize(gpui::size(px(890.0), px(500.0)));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(gallery.read(cx).sidebar_scroll.offset().y, px(0.0)));
+    }
+
+    #[gpui::test]
+    fn tree_tab_skips_unselected_rows_and_returns_to_visible_parent(cx: &mut gpui::TestAppContext) {
+        cx.update(gravity_uikit::init);
+        cx.update(gravity_uikit::text_input::init);
+        let (gallery, cx) =
+            cx.add_window_view(|window, cx| Gallery::new(crate::Options::default(), window, cx));
+        cx.simulate_resize(gpui::size(px(1024.), px(600.)));
+        cx.update(|window, cx| {
+            gallery.update(cx, |page, cx| {
+                page.select("button", "Inputs", Some("pin"), window, cx);
+                window.focus(&page.content_focus, cx);
+            })
+        });
+        cx.run_until_parked();
+        let tab = |cx: &mut gpui::VisualTestContext, backwards| {
+            cx.update(|window, cx| gravity_uikit::overlay::traverse_focus(window, cx, backwards));
+            cx.run_until_parked();
+            cx.read(|cx| gallery.read(cx).focused_row)
+        };
+        assert!(matches!(
+            tab(cx, true),
+            Some(TreeRow::Example { id: "pin", .. })
+        ));
+        assert!(tab(cx, true).is_none());
+        assert!(matches!(
+            tab(cx, false),
+            Some(TreeRow::Example { id: "pin", .. })
+        ));
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert!(matches!(
+            cx.read(|cx| gallery.read(cx).focused_row),
+            Some(TreeRow::Example { id: "width", .. })
+        ));
+        assert!(tab(cx, false).is_none());
+        assert!(matches!(
+            tab(cx, true),
+            Some(TreeRow::Example { id: "pin", .. })
+        ));
+        cx.simulate_keystrokes("left left");
+        cx.run_until_parked();
+        assert!(tab(cx, false).is_none());
+        assert!(matches!(
+            tab(cx, true),
+            Some(TreeRow::Section { id: "button", .. })
+        ));
+        cx.simulate_keystrokes("left left");
+        cx.run_until_parked();
+        assert!(tab(cx, false).is_none());
+        assert!(matches!(tab(cx, true), Some(TreeRow::Group("Inputs"))));
     }
 
     #[cfg(debug_assertions)]
