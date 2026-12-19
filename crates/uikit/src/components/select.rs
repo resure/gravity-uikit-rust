@@ -1161,24 +1161,39 @@ impl Select {
         self
     }
 
-    fn find_label(entries: &[SelectEntry], value: &str) -> Option<SharedString> {
-        for entry in entries {
-            match entry {
-                SelectEntry::Option(option) => {
-                    if option.value.as_ref() == value {
-                        return Some(option.label.clone());
-                    }
-                }
-                SelectEntry::Group(group) => {
-                    for option in &group.options {
-                        if option.value.as_ref() == value {
-                            return Some(option.label.clone());
-                        }
-                    }
+    fn selected_labels(entries: &[SelectEntry], values: &[SharedString]) -> Vec<SharedString> {
+        let options = || {
+            entries.iter().flat_map(|entry| match entry {
+                SelectEntry::Option(option) => std::slice::from_ref(option),
+                SelectEntry::Group(group) => group.options.as_slice(),
+            })
+        };
+        if values.len() <= 16 {
+            return values
+                .iter()
+                .map(|value| {
+                    options()
+                        .find(|option| &option.value == value)
+                        .map_or_else(|| value.clone(), |option| option.label.clone())
+                })
+                .collect();
+        }
+        let mut labels: std::collections::HashMap<_, Option<&SharedString>> =
+            values.iter().map(|value| (value, None)).collect();
+        let mut remaining = labels.len();
+        for option in options() {
+            if let Some(slot @ None) = labels.get_mut(&option.value) {
+                *slot = Some(&option.label);
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
                 }
             }
         }
-        None
+        values
+            .iter()
+            .map(|value| labels[value].unwrap_or(value).clone())
+            .collect()
     }
 
     fn build_rows(
@@ -1670,11 +1685,7 @@ impl RenderOnce for Select {
             .or_else(|| scope.as_ref().map(|scope| scope.select()))
             .filter(|config| config.applies_to(&entries));
 
-        // The label of every selected value (the value itself when no option holds it).
-        let selected_labels: Vec<SharedString> = value
-            .iter()
-            .map(|value| Select::find_label(&entries, value).unwrap_or_else(|| value.clone()))
-            .collect();
+        let selected_labels = Select::selected_labels(&entries, &value);
         // The option rows after the filter, and the enabled values in visual order.
         let mut rows = Select::build_rows(entries, &filter, filter_option.as_ref());
         if let Some(scope) = scope.filter(|_| virtualization.is_some()) {
@@ -1726,6 +1737,14 @@ impl RenderOnce for Select {
                     let next = match state.highlighted.as_ref() {
                         Some(current) if enabled_values.contains(current) => Some(current.clone()),
                         Some(_) => first_value.clone(),
+                        None if value.len() > 16 => {
+                            let selected: std::collections::HashSet<_> = value.iter().collect();
+                            enabled_values
+                                .iter()
+                                .find(|option| selected.contains(*option))
+                                .cloned()
+                                .or_else(|| first_value.clone())
+                        }
                         None => enabled_values
                             .iter()
                             .find(|option| value.contains(option))
@@ -2957,6 +2976,75 @@ impl RenderOnce for Select {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn selected_labels_preserve_order_duplicates_and_missing_values() {
+        let entries = [
+            SelectEntry::Option(SelectOption::new("a", "Alpha")),
+            SelectEntry::Group(SelectGroup::new("Group").options([
+                SelectOption::new("a", "Later"),
+                SelectOption::new("b", "Beta").disabled(true),
+            ])),
+        ];
+        for repetitions in [1, 10] {
+            let values = ["b", "missing", "a", "b"]
+                .repeat(repetitions)
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>();
+            let labels = Select::selected_labels(&entries, &values);
+            assert_eq!(
+                labels
+                    .iter()
+                    .map(|label| label.as_ref())
+                    .collect::<Vec<&str>>(),
+                ["Beta", "missing", "Alpha", "Beta"].repeat(repetitions)
+            );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    #[ignore]
+    fn benchmark_select_render(cx: &mut gpui::TestAppContext) {
+        struct Page(usize, bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Select::new("large")
+                    .multiple(true)
+                    .has_counter(true)
+                    .virtualization(SelectVirtualization::default())
+                    .open(self.1)
+                    .value((self.0 / 2..self.0).map(|i| format!("id-{i}")))
+                    .options(
+                        (0..self.0)
+                            .map(|i| SelectOption::new(format!("id-{i}"), format!("Item {i}"))),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        for (count, open) in [
+            (100, true),
+            (1000, true),
+            (1000, false),
+            (5000, true),
+            (5000, false),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| Page(count, open));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("select-list-large").is_some(), open);
+            let mut times = Vec::new();
+            for _ in 0..15 {
+                let now = std::time::Instant::now();
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                times.push(now.elapsed());
+            }
+            times.sort();
+            eprintln!("{count} rows open={open} median {:?}", times[7]);
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
