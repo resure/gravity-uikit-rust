@@ -9,7 +9,6 @@
 //!
 //! Deviations from the web component:
 //!
-//! * No DOM attributes: `title`, `role`, `aria-*` and `data-qa` do not exist in GPUI.
 //! * HTTP(S) and raster data URLs use the shared bounded image loader. HTTP requests use the
 //!   GPUI application's configured client. Non-square sources retain the limits of GPUI's
 //!   rounded cover images.
@@ -333,6 +332,7 @@ pub fn avatar_display_text(text: &str, size: AvatarSize) -> SharedString {
 /// ```
 #[derive(Clone, Debug, IntoElement)]
 pub struct Avatar {
+    accessible_image: Option<(gpui::ElementId, SharedString)>,
     content: Option<AvatarContent>,
     source_set: Vec<(f32, AvatarImage)>,
     image_fallback: Option<AvatarImage>,
@@ -353,6 +353,7 @@ impl Avatar {
     /// shape (Gravity renders an empty `m` avatar when no content prop is passed).
     pub fn new() -> Self {
         Self {
+            accessible_image: None,
             content: None,
             source_set: Vec::new(),
             image_fallback: None,
@@ -367,6 +368,16 @@ impl Avatar {
             border_width: None,
             inner_border_width: None,
         }
+    }
+
+    pub fn accessible_image(
+        mut self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        let label = label.into();
+        self.accessible_image = (!label.is_empty()).then(|| (id.into(), label));
+        self
     }
 
     /// An avatar showing the initials of `text` (Gravity's `text` prop).
@@ -673,13 +684,52 @@ impl RenderOnce for Avatar {
             );
         }
 
-        root
+        match self.accessible_image {
+            Some((id, label)) => root
+                .id(id)
+                .role(gpui::Role::Image)
+                .aria_label(label)
+                .into_any_element(),
+            None => root.into_any_element(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn avatar_names_survive_fallbacks_and_repeated_initials(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .child(
+                        Avatar::text("Charles Darwin").accessible_image("first", "Charles Darwin"),
+                    )
+                    .child(Avatar::text("Chris Doe").accessible_image("second", "Chris Doe"))
+                    .child(
+                        Avatar::img_url("")
+                            .fallback_image("invalid")
+                            .accessible_image("portrait", "Isaac"),
+                    )
+                    .child(Avatar::icon(IconName::FaceRobot).accessible_image("robot", "Robot"))
+                    .child(Avatar::text("Decorative"))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert_eq!(tree.matches(r#""role": "Image""#).count(), 4, "{tree}");
+        for label in ["Charles Darwin", "Chris Doe", "Isaac", "Robot"] {
+            assert!(tree.contains(&format!(r#""label": "{label}""#)), "{tree}");
+        }
+    }
 
     #[test]
     fn display_text_matches_gravity() {

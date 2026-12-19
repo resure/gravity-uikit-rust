@@ -92,16 +92,22 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
     let text = || Avatar::text("Charles Darwin");
     let border = theme.color.line_misc;
 
-    let avatar = match id {
-        "image" => image(),
-        "image-src-set" => Avatar::img_url(STORY_IMAGE_1X)
-            .source_set([(2.0, STORY_IMAGE)])
-            .size(AvatarSize::Xl),
-        "image-fallback" => Avatar::img_url("random_link").fallback_image(STORY_IMAGE),
-        "icon" => icon().theme(AvatarTheme::Brand),
-        "text" => Avatar::text("UI").theme(AvatarTheme::Brand),
-        "text-initials" => text().theme(AvatarTheme::Brand),
-        "with-border" => image().border_color(border),
+    let (avatar, label) = match id {
+        "image" => (image(), "Sample avatar"),
+        "image-src-set" => (
+            Avatar::img_url(STORY_IMAGE_1X)
+                .source_set([(2.0, STORY_IMAGE)])
+                .size(AvatarSize::Xl),
+            "Sample avatar",
+        ),
+        "image-fallback" => (
+            Avatar::img_url("random_link").fallback_image(STORY_IMAGE),
+            "Fallback demonstration",
+        ),
+        "icon" => (icon().theme(AvatarTheme::Brand), "Icon"),
+        "text" => (Avatar::text("UI").theme(AvatarTheme::Brand), "UI"),
+        "text-initials" => (text().theme(AvatarTheme::Brand), "CD"),
+        "with-border" => (image().border_color(border), "Image with border"),
         "avatar-showcase" => {
             let colored_icon = icon()
                 .background_color(theme.color.base_brand)
@@ -146,7 +152,17 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
                             if bordered {
                                 avatar = avatar.border_color(border);
                             }
-                            (size.name(), avatar)
+                            let suffix = if bordered { " and border" } else { "" };
+                            let label: gpui::SharedString = format!(
+                                "{caption} avatar with {} size{suffix}",
+                                size.name().to_uppercase()
+                            )
+                            .into();
+                            (
+                                size.name(),
+                                avatar
+                                    .accessible_image(gpui::ElementId::Name(label.clone()), label),
+                            )
                         })
                     });
                     showcase(caption, items, rtl)
@@ -159,7 +175,20 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
                                 variants.map(|(label, theme, view)| {
                                     (
                                         label,
-                                        avatar.clone().theme(theme).view(view).size(AvatarSize::L),
+                                        avatar
+                                            .clone()
+                                            .theme(theme)
+                                            .view(view)
+                                            .size(AvatarSize::L)
+                                            .accessible_image(
+                                                gpui::ElementId::Name(
+                                                    format!("{caption}-{label}").into(),
+                                                ),
+                                                format!(
+                                                    "{caption}, {}",
+                                                    label.trim_end_matches(" icon")
+                                                ),
+                                            ),
                                     )
                                 }),
                                 rtl,
@@ -170,7 +199,7 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
         }
         _ => unreachable!(),
     };
-    wrap.child(avatar)
+    wrap.child(avatar.accessible_image(id, label))
 }
 
 pub(super) const PORTRAIT_DATA_URL: &str = concat!(

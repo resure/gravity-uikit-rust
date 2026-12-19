@@ -30,15 +30,15 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
         .w_full()
         .when_else(rtl, |row| row.items_end(), |row| row.items_start());
     match id {
-        "default" => wrap.child(default_user()),
+        "default" => wrap.child(default_user("isaac")),
         "user-showcase" => wrap.child(user_showcase(rtl)),
         _ => unreachable!(),
     }
 }
 
-fn default_user() -> User {
+fn default_user(id: &'static str) -> User {
     User::new()
-        .avatar(STORY_IMAGE)
+        .avatar(Avatar::img_url(STORY_IMAGE).accessible_image(id, "Isaac's avatar"))
         .name("Isaac")
         .description("user@gravity-ui.com")
 }
@@ -46,7 +46,7 @@ fn default_user() -> User {
 fn user_showcase(rtl: bool) -> impl IntoElement {
     showcase(
         "Size",
-        AvatarSize::ALL.map(|size| (size.name(), default_user().size(size))),
+        AvatarSize::ALL.map(|size| (size.name(), default_user(size.name()).size(size))),
         rtl,
     )
 }
