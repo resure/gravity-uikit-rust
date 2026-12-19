@@ -4,7 +4,7 @@
 //! description layout and the initials, icon and image avatar variations. The
 //! description is hidden for the compact sizes `3xs`/`2xs`/`xs`, exactly like `User.tsx`.
 
-use gpui::{App, Context, IntoElement, Render, TextRun, Window, div, font, prelude::*, px};
+use gpui::{App, Context, IntoElement, Render, Window, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::theme::direction;
@@ -24,64 +24,31 @@ pub const EXAMPLES: &[ExampleInfo] = &[
     },
 ];
 
-pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    const NAME: &str = "Isaac";
-    const DESCRIPTION: &str = "user@gravity-ui.com";
+pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoElement {
     let rtl = direction(cx).is_rtl();
-    let user = || {
-        User::new()
-            .avatar(STORY_IMAGE)
-            .name(NAME)
-            .description(DESCRIPTION)
-    };
     let wrap = v_flex()
         .w_full()
         .when_else(rtl, |row| row.items_end(), |row| row.items_start());
     match id {
-        "default" => wrap.child(user()),
-        "user-showcase" => {
-            let theme = cx.theme();
-            let metrics = TextVariant::BodyShort.metrics(theme);
-            let mut face = font(theme.font_family(metrics.font_family));
-            face.weight = metrics.font_weight;
-            let width = |text: &'static str| {
-                window
-                    .text_system()
-                    .shape_line(
-                        text.into(),
-                        metrics.font_size,
-                        &[TextRun {
-                            len: text.len(),
-                            font: face.clone(),
-                            color: theme.color.text_primary.into(),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        }],
-                        None,
-                    )
-                    .width
-                    .ceil()
-            };
-            let name = width(NAME);
-            let description = width(DESCRIPTION);
-            wrap.child(showcase(
-                "Size",
-                AvatarSize::ALL.map(|size| {
-                    let width = size.size()
-                        + match size {
-                            AvatarSize::X3s | AvatarSize::X2s | AvatarSize::Xs => name + px(6.0),
-                            AvatarSize::S => description + px(6.0),
-                            AvatarSize::M => description + px(8.0),
-                            AvatarSize::L | AvatarSize::Xl => description + px(12.0),
-                        };
-                    (size.name(), div().w(width).child(user().size(size)))
-                }),
-                rtl,
-            ))
-        }
+        "default" => wrap.child(default_user()),
+        "user-showcase" => wrap.child(user_showcase(rtl)),
         _ => unreachable!(),
     }
+}
+
+fn default_user() -> User {
+    User::new()
+        .avatar(STORY_IMAGE)
+        .name("Isaac")
+        .description("user@gravity-ui.com")
+}
+
+fn user_showcase(rtl: bool) -> impl IntoElement {
+    showcase(
+        "Size",
+        AvatarSize::ALL.map(|size| (size.name(), default_user().size(size))),
+        rtl,
+    )
 }
 
 /// A small caption above a demo cell.
@@ -215,4 +182,27 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(caption("Content"))
                 .child(content_variants),
         )
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn user_sizes_fit_the_canvas_and_recover_their_natural_width(cx: &mut gpui::TestAppContext) {
+    struct Page;
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            user_showcase(false)
+        }
+    }
+    cx.update(gravity_uikit::init);
+    let (_, cx) = cx.add_window_view(|_, _| Page);
+    let measure = |cx: &mut gpui::VisualTestContext, width| {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.run_until_parked();
+        cx.debug_bounds("showcase-Size-xl").unwrap()
+    };
+    let wide = measure(cx, 1100.);
+    let narrow = measure(cx, 158.);
+    assert!(wide.size.width > narrow.size.width);
+    assert!(narrow.right() <= px(158.));
+    assert_eq!(measure(cx, 1100.).size.width, wide.size.width);
 }

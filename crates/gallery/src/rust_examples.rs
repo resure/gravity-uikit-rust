@@ -476,7 +476,9 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("toc", None) => render_example!("toc", TocDemo),
         ("tooltip", _) => example_file!("tooltip", tooltip_function),
         ("typography", None) => render_example!("typography", TypographyDemo),
-        ("user", _) => example_file!("user", function),
+        ("user", Some("default")) => example_file!("user", "default_user"),
+        ("user", Some("user-showcase")) => example_file!("user", "user_showcase"),
+        ("user", None) => example_file!("user", "section"),
         ("user_label", Some(story)) => {
             let function = match story {
                 "default" => "person_label",

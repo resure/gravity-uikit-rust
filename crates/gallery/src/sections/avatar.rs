@@ -68,7 +68,9 @@ pub(super) fn showcase(
                 .gap(spacing::X6)
                 .children(items.into_iter().map(|(caption, content)| {
                     v_flex()
+                        .debug_selector(move || format!("showcase-{title}-{caption}"))
                         .flex_none()
+                        .max_w_full()
                         .gap(spacing::X3)
                         .when_else(rtl, |item| item.items_end(), |item| item.items_start())
                         .child(Text::new(caption).variant(TextVariant::Subheader3))
