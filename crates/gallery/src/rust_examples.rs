@@ -274,7 +274,24 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("avatar_stack", None) => render_example!("avatar_stack", AvatarStackDemo),
         ("branding_example", _) => render_example!("branding_example", BrandingExample),
         ("branding_palette", _) => render_example!("branding_palette", PaletteGenerator),
-        ("breadcrumbs", _) => example_file!("breadcrumbs", function),
+        ("breadcrumbs", Some(id)) => example_file!(
+            "breadcrumbs",
+            match id {
+                "default" => "default_story",
+                "events" => "event_story",
+                "links" => "link_story",
+                "landmarks" => "landmark_story",
+                "root-context" => "root_context_story",
+                "separator" => "separator_story",
+                "with-icons" => "with_icons_story",
+                "disabled-items" => "disabled_items_story",
+                "end-content" => "end_content_story",
+                "client-navigation" => "client_navigation_story",
+                "mutable-content" => "mutable_story",
+                _ => return None,
+            }
+        ),
+        ("breadcrumbs", None) => example_file!("breadcrumbs", "section"),
         ("button", Some("default")) => {
             example_file!("button", Some("impl ButtonDemo"), "default_button")
         }
@@ -882,6 +899,29 @@ mod tests {
             );
         }
         assert_eq!(entries.len(), sections::examples("stepper").len());
+    }
+
+    #[test]
+    fn breadcrumb_stories_show_the_selected_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (id, setting) in [
+            ("default", "location_items()"),
+            ("events", ".on_action("),
+            ("links", ".href(url)"),
+            ("landmarks", ".accessibility_label("),
+            ("root-context", ".show_root(true)"),
+            ("separator", ".separator(separator)"),
+            ("with-icons", ".icon(icon)"),
+            ("disabled-items", ".disabled("),
+            ("end-content", ".end_content("),
+            ("client-navigation", "Dialog::new("),
+            ("mutable-content", "mutable_control("),
+        ] {
+            let entry = source("breadcrumbs", Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            assert!(entry.contains(setting), "{id}");
+        }
+        assert_eq!(entries.len(), sections::examples("breadcrumbs").len());
     }
 
     #[test]

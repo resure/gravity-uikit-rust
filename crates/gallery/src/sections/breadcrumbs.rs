@@ -59,69 +59,108 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
     match id {
-        "default" => v_flex().child(Breadcrumbs::new(id).items(location_items())),
+        "default" => default_story(),
         "events" => event_story(window, cx),
-        "links" | "landmarks" => {
-            v_flex().child(Breadcrumbs::new(id).items(link_items(|url, cx| cx.open_url(url))))
-        }
-        "root-context" => v_flex()
-            .w(px(204.0))
-            .p(px(2.0))
-            .overflow_hidden()
-            .child(Breadcrumbs::new(id).show_root(true).items(root_items())),
-        "separator" => v_flex().children(
-            [
-                ("separator-chevron", BreadcrumbSeparator::from("›")),
-                ("separator-dash", BreadcrumbSeparator::from("—")),
-                (
-                    "separator-icon",
-                    BreadcrumbSeparator::Icon(IconName::ChevronRight),
-                ),
-            ]
-            .map(|(id, separator)| {
-                Breadcrumbs::new(id)
-                    .separator(separator)
-                    .items(documentation_items())
-            }),
-        ),
-        "with-icons" => v_flex().child(
-            Breadcrumbs::new(id).items(
-                [
-                    ("uikit", IconName::House),
-                    ("components", IconName::Flame),
-                    ("Breadcrumbs", IconName::Rocket),
-                ]
-                .map(|(label, icon)| BreadcrumbItem::new(label).icon(icon)),
-            ),
-        ),
-        "disabled-items" => {
-            v_flex().child(Breadcrumbs::new(id).items(
-                LOCATIONS.into_iter().enumerate().map(|(index, label)| {
-                    BreadcrumbItem::new(label).disabled(matches!(index, 1 | 4))
-                }),
-            ))
-        }
-        "end-content" => {
-            let rtl = gravity_uikit::theme::direction(cx).is_rtl();
-            v_flex().child(
-                Breadcrumbs::new(id).items(location_items()).end_content(
-                    h_flex()
-                        .gap(px(4.0))
-                        .h(px(24.0))
-                        .items_center()
-                        .when_else(
-                            rtl,
-                            |row| row.flex_row_reverse().pr(px(4.0)),
-                            |row| row.pl(px(4.0)),
-                        )
-                        .children(["Test1", "Test2"].map(|label| Button::new(label).label(label))),
-                ),
-            )
-        }
+        "links" => link_story(),
+        "landmarks" => landmark_story(),
+        "root-context" => root_context_story(),
+        "separator" => separator_story(),
+        "with-icons" => with_icons_story(),
+        "disabled-items" => disabled_items_story(),
+        "end-content" => end_content_story(cx),
         "client-navigation" => client_navigation_story(window, cx),
         "mutable-content" => mutable_story(window, cx),
         _ => unreachable!(),
     }
+}
+
+fn default_story() -> Div {
+    v_flex().child(Breadcrumbs::new("default").items(location_items()))
+}
+
+fn link_story() -> Div {
+    v_flex().child(
+        Breadcrumbs::new("links")
+            .items(DESTINATIONS.map(|(label, url, _)| BreadcrumbItem::new(label).href(url))),
+    )
+}
+
+fn landmark_story() -> Div {
+    v_flex().child(
+        Breadcrumbs::new("landmarks")
+            .accessibility_label("Breadcrumb")
+            .items(DESTINATIONS.map(|(label, url, _)| BreadcrumbItem::new(label).href(url))),
+    )
+}
+
+fn root_context_story() -> Div {
+    v_flex().w(px(204.0)).p(px(2.0)).overflow_hidden().child(
+        Breadcrumbs::new("root-context")
+            .show_root(true)
+            .items(root_items()),
+    )
+}
+
+fn separator_story() -> Div {
+    v_flex().children(
+        [
+            ("separator-chevron", BreadcrumbSeparator::from("›")),
+            ("separator-dash", BreadcrumbSeparator::from("—")),
+            (
+                "separator-icon",
+                BreadcrumbSeparator::Icon(IconName::ChevronRight),
+            ),
+        ]
+        .map(|(id, separator)| {
+            Breadcrumbs::new(id)
+                .separator(separator)
+                .items(documentation_items())
+        }),
+    )
+}
+
+fn with_icons_story() -> Div {
+    v_flex().child(
+        Breadcrumbs::new("with-icons").items(
+            [
+                ("uikit", IconName::House),
+                ("components", IconName::Flame),
+                ("Breadcrumbs", IconName::Rocket),
+            ]
+            .map(|(label, icon)| BreadcrumbItem::new(label).icon(icon)),
+        ),
+    )
+}
+
+fn disabled_items_story() -> Div {
+    v_flex().child(
+        Breadcrumbs::new("disabled-items").items(
+            LOCATIONS
+                .into_iter()
+                .enumerate()
+                .map(|(index, label)| BreadcrumbItem::new(label).disabled(matches!(index, 1 | 4))),
+        ),
+    )
+}
+
+fn end_content_story(cx: &App) -> Div {
+    let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+    v_flex().child(
+        Breadcrumbs::new("end-content")
+            .items(location_items())
+            .end_content(
+                h_flex()
+                    .gap(px(4.0))
+                    .h(px(24.0))
+                    .items_center()
+                    .when_else(
+                        rtl,
+                        |row| row.flex_row_reverse().pr(px(4.0)),
+                        |row| row.pl(px(4.0)),
+                    )
+                    .children(["Test1", "Test2"].map(|label| Button::new(label).label(label))),
+            ),
+    )
 }
 
 fn event_story(window: &mut Window, cx: &mut App) -> Div {
@@ -158,13 +197,6 @@ const DESTINATIONS: [(&str, &str, &str); 3] = [
         "/components/breadcrumbs",
     ),
 ];
-
-fn link_items(navigate: impl Fn(&str, &mut App) + Clone + 'static) -> [BreadcrumbItem; 3] {
-    DESTINATIONS.map(|(label, url, _)| {
-        let navigate = navigate.clone();
-        BreadcrumbItem::new(label).on_click(move |_, _, cx| navigate(url, cx))
-    })
-}
 
 fn client_navigation_story(window: &mut Window, cx: &mut App) -> Div {
     let route = window.use_keyed_state("breadcrumb-client-destination", cx, |_, _| {

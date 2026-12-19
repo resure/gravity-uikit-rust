@@ -8,14 +8,6 @@
 //! item is semibold (Gravity's body accent weight, 600) and the separator is
 //! `--g-color-text-secondary` with 8px inline padding. Every item except the current one is
 //! followed by a separator.
-//!
-//! # Deviations from the web component
-//!
-//! * No `href`/`<a>` semantics: an item calls [`BreadcrumbItem::on_click`] instead of navigating,
-//!   and [`Breadcrumbs::on_action`] reports the index of the activated item (the web `onAction`
-//!   reports the React key).
-//! * Link destinations and browser attributes are left to the caller. The native trail reports
-//!   activation for both visible ancestors and ancestors moved into the overflow menu.
 
 use std::rc::Rc;
 
@@ -35,6 +27,7 @@ use crate::theme::{ActiveTheme, TextMetrics, Theme, direction, spacing};
 use crate::typography::{
     TextStyled as _, TextVariant, ellipsized_text, selectable_ellipsized_text,
 };
+use gpui_base::A11yDisabledExt;
 
 const TRAIL_HEIGHT: Pixels = px(24.0);
 const CURRENT_MIN_WIDTH: Pixels = px(25.0);
@@ -76,6 +69,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// text with a 4px gap (the `<Flex gap="spacing-1"><Icon/>…` pattern of the web stories).
 pub struct BreadcrumbItem {
     text: SharedString,
+    href: Option<SharedString>,
     icon: Option<IconName>,
     disabled: bool,
     on_click: Option<ClickHandler>,
@@ -86,10 +80,17 @@ impl BreadcrumbItem {
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
             text: text.into(),
+            href: None,
             icon: None,
             disabled: false,
             on_click: None,
         }
+    }
+
+    pub fn href(mut self, href: impl Into<SharedString>) -> Self {
+        let href = href.into();
+        self.href = (!href.is_empty()).then_some(href);
+        self
     }
 
     /// Show a 16px Gravity icon before the text (4px gap, like `Flex gap="spacing-1"`).
@@ -145,6 +146,7 @@ type ActionHandler = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 pub struct Breadcrumbs {
     id: SharedString,
     items: Vec<BreadcrumbItem>,
+    accessibility_label: Option<SharedString>,
     separator: BreadcrumbSeparator,
     show_root: bool,
     max_items: Option<usize>,
@@ -161,6 +163,7 @@ impl Breadcrumbs {
         Self {
             id: id.into(),
             items: Vec::new(),
+            accessibility_label: None,
             separator: BreadcrumbSeparator::default(),
             show_root: false,
             max_items: None,
@@ -170,6 +173,11 @@ impl Breadcrumbs {
             end_content: None,
             on_action: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// Add one item.
@@ -488,6 +496,8 @@ impl Element for BreadcrumbTrail {
         let theme = cx.theme().clone();
         let metrics = theme.typography.body_1;
         let mut trail = h_flex()
+            .id("breadcrumb-list")
+            .role(gpui::Role::List)
             .when(rtl, Styled::flex_row_reverse)
             .items_center()
             .w(width)
@@ -525,7 +535,16 @@ impl Element for BreadcrumbTrail {
         } else {
             width
         };
-        let mut trail = trail.into_any_element();
+        let mut trail = if let Some(label) = breadcrumbs.accessibility_label.clone() {
+            div()
+                .id("breadcrumb-navigation")
+                .role(gpui::Role::Navigation)
+                .aria_label(label)
+                .child(trail)
+                .into_any_element()
+        } else {
+            trail.into_any_element()
+        };
         trail.prepaint_as_root(
             bounds.origin + point(trail_x, (bounds.size.height - TRAIL_HEIGHT) * 0.5),
             size(width, TRAIL_HEIGHT).into(),
@@ -637,6 +656,14 @@ impl Breadcrumbs {
         let element_id = self.item_id(index);
         let mut link = div()
             .id(element_id.clone())
+            .role(gpui::Role::Link)
+            .aria_label(item.text.clone())
+            .when(current, |link| {
+                link.a11y_synthetic_children(|tree| {
+                    tree.parent_node()
+                        .set_aria_current(gpui::accesskit::AriaCurrent::Page);
+                })
+            })
             .flex()
             .when(rtl, Styled::flex_row_reverse)
             .items_center()
@@ -686,11 +713,12 @@ impl Breadcrumbs {
                 cx,
             );
         }
-        link.into_any_element()
+        link.a11y_disabled(disabled).into_any_element()
     }
 
     fn activation(&self, index: usize) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let item = self.items[index].on_click.clone();
+        let href = self.items[index].href.clone();
         let trail = self.on_action.clone();
         move |event, window, cx| {
             if let Some(handler) = &item {
@@ -698,6 +726,11 @@ impl Breadcrumbs {
             }
             if let Some(handler) = &trail {
                 handler(&index, window, cx);
+            }
+            if !window.default_prevented()
+                && let Some(href) = &href
+            {
+                cx.open_url(href.as_ref());
             }
         }
     }
@@ -711,6 +744,7 @@ impl Breadcrumbs {
         focus: FocusHandle,
     ) -> AnyElement {
         let trigger = Button::new(format!("{}-ellipsis", self.id))
+            .accessibility_label("Show more")
             .view(ButtonView::Flat)
             .size(ButtonSize::S)
             .start_icon(ButtonIcon::Element(div().child("...").into_any_element()))
@@ -722,6 +756,7 @@ impl Breadcrumbs {
             let start = position.min(1);
             let end = entries[position + 1].unwrap_or(self.items.len());
             DropdownMenu::new(format!("{}-overflow", self.id))
+                .trigger_label("Show more")
                 .trigger(trigger)
                 .trigger_focus(focus)
                 .size(MenuSize::M)
@@ -825,6 +860,56 @@ fn separator_element(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn keyboard_opens_visible_and_collapsed_destinations(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Breadcrumbs::new("trail")
+                    .accessibility_label("Project path")
+                    .show_root(true)
+                    .max_items(3)
+                    .items([
+                        BreadcrumbItem::new("Home")
+                            .href("https://example.org")
+                            .on_click(|_, window, _| window.prevent_default()),
+                        BreadcrumbItem::new("Hidden").href("https://example.org/hidden"),
+                        BreadcrumbItem::new("Disabled")
+                            .href("https://example.org/disabled")
+                            .disabled(true),
+                        BreadcrumbItem::new("Page").href("https://example.org/page"),
+                    ])
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.simulate_accessibility_activation();
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        };
+        tab(cx);
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        for text in ["Project path", "Show more", "Home", "Page"] {
+            assert!(tree.contains(text), "{tree}");
+        }
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.opened_url(), None);
+        tab(cx);
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.org/hidden")
+        );
+        tab(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/page"));
+    }
 
     #[gpui::test]
     fn trail_focus_returns_as_soon_as_ancestor_is_visible(cx: &mut gpui::TestAppContext) {
