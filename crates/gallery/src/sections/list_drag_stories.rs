@@ -1,6 +1,6 @@
 use gpui::{
-    App, BoxShadow, Context, FocusHandle, IntoElement, Render, SharedString, Window, div, point,
-    prelude::*, px,
+    App, BoxShadow, Context, Entity, FocusHandle, IntoElement, Render, SharedString, Window, div,
+    point, prelude::*, px,
 };
 
 use gravity_uikit::theme::direction;
@@ -213,55 +213,72 @@ enum Preview {
     Sheet { title: &'static str },
 }
 
-struct ListDragStory {
+struct SortableList {
     id: &'static str,
-    preview: Preview,
+    label: &'static str,
     viewport_height: Option<f32>,
     rows: Vec<DragRow>,
+    #[cfg(test)]
+    renders: usize,
+}
+
+struct ListDragStory {
+    preview: Preview,
+    list: Entity<SortableList>,
     open: bool,
     opener: FocusHandle,
 }
 
 impl ListDragStory {
     fn new(id: &'static str, cx: &mut Context<Self>) -> Self {
-        let (preview, viewport_height, rows) = match id {
+        let (label, preview, viewport_height, rows) = match id {
             "drag-and-drop" => (
+                "Vinyl",
                 Preview::List { width: 320.0 },
                 None,
                 tracks(VINYL, VINYL.len(), false),
             ),
             "drag-and-drop-virtualized" => (
+                "Vinyl archive",
                 Preview::List { width: 400.0 },
                 Some(480.0),
                 tracks(VINYL_ARCHIVE, 1000, true),
             ),
-            "drag-and-drop-custom-row" => (Preview::List { width: 360.0 }, None, speakers()),
+            "drag-and-drop-custom-row" => {
+                ("Speakers", Preview::List { width: 360.0 }, None, speakers())
+            }
             "drag-and-drop-in-sheet" => (
+                "Playlist",
                 Preview::Sheet { title: "Playlist" },
                 None,
                 tracks(PLAYLIST, PLAYLIST.len(), false),
             ),
             "drag-and-drop-in-sheet-virtualized" => (
+                "Archive",
                 Preview::Sheet { title: "Archive" },
                 Some(320.0),
                 tracks(SHEET_ARCHIVE, 500, false),
             ),
             "pragmatic-drag-and-drop" => (
+                "Playlist",
                 Preview::List { width: 320.0 },
                 None,
                 tracks(PRAGMATIC, PRAGMATIC.len(), false),
             ),
             "pragmatic-drag-and-drop-virtualized" => (
+                "Big queue",
                 Preview::List { width: 400.0 },
                 Some(480.0),
                 tracks(PRAGMATIC_ARCHIVE, 2000, true),
             ),
             "dnd-kit" => (
+                "Queue",
                 Preview::List { width: 320.0 },
                 None,
                 tracks(DND_KIT, DND_KIT.len(), false),
             ),
             "dnd-kit-virtualized" => (
+                "Big sortable queue",
                 Preview::List { width: 400.0 },
                 Some(480.0),
                 tracks(DND_KIT_ARCHIVE, 2000, true),
@@ -269,103 +286,141 @@ impl ListDragStory {
             _ => unreachable!(),
         };
         Self {
-            id,
             preview,
-            viewport_height,
-            rows,
+            list: cx.new(|_| SortableList {
+                id,
+                label,
+                viewport_height,
+                rows,
+                #[cfg(test)]
+                renders: 0,
+            }),
             open: false,
             opener: cx.focus_handle(),
         }
     }
+
+    fn sheet(&self, title: &'static str, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .child(
+                Button::new("list-story-open-sheet")
+                    .label("Open the sheet")
+                    .with_focus_handle(self.opener.clone())
+                    .on_click(cx.listener(|story, _, _, cx| {
+                        story.open = true;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Sheet::new("list-story-sheet")
+                    .open(self.open)
+                    .title(title)
+                    .return_focus(self.opener.clone())
+                    .on_close({
+                        let story = cx.weak_entity();
+                        move |_, cx| {
+                            let _ = story.update(cx, |story, cx| {
+                                story.open = false;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .child(self.list.clone()),
+            )
+    }
 }
 
-impl Render for ListDragStory {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl SortableList {
+    fn sortable(&self, cx: &mut Context<Self>) -> List {
         let rtl = direction(cx).is_rtl();
         let reorder = cx.listener(|story, event: &ListReorderEvent, _, cx| {
             if event.apply(&mut story.rows, |row| row.id.as_ref()) {
                 cx.notify();
             }
         });
-        let list = List::new(self.id)
+        List::new(self.id)
+            .accessibility_label(self.label)
             .keyboard_navigation(true)
-            .when_some(self.viewport_height, |list, height| {
-                list.max_height(px(height))
-                    .virtualization(ListVirtualization::default())
-            })
             .items(self.rows.iter().map(|row| {
                 let title = row.title.clone();
                 let item = ListItemView::new(row.id.clone())
                     .title(title.clone())
                     .slot_metrics(px(12.0), px(8.0))
                     .wrap_title(true);
-                if let Some(detail) = row.detail {
-                    item.render_row(move |row, state, theme| {
-                        let outline = if state.active {
-                            theme.color.line_brand
-                        } else {
-                            theme.color.line_generic
-                        };
-                        row.h(px(60.0))
-                            .px(px(12.0))
-                            .gap(px(12.0))
-                            .mb(px(8.0))
-                            .rounded(px(12.0))
-                            .bg(theme.color.base_float)
-                            .shadow(vec![BoxShadow {
-                                inset: false,
-                                color: outline.into(),
-                                offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(0.0),
-                                spread_radius: px(2.0),
-                            }])
-                            .child(
-                                h_flex()
-                                    .when(rtl, |person| person.flex_row_reverse())
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(Avatar::text(title.clone()).size(AvatarSize::S))
-                                    .child(
-                                        v_flex()
-                                            .when(rtl, |details| details.items_end())
-                                            .child(Text::new(title))
-                                            .child(Text::new(detail).color(TextColor::Secondary)),
-                                    ),
-                            )
-                    })
-                } else {
-                    item
+                match row.detail {
+                    Some(detail) => Self::speaker_row(item, title, detail, rtl),
+                    None => item,
                 }
             }))
-            .on_reorder(move |event, window, cx| reorder(&event, window, cx));
-        match self.preview {
-            Preview::List { width } => div().w(px(width)).max_w_full().child(list),
-            Preview::Sheet { title } => div()
+            .on_reorder(move |event, window, cx| reorder(&event, window, cx))
+    }
+
+    fn speaker_row(
+        item: ListItemView,
+        title: SharedString,
+        detail: &'static str,
+        rtl: bool,
+    ) -> ListItemView {
+        item.render_row(move |row, state, theme| {
+            let outline = if state.active {
+                theme.color.line_brand
+            } else {
+                theme.color.line_generic
+            };
+            row.h(px(60.0))
+                .px(px(12.0))
+                .gap(px(12.0))
+                .mb(px(8.0))
+                .rounded(px(12.0))
+                .bg(theme.color.base_float)
+                .shadow(vec![BoxShadow {
+                    inset: false,
+                    color: outline.into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(2.0),
+                }])
                 .child(
-                    Button::new("list-story-open-sheet")
-                        .label("Open the sheet")
-                        .with_focus_handle(self.opener.clone())
-                        .on_click(cx.listener(|story, _, _, cx| {
-                            story.open = true;
-                            cx.notify();
-                        })),
+                    h_flex()
+                        .when(rtl, |person| person.flex_row_reverse())
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(Avatar::text(title.clone()).size(AvatarSize::S))
+                        .child(
+                            v_flex()
+                                .when(rtl, |details| details.items_end())
+                                .child(Text::new(title))
+                                .child(Text::new(detail).color(TextColor::Secondary)),
+                        ),
                 )
-                .child(
-                    Sheet::new("list-story-sheet")
-                        .open(self.open)
-                        .title(title)
-                        .return_focus(self.opener.clone())
-                        .on_close({
-                            let story = cx.weak_entity();
-                            move |_, cx| {
-                                let _ = story.update(cx, |story, cx| {
-                                    story.open = false;
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .child(list),
-                ),
+        })
+    }
+
+    fn virtualized(&self, height: f32, cx: &mut Context<Self>) -> List {
+        self.sortable(cx)
+            .max_height(px(height))
+            .virtualization(ListVirtualization::default())
+    }
+}
+
+impl Render for SortableList {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        match self.viewport_height {
+            Some(height) => self.virtualized(height, cx),
+            None => self.sortable(cx),
+        }
+    }
+}
+
+impl Render for ListDragStory {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.preview {
+            Preview::List { width } => div().w(px(width)).max_w_full().child(self.list.clone()),
+            Preview::Sheet { title } => self.sheet(title, cx),
         }
     }
 }
@@ -406,4 +461,25 @@ fn speakers() -> Vec<DragRow> {
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state(id, cx, |_, cx| ListDragStory::new(id, cx))
+}
+
+#[gpui::test]
+fn hidden_archive_skips_list_rendering(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(|cx| {
+        gravity_uikit::set_motion_preference(cx, gravity_uikit::MotionPreference::Reduced)
+    });
+    let (view, cx) =
+        cx.add_window_view(|_, cx| ListDragStory::new("drag-and-drop-in-sheet-virtualized", cx));
+    cx.run_until_parked();
+    let list = cx.update(|_, cx| view.read(cx).list.clone());
+    assert_eq!(cx.update(|_, cx| list.read(cx).renders), 0);
+    cx.update(|_, cx| {
+        view.update(cx, |story, cx| {
+            story.open = true;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| list.read(cx).renders) > 0);
 }

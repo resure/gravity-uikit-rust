@@ -44,24 +44,29 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         None => "section",
     };
     let (path, text, implementation, function) = match (section, example) {
+        ("list", Some("drag-and-drop" | "pragmatic-drag-and-drop" | "dnd-kit")) => {
+            example_file!("list_drag_stories", Some("impl SortableList"), "sortable")
+        }
         (
             "list",
             Some(
-                "drag-and-drop"
-                | "drag-and-drop-virtualized"
-                | "drag-and-drop-custom-row"
-                | "drag-and-drop-in-sheet"
-                | "drag-and-drop-in-sheet-virtualized"
-                | "pragmatic-drag-and-drop"
+                "drag-and-drop-virtualized"
                 | "pragmatic-drag-and-drop-virtualized"
-                | "dnd-kit"
                 | "dnd-kit-virtualized",
             ),
         ) => example_file!(
             "list_drag_stories",
-            Some("impl Render for ListDragStory"),
-            "render"
+            Some("impl SortableList"),
+            "virtualized"
         ),
+        ("list", Some("drag-and-drop-custom-row")) => example_file!(
+            "list_drag_stories",
+            Some("impl SortableList"),
+            "speaker_row"
+        ),
+        ("list", Some("drag-and-drop-in-sheet" | "drag-and-drop-in-sheet-virtualized")) => {
+            example_file!("list_drag_stories", Some("impl ListDragStory"), "sheet")
+        }
         ("list", Some("default")) => example_file!("list_stories", "languages"),
         ("list", Some("sizes")) => example_file!("list_stories", "sizes"),
         ("list", Some("sections")) => example_file!("list_stories", "sections"),
@@ -536,7 +541,7 @@ mod tests {
                 "list",
                 Some("drag-and-drop"),
                 "list_drag_stories.rs",
-                "fn render(",
+                "fn sortable(",
             ),
             ("list", Some("default"), "list_stories.rs", "fn languages("),
             (
@@ -776,6 +781,14 @@ mod tests {
             ("modal", "default", "Modal::new"),
             ("list", "default", "List::new"),
             ("list", "drag-and-drop", "List::new"),
+            ("list", "drag-and-drop-virtualized", ".virtualization("),
+            ("list", "drag-and-drop-custom-row", ".render_row("),
+            ("list", "drag-and-drop-in-sheet", "Sheet::new"),
+            (
+                "list",
+                "drag-and-drop-in-sheet-virtualized",
+                ".return_focus(",
+            ),
             ("link", "showcase", "Link::new"),
             ("select", "simple", ".placeholder("),
             ("select", "with-groups", "SelectGroup::new"),
