@@ -109,6 +109,7 @@ pub struct Dialog {
     header_after: Option<AnyElement>,
     body: Vec<AnyElement>,
     body_scrollable: bool,
+    body_scroll_handle: Option<ScrollHandle>,
     body_borders: bool,
     footer: Option<AnyElement>,
     render_buttons: Option<FooterButtons>,
@@ -153,6 +154,7 @@ impl Dialog {
             header_after: None,
             body: Vec::new(),
             body_scrollable: true,
+            body_scroll_handle: None,
             body_borders: false,
             footer: None,
             render_buttons: None,
@@ -231,6 +233,11 @@ impl Dialog {
     /// Setting false lets the entire dialog scroll, matching Gravity's desktop default.
     pub fn body_scrollable(mut self, scrollable: bool) -> Self {
         self.body_scrollable = scrollable;
+        self
+    }
+
+    pub fn with_body_scroll_handle(mut self, handle: ScrollHandle) -> Self {
+        self.body_scroll_handle = Some(handle);
         self
     }
 
@@ -421,6 +428,7 @@ impl RenderOnce for Dialog {
             header_after,
             body,
             body_scrollable,
+            body_scroll_handle,
             body_borders,
             footer,
             render_buttons,
@@ -467,8 +475,10 @@ impl RenderOnce for Dialog {
                 DialogInitialFocus::Apply => apply_focus.clone(),
             });
         let scrollable = body_scrollable || mobile;
-        let body_scroll = (scrollable && !body.is_empty())
-            .then(|| overlay_scroll(&format!("{id}-body"), window, cx));
+        let body_scroll = (scrollable && !body.is_empty()).then(|| {
+            let (scroll, bar) = overlay_scroll(&format!("{id}-body"), window, cx);
+            (body_scroll_handle.unwrap_or(scroll), bar)
+        });
         let body_focus = body_scroll.as_ref().map(|(scroll, _)| {
             let overflow = scroll.max_offset();
             keyed_focus_handle(

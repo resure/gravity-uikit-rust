@@ -50,7 +50,8 @@ Page Up, Page Down, Home, and End scroll the focused preview pane in docs and st
 Tab reaches the pane when its content overflows. Clicking blank preview space moves focus off
 the current control. Unmapped Storybook routes and links to source files open in the browser.
 Every embedded example offers Show Rust and Copy Rust for the source of its native preview.
-Full Rust source opens the corresponding gallery file. Source panels are selectable and use
+Full Rust source opens the gallery file at the example’s declaration. Switching between the
+example and the file preserves each view’s scroll position. Source panels are selectable and use
 Gravity color tokens to highlight Rust syntax. Tab reaches source panels and their buttons.
 Left and Right scroll long lines inside the focused panel, and a draggable rail appears when
 the lines overflow. The Rust example dialog scrolls both axes in one viewport so the horizontal

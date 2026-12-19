@@ -22,6 +22,8 @@ mod source;
 #[path = "docs_table.rs"]
 mod table;
 
+pub(super) const CODE_LINE_HEIGHT: Pixels = px(19.0);
+
 pub(super) fn rust_dialog_code(
     id: &str,
     code: &'static str,

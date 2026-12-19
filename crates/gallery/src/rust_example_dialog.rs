@@ -1,4 +1,7 @@
-use gpui::{App, Context, IntoElement, RenderOnce, SharedString, Window, prelude::*, px};
+use gpui::{
+    App, Context, IntoElement, RenderOnce, ScrollHandle, SharedString, Window, point, prelude::*,
+    px,
+};
 
 use gravity_uikit::{
     ActiveTheme, Button, ButtonSize, ButtonView, ClipboardButton, Dialog, IconName,
@@ -11,7 +14,44 @@ pub(super) struct RustExampleDialog {
     source: rust_examples::RustExample,
     location: SharedString,
     full: bool,
+    example_scroll: ScrollHandle,
+    file_scroll: ScrollHandle,
     open: bool,
+}
+
+impl RustExampleDialog {
+    fn new(source: rust_examples::RustExample, full: bool) -> Self {
+        let location = format!("{}:{}", source.path, source.line).into();
+        let file_scroll = ScrollHandle::new();
+        file_scroll.set_offset(point(
+            px(0.0),
+            -component_docs::CODE_LINE_HEIGHT * source.line.saturating_sub(1) as f32,
+        ));
+        Self {
+            example_scroll: ScrollHandle::new(),
+            file_scroll,
+            source,
+            location,
+            full,
+            open: true,
+        }
+    }
+
+    fn view(&self) -> (&'static str, &'static str, &ScrollHandle) {
+        if self.full {
+            (
+                "gallery-rust-full-source",
+                self.source.text,
+                &self.file_scroll,
+            )
+        } else {
+            (
+                "gallery-rust-render-function",
+                self.source.entry,
+                &self.example_scroll,
+            )
+        }
+    }
 }
 
 #[derive(IntoElement)]
@@ -41,13 +81,7 @@ impl Gallery {
         full: bool,
         cx: &mut Context<Self>,
     ) {
-        let location = format!("{}:{}", source.path, source.line).into();
-        self.rust_example_dialog = Some(RustExampleDialog {
-            source,
-            location,
-            full,
-            open: true,
-        });
+        self.rust_example_dialog = Some(RustExampleDialog::new(source, full));
         cx.notify();
     }
 
@@ -64,11 +98,7 @@ impl Gallery {
 
     pub(super) fn rust_example_dialog(&self, compact: bool, cx: &Context<Self>) -> Option<Dialog> {
         let state = self.rust_example_dialog.as_ref()?;
-        let (id, code) = if state.full {
-            ("gallery-rust-full-source", state.source.text)
-        } else {
-            ("gallery-rust-render-function", state.source.entry)
-        };
+        let (id, code, scroll) = state.view();
         let has_full_source = state.source.entry.len() < state.source.text.len();
         let gallery = cx.weak_entity();
         let toggle = gallery.clone();
@@ -79,6 +109,7 @@ impl Gallery {
                 .mobile(compact)
                 .width(px(900.0))
                 .body_borders(true)
+                .with_body_scroll_handle(scroll.clone())
                 .header(
                     v_flex()
                         .gap(spacing::X1)
@@ -142,5 +173,32 @@ impl Gallery {
                     }
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_source_starts_at_the_entry_and_each_view_keeps_its_position() {
+        let source = rust_examples::source("text_input", None).unwrap();
+        let mut dialog = RustExampleDialog::new(source, false);
+        let snippet = point(px(-50.), px(-140.));
+        let file = point(px(-12.), px(-810.));
+        dialog.view().2.set_offset(snippet);
+        dialog.full = true;
+        let (_, text, scroll) = dialog.view();
+        assert_eq!(text, source.text);
+        let preceding = text.split_once(source.entry).unwrap().0.lines().count();
+        assert_eq!(
+            scroll.offset().y,
+            -component_docs::CODE_LINE_HEIGHT * preceding as f32
+        );
+        scroll.set_offset(file);
+        dialog.full = false;
+        assert_eq!(dialog.view().2.offset(), snippet);
+        dialog.full = true;
+        assert_eq!(dialog.view().2.offset(), file);
     }
 }

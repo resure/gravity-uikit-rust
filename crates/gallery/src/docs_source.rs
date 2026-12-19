@@ -245,7 +245,7 @@ impl Source {
             .font_family(family)
             .text_size(font_size)
             .font_weight(FontWeight::NORMAL)
-            .line_height(px(19.0))
+            .line_height(super::CODE_LINE_HEIGHT)
             .whitespace_nowrap()
             .child(selectable_styled_text(
                 SharedString::from(format!("{id}-text")),
