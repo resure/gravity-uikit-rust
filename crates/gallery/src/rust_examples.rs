@@ -71,23 +71,44 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("select", Some("form")) => example_file!("select_stories", "form"),
         ("select", Some("with-action-buttons")) => example_file!("select_stories", "action_select"),
         ("select", Some("nullable-values")) => example_file!("select_stories", "nullable"),
-        ("select", Some("with-user-options" | "with-user-selected-options")) => {
-            example_file!("select_stories", "colored_options")
-        }
         ("select", Some("with-mobile-custom-options")) => {
             example_file!("select_stories", "mobile_custom_options")
         }
-        (
-            "select",
-            Some(
-                "with-user-control-and-native-custom-icon"
-                | "with-user-control-and-custom-placement",
-            ),
-        ) => example_file!("select_stories", "custom_trigger"),
         ("select", Some("with-custom-filter-section")) => {
             example_file!("select_stories", "custom_filter")
         }
-        ("select", Some(_)) => example_file!("select_stories", "example"),
+        ("select", Some("with-user-options")) => example_file!("select_stories", "user_options"),
+        ("select", Some("with-user-selected-options")) => {
+            example_file!("select_stories", "user_selected_options")
+        }
+        ("select", Some("with-user-control-and-native-custom-icon")) => {
+            example_file!("select_stories", "custom_icon")
+        }
+        ("select", Some("with-user-control-and-custom-placement")) => {
+            example_file!("select_stories", "custom_placement")
+        }
+        ("select", Some("default")) => example_file!("select_stories", "default_select"),
+        ("select", Some("simple")) => example_file!("select_stories", "simple_select"),
+        ("select", Some("with-groups")) => example_file!("select_stories", "grouped_select"),
+        ("select", Some("with-disabled-options")) => {
+            example_file!("select_stories", "disabled_options")
+        }
+        ("select", Some("with-selection-summary")) => {
+            example_file!("select_stories", "selection_summary")
+        }
+        ("select", Some("with-virtualized-list")) => {
+            example_file!("select_stories", "virtualized_select")
+        }
+        ("select", Some("with-custom-renderer-and-tooltip-at-disabled-item")) => {
+            example_file!("select_stories", "disabled_tooltip")
+        }
+        ("select", Some("with-custom-popup")) => example_file!("select_stories", "custom_popup"),
+        ("select", Some("with-outside-error")) => example_file!("select_stories", "outside_error"),
+        ("select", Some("with-inside-error")) => example_file!("select_stories", "inside_error"),
+        ("select", Some("with-counter")) => example_file!("select_stories", "counter_select"),
+        ("select", Some("with-custom-counter")) => {
+            example_file!("select_stories", "custom_counter")
+        }
         ("table", Some("default")) => example_file!("table_stories", "plain_table"),
         ("table", Some(_)) => example_file!(
             "table_stories",
@@ -374,6 +395,21 @@ mod tests {
     }
 
     #[test]
+    fn select_stories_have_distinct_rust_examples() {
+        let mut entries = std::collections::HashSet::new();
+        for story in sections::examples("select") {
+            let snippet = source("select", Some(story.id)).unwrap();
+            assert!(
+                entries.insert(snippet.entry),
+                "duplicate example for {}",
+                story.id
+            );
+            assert_ne!(snippet.entry, snippet.text);
+            assert!(!snippet.entry.contains("match id {"));
+        }
+    }
+
+    #[test]
     fn tab_examples_show_their_own_configuration() {
         let cases = [
             ("default", "Tabs::new"),
@@ -461,7 +497,7 @@ mod tests {
                 "select",
                 Some("default"),
                 "select_stories.rs",
-                "fn example(",
+                "fn default_select(",
             ),
             (
                 "text_input",
@@ -689,6 +725,34 @@ mod tests {
             ("list", "default", "List::new"),
             ("list", "drag-and-drop", "List::new"),
             ("link", "showcase", "Link::new"),
+            ("select", "simple", ".placeholder("),
+            ("select", "with-groups", "SelectGroup::new"),
+            ("select", "with-disabled-options", ".disabled("),
+            ("select", "with-selection-summary", "All ticket types"),
+            ("select", "with-virtualized-list", ".virtualization("),
+            ("select", "with-custom-popup", ".render_popup("),
+            (
+                "select",
+                "with-outside-error",
+                "SelectErrorPlacement::Outside",
+            ),
+            (
+                "select",
+                "with-inside-error",
+                "SelectErrorPlacement::Inside",
+            ),
+            ("select", "with-counter", ".has_counter(true)"),
+            ("select", "with-custom-counter", ".render_counter("),
+            (
+                "select",
+                "with-user-control-and-native-custom-icon",
+                ".clear_icon(",
+            ),
+            (
+                "select",
+                "with-user-control-and-custom-placement",
+                ".placement(",
+            ),
             ("select", "popup-width", ".match_popup_width()"),
             ("select", "form", "Select::new"),
             ("select", "with-action-buttons", ".render_popup("),

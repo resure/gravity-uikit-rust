@@ -147,10 +147,6 @@ fn numbered(
     })
 }
 
-fn standard(id: &str) -> Select {
-    Select::new(id.to_owned()).placeholder("Values")
-}
-
 fn select_dialog(result: Entity<Option<String>>, cx: &App) -> Dialog {
     let message = result.read(cx).clone();
     Dialog::new("select-result")
@@ -463,18 +459,35 @@ fn palette(window: &mut Window, cx: &mut App) -> [Hsla; 8] {
     .map(Into::into)
 }
 
-fn colored_options(id: &str, window: &mut Window, cx: &mut App, custom_selected: bool) -> Select {
+fn colored_options(
+    range: std::ops::RangeInclusive<u32>,
+    colors: [Hsla; 8],
+) -> impl Iterator<Item = SelectOption> {
+    range.map(move |i| {
+        let label = format!("Value{}", if i > 4 { i - 2 } else { i });
+        let option = SelectOption::new(format!("val{i}"), label.clone()).height(px(22.0));
+        option.content(div().text_color(colors[i as usize - 1]).child(label))
+    })
+}
+
+fn user_options(window: &mut Window, cx: &mut App) -> Select {
     let colors = palette(window, cx);
-    let options = |start: u32, end: u32| {
-        (start..=end).map(move |i| {
-            let label = format!("Value{}", if i > 4 { i - 2 } else { i });
-            let option = SelectOption::new(format!("val{i}"), label.clone()).height(px(22.0));
-            option.content(div().text_color(colors[i as usize - 1]).child(label))
-        })
-    };
-    let select = standard(id).options(options(1, 4));
-    if custom_selected {
-        select.render_selection(move |values, labels, cx| {
+    Select::new("with-user-options")
+        .placeholder("Values")
+        .options(colored_options(1..=4, colors))
+        .group(
+            SelectGroup::new("Group")
+                .height(px(32.))
+                .options(colored_options(5..=6, colors)),
+        )
+}
+
+fn user_selected_options(window: &mut Window, cx: &mut App) -> Select {
+    let colors = palette(window, cx);
+    Select::new("with-user-selected-options")
+        .placeholder("Values")
+        .options(colored_options(1..=4, colors))
+        .render_selection(move |values, labels, cx| {
             row(cx, px(6.0))
                 .children(values.iter().zip(labels).map(|(value, label)| {
                     let index = value
@@ -486,13 +499,6 @@ fn colored_options(id: &str, window: &mut Window, cx: &mut App, custom_selected:
                 }))
                 .into_any_element()
         })
-    } else {
-        select.group(
-            SelectGroup::new("Group")
-                .height(px(32.0))
-                .options(options(5, 6)),
-        )
-    }
 }
 
 fn mobile_custom_options(window: &mut Window, cx: &mut App) -> Div {
@@ -562,28 +568,25 @@ fn mobile_custom_options(window: &mut Window, cx: &mut App) -> Div {
     row(cx, spacing::X2).children(selects)
 }
 
-fn custom_trigger(id: &str, custom_icon: bool) -> Select {
-    let control = if custom_icon {
-        Button::new("select-user-control").label("User control")
-    } else {
-        Button::icon("select-user-placement", IconName::Plus)
-    };
-    let select = Select::new(id.to_owned())
+fn custom_icon() -> Select {
+    let control = Button::new("select-user-control").label("User control");
+    Select::new("with-user-control-and-native-custom-icon")
         .trigger(control.view(ButtonView::Action).focusable(false))
-        .default_value(custom_icon.then_some("val2"));
-    if custom_icon {
-        select
-            .has_clear(true)
-            .clear_icon(IconName::TrashBin)
-            .options(numbered(1..=2, false))
-            .option(SelectOption::new("val3", "\\"))
-            .option(SelectOption::new("val4", "Value4"))
-    } else {
-        select
-            .placement(PopupPlacement::Bottom)
-            .options(numbered(1..=4, false))
-            .option(SelectOption::new("val5", "Some long value"))
-    }
+        .default_value(["val2"])
+        .has_clear(true)
+        .clear_icon(IconName::TrashBin)
+        .options(numbered(1..=2, false))
+        .option(SelectOption::new("val3", "\\"))
+        .option(SelectOption::new("val4", "Value4"))
+}
+
+fn custom_placement() -> Select {
+    let control = Button::icon("select-user-placement", IconName::Plus);
+    Select::new("with-user-control-and-custom-placement")
+        .trigger(control.view(ButtonView::Action).focusable(false))
+        .placement(PopupPlacement::Bottom)
+        .options(numbered(1..=4, false))
+        .option(SelectOption::new("val5", "Some long value"))
 }
 
 #[derive(Default)]
@@ -596,7 +599,8 @@ fn custom_filter(window: &mut Window, cx: &mut App) -> Select {
     let config = local::<MatchOptions>("select-match-options", window, cx);
     let case_sensitive = config.read(cx).case_sensitive;
     let whole_word = config.read(cx).whole_word;
-    standard("select-custom-filter")
+    Select::new("select-custom-filter")
+        .placeholder("Values")
         .filterable(true)
         .filter_placeholder("")
         .options([
@@ -752,6 +756,141 @@ fn width_showcase(cx: &App) -> Div {
         .child(width_select("width-multi", false, false, SelectWidth::Auto).multiple(true))
 }
 
+fn default_select() -> Select {
+    Select::new("default")
+        .options((1..=4).map(|i| SelectOption::new(format!("val{i}"), format!("Value{i}"))))
+}
+
+fn simple_select() -> Select {
+    Select::new("simple")
+        .placeholder("Values")
+        .options((1..=4).map(|i| SelectOption::new(format!("val{i}"), format!("Value{i}"))))
+}
+
+fn grouped_select() -> Select {
+    Select::new("with-groups")
+        .placeholder("Values")
+        .groups((1..=3).map(|i| {
+            SelectGroup::new(format!("Group {i}")).options(numbered(i * 2 - 1..=i * 2, false))
+        }))
+}
+
+fn disabled_options() -> Select {
+    Select::new("with-disabled-options")
+        .placeholder("Values")
+        .options(
+            numbered(1..=4, false)
+                .enumerate()
+                .map(|(i, option)| option.disabled(i % 2 == 0)),
+        )
+}
+
+fn selection_summary() -> Select {
+    Select::new("with-selection-summary")
+        .multiple(true)
+        .placeholder("Ticket types")
+        .options([
+            SelectOption::new("bug", "Bug"),
+            SelectOption::new("task", "Task"),
+            SelectOption::new("epic", "Epic"),
+        ])
+        .render_selection(|_, labels, _| {
+            if labels.len() == 3 {
+                "All ticket types".into_any_element()
+            } else {
+                labels.join(" and ").into_any_element()
+            }
+        })
+}
+
+fn virtualized_select() -> Select {
+    Select::new("with-virtualized-list")
+        .placeholder("Values")
+        .virtualization(SelectVirtualization::default())
+        .options((1..=100).map(|i| SelectOption::new(format!("val{i}"), format!("Value {i}"))))
+}
+
+fn disabled_tooltip(window: &mut Window, cx: &mut App) -> Select {
+    let gray = palette(window, cx)[6];
+    Select::new("with-custom-renderer-and-tooltip-at-disabled-item")
+        .placeholder("Values")
+        .option(SelectOption::new("1", "1"))
+        .option(
+            SelectOption::new("2", "Hover here").disabled(true).content(
+                Tooltip::new("Tooltip").attach(
+                    div()
+                        .id("select-disabled-tooltip")
+                        .text_color(gray)
+                        .child("Hover here"),
+                ),
+            ),
+        )
+}
+
+fn custom_popup() -> Select {
+    Select::new("with-custom-popup")
+        .placeholder("Values")
+        .filterable(true)
+        .filter_placeholder("")
+        .options(numbered(1..=4, false))
+        .render_popup(|parts, _| {
+            v_flex()
+                .child("---- Before Filter ----")
+                .children(parts.filter)
+                .child("---- After Filter, Before List ----")
+                .child(parts.list)
+                .child("---- After List ----")
+                .into_any_element()
+        })
+}
+
+fn outside_error() -> Select {
+    Select::new("with-outside-error")
+        .placeholder("Values")
+        .error(VALIDATION_ERROR)
+        .error_placement(SelectErrorPlacement::Outside)
+        .options(numbered(1..=4, false))
+}
+
+fn inside_error() -> Select {
+    Select::new("with-inside-error")
+        .placeholder("Values")
+        .error(VALIDATION_ERROR)
+        .error_placement(SelectErrorPlacement::Inside)
+        .options(numbered(1..=4, false))
+}
+
+fn counter_select() -> Select {
+    Select::new("with-counter")
+        .placeholder("Values")
+        .multiple(true)
+        .has_counter(true)
+        .default_value(["val1", "val2"])
+        .options(numbered(1..=4, false))
+}
+
+fn custom_counter(window: &mut Window, cx: &mut App) -> Select {
+    let colors = palette(window, cx);
+    Select::new("with-custom-counter")
+        .placeholder("Values")
+        .multiple(true)
+        .has_counter(true)
+        .default_value(["val1", "val2", "val3"])
+        .options(numbered(1..=4, false))
+        .render_counter(move |count, disabled, _| match count {
+            0 => None,
+            1 => Some(div().child(count.to_string()).into_any_element()),
+            _ => Some(
+                div()
+                    .px(spacing::X2)
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(if disabled { colors[6] } else { colors[7] })
+                    .child(format!("+{count}"))
+                    .into_any_element(),
+            ),
+        })
+}
+
 pub(in crate::sections) fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
     let title = EXAMPLES
         .iter()
@@ -759,133 +898,38 @@ pub(in crate::sections) fn example(id: &'static str, window: &mut Window, cx: &m
         .unwrap()
         .title;
     let content = match id {
-        "default" => {
-            return row(cx, spacing::X2).child(Select::new(id).options(numbered(1..=4, false)));
-        }
+        "default" => return row(cx, spacing::X2).child(default_select()),
         "popup-width" => return width_showcase(cx),
         "use-select-options" => return row(cx, spacing::X2).child(use_select_options(window, cx)),
         "form" => return form(window, cx),
         "with-action-buttons" => return actions(window, cx),
-        "simple" => row(cx, spacing::X2).child(standard(id).options(numbered(1..=4, false))),
+        "simple" => row(cx, spacing::X2).child(simple_select()),
         "nullable-values" => nullable(cx),
-        "with-groups" => row(cx, spacing::X2).child(standard(id).groups((1..=3).map(|i| {
-            SelectGroup::new(format!("Group {i}")).options(numbered(i * 2 - 1..=i * 2, false))
-        }))),
-        "with-disabled-options" => row(cx, spacing::X2).child(
-            standard(id).options(
-                numbered(1..=4, false)
-                    .enumerate()
-                    .map(|(i, option)| option.disabled(i % 2 == 0)),
-            ),
-        ),
-        "with-user-options" | "with-user-selected-options" => {
-            let select = colored_options(id, window, cx, id == "with-user-selected-options");
-            row(cx, spacing::X2).child(select)
+        "with-groups" => row(cx, spacing::X2).child(grouped_select()),
+        "with-disabled-options" => row(cx, spacing::X2).child(disabled_options()),
+        "with-user-options" => row(cx, spacing::X2).child(user_options(window, cx)),
+        "with-user-selected-options" => {
+            row(cx, spacing::X2).child(user_selected_options(window, cx))
         }
         "with-mobile-custom-options" => mobile_custom_options(window, cx),
-        "with-selection-summary" => row(cx, spacing::X2).child(
-            standard(id)
-                .multiple(true)
-                .placeholder("Ticket types")
-                .options([
-                    SelectOption::new("bug", "Bug"),
-                    SelectOption::new("task", "Task"),
-                    SelectOption::new("epic", "Epic"),
-                ])
-                .render_selection(|_, labels, _| {
-                    if labels.len() == 3 {
-                        "All ticket types".into_any_element()
-                    } else {
-                        labels.join(" and ").into_any_element()
-                    }
-                }),
-        ),
-        "with-user-control-and-native-custom-icon" => {
-            row(cx, spacing::X2).child(custom_trigger(id, true))
+        "with-selection-summary" => row(cx, spacing::X2).child(selection_summary()),
+        "with-user-control-and-native-custom-icon" => row(cx, spacing::X2).child(custom_icon()),
+        "with-user-control-and-custom-placement" => {
+            row(cx, spacing::X2).px(px(100.0)).child(custom_placement())
         }
-        "with-user-control-and-custom-placement" => row(cx, spacing::X2)
-            .px(px(100.0))
-            .child(custom_trigger(id, false)),
-        "with-virtualized-list" => row(cx, spacing::X2).child(
-            standard(id)
-                .virtualization(SelectVirtualization::default())
-                .options(numbered(1..=100, true)),
-        ),
+        "with-virtualized-list" => row(cx, spacing::X2).child(virtualized_select()),
         "with-custom-renderer-and-tooltip-at-disabled-item" => {
-            let gray = palette(window, cx)[6];
-            row(cx, spacing::X2).child(
-                standard(id).option(SelectOption::new("1", "1")).option(
-                    SelectOption::new("2", "Hover here").disabled(true).content(
-                        Tooltip::new("Tooltip").attach(
-                            div()
-                                .id("select-disabled-tooltip")
-                                .text_color(gray)
-                                .child("Hover here"),
-                        ),
-                    ),
-                ),
-            )
+            row(cx, spacing::X2).child(disabled_tooltip(window, cx))
         }
         "with-custom-filter-section" => {
             let select = custom_filter(window, cx);
             row(cx, spacing::X2).child(select)
         }
-        "with-custom-popup" => row(cx, spacing::X2).child(
-            standard(id)
-                .filterable(true)
-                .filter_placeholder("")
-                .options(numbered(1..=4, false))
-                .render_popup(|parts, _| {
-                    v_flex()
-                        .child("---- Before Filter ----")
-                        .children(parts.filter)
-                        .child("---- After Filter, Before List ----")
-                        .child(parts.list)
-                        .child("---- After List ----")
-                        .into_any_element()
-                }),
-        ),
-        "with-outside-error" => row(cx, spacing::X2).child(
-            standard(id)
-                .error(VALIDATION_ERROR)
-                .error_placement(SelectErrorPlacement::Outside)
-                .options(numbered(1..=4, false)),
-        ),
-        "with-inside-error" => row(cx, spacing::X2).child(
-            standard(id)
-                .error(VALIDATION_ERROR)
-                .error_placement(SelectErrorPlacement::Inside)
-                .options(numbered(1..=4, false)),
-        ),
-        "with-counter" => row(cx, spacing::X2).child(
-            standard(id)
-                .multiple(true)
-                .has_counter(true)
-                .default_value(["val1", "val2"])
-                .options(numbered(1..=4, false)),
-        ),
-        "with-custom-counter" => {
-            let colors = palette(window, cx);
-            row(cx, spacing::X2).child(
-                standard(id)
-                    .multiple(true)
-                    .has_counter(true)
-                    .default_value(["val1", "val2", "val3"])
-                    .options(numbered(1..=4, false))
-                    .render_counter(move |count, disabled, _| match count {
-                        0 => None,
-                        1 => Some(div().child(count.to_string()).into_any_element()),
-                        _ => Some(
-                            div()
-                                .px(spacing::X2)
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(if disabled { colors[6] } else { colors[7] })
-                                .child(format!("+{count}"))
-                                .into_any_element(),
-                        ),
-                    }),
-            )
-        }
+        "with-custom-popup" => row(cx, spacing::X2).child(custom_popup()),
+        "with-outside-error" => row(cx, spacing::X2).child(outside_error()),
+        "with-inside-error" => row(cx, spacing::X2).child(inside_error()),
+        "with-counter" => row(cx, spacing::X2).child(counter_select()),
+        "with-custom-counter" => row(cx, spacing::X2).child(custom_counter(window, cx)),
         _ => unreachable!(),
     };
     v_flex()
