@@ -610,6 +610,21 @@ impl RenderOnce for Suggest {
             SuggestWidth::Fixed(width) => width.max(Pixels::ZERO),
         }
         .min(maximum);
+        let basic = if self.render_control.is_none() {
+            let input = TextInput::new(self.id.clone(), self.input.clone());
+            Some(match self.configure_input {
+                Some(configure) => configure(input),
+                None => input,
+            })
+        } else {
+            None
+        };
+        let active_label = active.as_ref().and_then(|value| {
+            self.options
+                .iter()
+                .find(|option| !option.disabled && &option.value == value)
+                .map(|option| collapse_html_whitespace(option.label.clone()))
+        });
         let panel = if self.options.is_empty() {
             if self.loading {
                 let mut row = loading_row(
@@ -668,6 +683,13 @@ impl RenderOnce for Suggest {
                 .filter(|value| events.options.contains(value))
                 .map(|value| format!("option-{value}").into());
             let mut list = List::new(format!("{}-options", self.id))
+                .accessibility_label(
+                    basic
+                        .as_ref()
+                        .map(TextInput::accessible_name)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "Suggestions".into()),
+                )
                 .size(list_size)
                 .max_height(max_height)
                 .popup_options(px(4.0), width)
@@ -766,13 +788,9 @@ impl RenderOnce for Suggest {
                 .child(canvas(measure_anchor, |_, _, _, _| {}).absolute().inset_0())
                 .into_any_element()
         } else {
-            let basic = TextInput::new(self.id.clone(), self.input);
-            let basic = if let Some(configure) = self.configure_input {
-                configure(basic)
-            } else {
-                basic
-            };
             basic
+                .expect("default control")
+                .combo_box(visible, if visible { active_label } else { None })
                 .size(self.size)
                 .disabled(self.disabled)
                 .on_change(move |value, window, cx| update(value, window, cx))
@@ -926,7 +944,45 @@ impl RenderOnce for Suggest {
 
 #[cfg(test)]
 mod tests {
-    use super::Move;
+    use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn suggest_announces_the_active_label_and_clears_it_on_escape(cx: &mut gpui::TestAppContext) {
+        struct Page(Entity<TextInputState>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(280.)).child(
+                    Suggest::new("planet", self.0.clone())
+                        .configure_input(|input| input.placeholder("Choose a planet"))
+                        .options([
+                            SuggestOption::new("e").label("Earth").disabled(true),
+                            SuggestOption::new("m").label("Mars"),
+                        ]),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (_, cx) = cx.add_window_view(|_, cx| Page(cx.new(TextInputState::empty)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        for (keys, visible) in [("", false), ("down down", true), ("escape", false)] {
+            if !keys.is_empty() {
+                cx.simulate_keystrokes(keys);
+            }
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            assert!(tree.contains(r#""role": "EditableComboBox""#), "{tree}");
+            assert!(tree.contains(r#""label": "Choose a planet""#), "{tree}");
+            assert_eq!(tree.contains(r#""description": "Mars""#), visible, "{tree}");
+            assert_eq!(tree.contains(r#""role": "ListBox""#), visible, "{tree}");
+        }
+    }
 
     #[test]
     fn keyboard_cursor_enters_at_an_edge_wraps_and_pages_by_ten() {

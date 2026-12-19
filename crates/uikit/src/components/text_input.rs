@@ -1924,7 +1924,7 @@ struct InputAccessibility {
     label: Option<SharedString>,
     description: Option<SharedString>,
     invalid: bool,
-    select_filter: bool,
+    combo_expanded: Option<bool>,
 }
 
 /// The configuration the builders push into [`TextInputState`] every time they render.
@@ -3952,7 +3952,7 @@ impl Render for TextInputState {
                     gpui::Role::MultilineTextInput
                 } else if config.number.is_some() {
                     gpui::Role::SpinButton
-                } else if config.accessibility.select_filter {
+                } else if config.accessibility.combo_expanded.is_some() {
                     gpui::Role::EditableComboBox
                 } else {
                     gpui::Role::TextInput
@@ -3970,7 +3970,7 @@ impl Render for TextInputState {
                 let disabled = config.disabled;
                 let read_only = config.read_only;
                 let invalid = config.accessibility.invalid;
-                let filter = config.accessibility.select_filter;
+                let expanded = config.accessibility.combo_expanded;
                 root.role(role)
                     .aria_value(value)
                     .when_some(config.number, |root, number| {
@@ -3988,7 +3988,7 @@ impl Render for TextInputState {
                     .when_some(config.accessibility.description.clone(), |root, text| {
                         root.aria_description(text)
                     })
-                    .when(filter, |root| root.aria_expanded(true))
+                    .when_some(expanded, |root, open| root.aria_expanded(open))
                     .a11y_synthetic_children(move |tree| {
                         let node = tree.parent_node();
                         if disabled {
@@ -4000,7 +4000,7 @@ impl Render for TextInputState {
                         if invalid {
                             node.set_invalid(gpui::accesskit::Invalid::True);
                         }
-                        if filter {
+                        if expanded.is_some() {
                             node.set_has_popup(gpui::accesskit::HasPopup::Listbox);
                         }
                     })
@@ -4651,7 +4651,7 @@ impl InputProps {
                     .or_else(|| self.error_message.clone())
                     .or_else(|| self.hint.clone()),
                 invalid: self.invalid,
-                select_filter: self.accessibility.select_filter,
+                combo_expanded: self.accessibility.combo_expanded,
             },
             id: self.id.clone(),
             placeholder: self.placeholder.clone(),
@@ -5332,8 +5332,21 @@ input_builder!(
 );
 
 impl TextInput {
-    pub fn select_filter(mut self, active: Option<SharedString>) -> Self {
-        self.props.accessibility.select_filter = true;
+    pub fn select_filter(self, active: Option<SharedString>) -> Self {
+        self.combo_box(true, active)
+    }
+
+    pub(crate) fn accessible_name(&self) -> SharedString {
+        self.props
+            .accessibility
+            .label
+            .clone()
+            .or_else(|| self.props.label.clone())
+            .unwrap_or_else(|| self.props.placeholder.clone())
+    }
+
+    pub(crate) fn combo_box(mut self, expanded: bool, active: Option<SharedString>) -> Self {
+        self.props.accessibility.combo_expanded = Some(expanded);
         self.props.accessibility.description = active;
         self
     }
