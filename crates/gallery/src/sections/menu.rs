@@ -59,73 +59,100 @@ pub(super) const EXAMPLES: &[ExampleInfo] = &[
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> AnyElement {
     match id {
-        "default" | "icon-story" => story_dropdown(id)
-            .items(simple_items(id == "icon-story"))
-            .into_any_element(),
-        "full-featured" => story_dropdown(id)
-            .menu(story_full_menu("featured-menu", true))
-            .into_any_element(),
+        "default" => default_menu(id).into_any_element(),
+        "icon-story" => icon_menu().into_any_element(),
+        "full-featured" => full_featured().into_any_element(),
+        "links" => links().into_any_element(),
         "context" => window
             .use_keyed_state("menu-context-story", cx, |_, _| ContextStory::default())
             .into_any_element(),
-        "inside-sheet" => {
-            let open = window.use_keyed_state("menu-sheet-open", cx, |_, _| true);
-            Sheet::new("menu-sheet")
-                .open(*open.read(cx))
-                .on_close(move |_, cx| {
-                    open.update(cx, |open, cx| {
-                        *open = false;
-                        cx.notify();
-                    })
-                })
-                .child(story_full_menu("menu-sheet-inline", false))
-                .into_any_element()
-        }
-        "selection" => {
-            let selected = window
-                .use_keyed_state("menu-selection-story", cx, |_, _| SharedString::from("row"));
-            let value = selected.read(cx).clone();
-            DropdownMenu::new("menu-selection")
-                .trigger_outline(cx.theme().radius.xs)
-                .trigger(
-                    Label::new("menu-direction-label")
-                        .content("Direction")
-                        .value(if value == "row" { "Row" } else { "Column" }),
-                )
-                .items(direction_items(&value))
-                .on_select(move |value, _, cx| {
-                    selected.update(cx, |selection, cx| {
-                        *selection = value;
-                        cx.notify();
-                    });
-                })
-                .into_any_element()
-        }
-        "links" => story_dropdown(id)
-            .items([
-                MenuItem::new("mail", "Mail").icon(IconName::Envelope),
-                MenuItem::new("sms", "SMS")
-                    .icon(IconName::Smartphone)
-                    .disabled(true),
-                MenuItem::new("telegram", "Telegram").icon(IconName::LogoTelegram),
-            ])
-            .into_any_element(),
-        "inside-popup" => Popup::new("menu-parent-popup")
-            .trigger(Text::new("\u{a0}"))
-            .open(true)
-            .focus_on_open(false)
-            .child(nested_dropdown(id))
-            .into_any_element(),
-        "inside-modal" => Modal::new("menu-parent-modal")
-            .open(true)
-            .child(nested_dropdown(id))
-            .into_any_element(),
+        "inside-sheet" => inside_sheet(window, cx).into_any_element(),
+        "selection" => selection(window, cx).into_any_element(),
+        "inside-popup" => inside_popup().into_any_element(),
+        "inside-modal" => inside_modal().into_any_element(),
         _ => unreachable!(),
     }
 }
 
-fn story_dropdown(id: &'static str) -> DropdownMenu {
-    DropdownMenu::new(id).trigger_button(MenuTrigger::new(format!("{id}-action-trigger")))
+fn default_menu(id: &'static str) -> DropdownMenu {
+    DropdownMenu::new(id)
+        .trigger_button(MenuTrigger::new(format!("{id}-action-trigger")))
+        .items([
+            MenuItem::new("copy", "Copy"),
+            MenuItem::new("move", "Move"),
+            MenuItem::new("delete", "Delete").theme(MenuItemTheme::Danger),
+        ])
+}
+
+fn icon_menu() -> DropdownMenu {
+    DropdownMenu::new("icon-story")
+        .trigger_button(MenuTrigger::new("icon-story-action-trigger"))
+        .items(icon_items())
+}
+
+fn full_featured() -> DropdownMenu {
+    DropdownMenu::new("full-featured")
+        .trigger_button(MenuTrigger::new("full-featured-action-trigger"))
+        .menu(story_full_menu("featured-menu", true))
+}
+
+fn links() -> DropdownMenu {
+    DropdownMenu::new("links")
+        .trigger_button(MenuTrigger::new("links-action-trigger"))
+        .items([
+            MenuItem::new("mail", "Mail").icon(IconName::Envelope),
+            MenuItem::new("sms", "SMS")
+                .icon(IconName::Smartphone)
+                .disabled(true),
+            MenuItem::new("telegram", "Telegram").icon(IconName::LogoTelegram),
+        ])
+}
+
+fn inside_sheet(window: &mut Window, cx: &mut App) -> Sheet {
+    let open = window.use_keyed_state("menu-sheet-open", cx, |_, _| true);
+    Sheet::new("menu-sheet")
+        .open(*open.read(cx))
+        .on_close(move |_, cx| {
+            open.update(cx, |open, cx| {
+                *open = false;
+                cx.notify();
+            })
+        })
+        .child(story_full_menu("menu-sheet-inline", false))
+}
+
+fn selection(window: &mut Window, cx: &mut App) -> DropdownMenu {
+    let selected =
+        window.use_keyed_state("menu-selection-story", cx, |_, _| SharedString::from("row"));
+    let value = selected.read(cx).clone();
+    DropdownMenu::new("menu-selection")
+        .trigger_outline(cx.theme().radius.xs)
+        .trigger(
+            Label::new("menu-direction-label")
+                .content("Direction")
+                .value(if value == "row" { "Row" } else { "Column" }),
+        )
+        .items(direction_items(&value))
+        .on_select(move |value, _, cx| {
+            selected.update(cx, |selection, cx| {
+                *selection = value;
+                cx.notify();
+            });
+        })
+}
+
+fn inside_popup() -> Popup {
+    Popup::new("menu-parent-popup")
+        .trigger(Text::new("\u{a0}"))
+        .open(true)
+        .focus_on_open(false)
+        .child(nested_dropdown("inside-popup"))
+}
+
+fn inside_modal() -> Modal {
+    Modal::new("menu-parent-modal")
+        .open(true)
+        .child(nested_dropdown("inside-modal"))
 }
 
 fn story_full_menu(id: &'static str, submenus: bool) -> Menu {
@@ -142,9 +169,7 @@ fn story_full_menu(id: &'static str, submenus: bool) -> Menu {
 }
 
 fn nested_dropdown(id: &'static str) -> gpui::Div {
-    div()
-        .p(px(10.0))
-        .child(story_dropdown(id).items(simple_items(false)))
+    div().p(px(10.0)).child(default_menu(id))
 }
 
 #[derive(Default)]
@@ -225,27 +250,14 @@ fn caption(text: &'static str) -> Text {
         .color(TextColor::Secondary)
 }
 
-/// The three-row menu of the simple stories (`getSimpleMenuItems`).
-fn simple_items(icons: bool) -> [MenuItem; 3] {
+fn icon_items() -> [MenuItem; 3] {
     [
-        ("copy", "Copy", IconName::Copy, MenuItemTheme::Normal),
-        (
-            "move",
-            "Move",
-            IconName::ArrowsExpand,
-            MenuItemTheme::Normal,
-        ),
-        (
-            "delete",
-            "Delete",
-            IconName::TrashBin,
-            MenuItemTheme::Danger,
-        ),
+        MenuItem::new("copy", "Copy").icon(IconName::Copy),
+        MenuItem::new("move", "Move").icon(IconName::ArrowsExpand),
+        MenuItem::new("delete", "Delete")
+            .icon(IconName::TrashBin)
+            .theme(MenuItemTheme::Danger),
     ]
-    .map(|(id, label, icon, theme)| {
-        let item = MenuItem::new(id, label).theme(theme);
-        if icons { item.icon(icon) } else { item }
-    })
 }
 
 fn full_featured_items() -> Vec<MenuItem> {
@@ -327,7 +339,7 @@ impl Render for MenuDemo {
                         div().w(px(170.0)).child(
                             Menu::new(format!("menu-size-{}", size.name()))
                                 .size(size)
-                                .items(simple_items(true))
+                                .items(icon_items())
                                 .on_select(cx.processor(
                                     move |this: &mut MenuDemo, id: SharedString, _window, cx| {
                                         this.last_action =
@@ -403,7 +415,7 @@ impl Render for MenuDemo {
         // -- DropdownMenu: closed + open ----------------------------------------------------
         let dropdown_closed = DropdownMenu::new("menu-dropdown-closed")
             .trigger_button(MenuTrigger::new("menu-dropdown-closed-trigger"))
-            .items(simple_items(true))
+            .items(icon_items())
             .on_select(
                 cx.processor(|this: &mut MenuDemo, id: SharedString, _window, cx| {
                     this.last_action = id.clone();

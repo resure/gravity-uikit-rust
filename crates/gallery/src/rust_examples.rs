@@ -319,7 +319,19 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ),
         ("list_virtualizer", _) => example_file!("list_virtualizer", function),
         ("loader", _) => example_file!("loader", function),
-        ("menu", Some(_)) => example_file!("menu", "example"),
+        ("menu", Some("context")) => render_example!("menu", ContextStory),
+        ("menu", Some(story)) => {
+            let function = match story {
+                "default" => "default_menu",
+                "icon-story" => "icon_items",
+                "full-featured" => "full_featured",
+                "inside-sheet" => "inside_sheet",
+                "inside-popup" => "inside_popup",
+                "inside-modal" => "inside_modal",
+                id => id,
+            };
+            example_file!("menu", function)
+        }
         ("menu", None) => render_example!("menu", MenuDemo),
         ("modal", Some(_)) => example_file!("modal", Some("impl ModalStories"), "modal"),
         ("modal", None) => example_file!("modal", Some("impl Render for ModalDemo"), "render"),
@@ -544,6 +556,28 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn menu_stories_show_their_own_configuration() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("menu") {
+            let snippet = source("menu", Some(story.id)).unwrap();
+            assert!(lines.insert(snippet.line), "{}", story.id);
+            let setting = match story.id {
+                "default" => "MenuItemTheme::Danger",
+                "icon-story" => ".icon(IconName::Copy)",
+                "full-featured" => ".menu(story_full_menu(",
+                "context" => ".anchor_to(anchor)",
+                "inside-sheet" => "Sheet::new(",
+                "selection" => ".on_select(",
+                "links" => "IconName::LogoTelegram",
+                "inside-popup" => "Popup::new(",
+                "inside-modal" => "Modal::new(",
+                _ => panic!("missing menu example {}", story.id),
+            };
+            assert!(snippet.entry.contains(setting), "{}", story.id);
+        }
     }
 
     #[test]
