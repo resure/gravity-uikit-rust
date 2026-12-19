@@ -57,13 +57,18 @@ pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoEleme
     let ring = cx.theme().color.line_generic_solid;
     let rtl = direction(cx).is_rtl();
     let stack = AvatarStack::new(format!("story-avatar-stack-{id}"))
-        .avatars((0..count).map(|_| Avatar::img_url(STORY_IMAGE).border_color(ring)))
+        .avatars((0..count).map(|index| {
+            Avatar::img_url(STORY_IMAGE)
+                .border_color(ring)
+                .accessible_image(index, format!("User {}", index + 1))
+        }))
         .when(id == "total", |stack| stack.total(12))
         .when(id == "custom-more-button", |stack| {
             stack.render_more(|count| {
                 Tooltip::new("Somehow display list of all other items").trigger(
                     "avatar-stack-more-story-tooltip",
-                    AvatarStackMoreButton::new("avatar-stack-more-story-button", count),
+                    AvatarStackMoreButton::new("avatar-stack-more-story-button", count)
+                        .accessibility_label("Rest of the users"),
                 )
             })
         });
@@ -223,4 +228,50 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-avatar-stack", cx, |_, _| AvatarStackDemo {
         clicks: 0,
     })
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn avatar_stack_reading_order_follows_the_story(cx: &mut gpui::TestAppContext) {
+    struct Page(&'static str);
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            example(self.0, window, cx)
+        }
+    }
+    cx.update(gravity_uikit::init);
+    for (id, last) in [
+        ("total", "and 9 more"),
+        ("more-button-omit", "User 4"),
+        ("custom-more-button", "Rest of the users"),
+    ] {
+        let (_, cx) = cx.add_window_view(|_, _| Page(id));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = &tree["nodes"];
+        let list = nodes
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["role"] == "List")
+            .unwrap();
+        let labels = list["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| {
+                let row = &nodes[key.as_str().unwrap()];
+                let content = match row["children"][0].as_str() {
+                    Some(child) => &nodes[child],
+                    None => row,
+                };
+                content["aria"]["label"].as_str().unwrap_or_default()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["User 1", "User 2", "User 3", last], "{tree}");
+    }
 }

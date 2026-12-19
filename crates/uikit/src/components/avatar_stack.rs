@@ -195,6 +195,7 @@ type MoreRenderer = Box<dyn FnOnce(usize) -> AnyElement>;
 pub struct AvatarStackMoreButton {
     id: SharedString,
     more: AvatarStackMore,
+    accessibility_label: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -204,8 +205,15 @@ impl AvatarStackMoreButton {
         Self {
             id: id.into(),
             more: AvatarStackMore::new(count),
+            accessibility_label: None,
             on_click: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        self.accessibility_label = (!label.is_empty()).then_some(label);
+        self
     }
 
     /// The size of the badge.
@@ -259,6 +267,11 @@ impl RenderOnce for AvatarStackMoreButton {
             .tab_stop(true);
         let button = div()
             .id(element_id)
+            .role(gpui::Role::Button)
+            .aria_label(
+                self.accessibility_label
+                    .unwrap_or_else(|| format!("and {} more", self.more.count).into()),
+            )
             .flex()
             .flex_shrink_0()
             .rounded(px(100.0))
@@ -544,6 +557,7 @@ impl RenderOnce for AvatarStack {
                 )
             })
             .collect();
+        let passive_badge = more > 0 && render_more.is_none() && on_more_click.is_none();
         if more > 0 {
             let is_custom = render_more.is_some();
             let mut badge = match (render_more, on_more_click) {
@@ -567,11 +581,18 @@ impl RenderOnce for AvatarStack {
                 }
             };
             let measured_size = is_custom.then(|| {
-                badge.layout_as_root(
-                    gpui::size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-                    window,
-                    cx,
-                )
+                window.with_element_namespace(ElementId::Name(id.clone()), |window| {
+                    window.with_element_namespace(
+                        ElementId::NamedInteger(id.clone(), items.len() as u64),
+                        |window| {
+                            badge.layout_as_root(
+                                gpui::size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                                window,
+                                cx,
+                            )
+                        },
+                    )
+                })
             });
             let side = size.size();
             let badge_size = measured_size.unwrap_or_else(|| gpui::size(side, side));
@@ -595,7 +616,10 @@ impl RenderOnce for AvatarStack {
             ));
         }
         if items.is_empty() {
-            return div().flex_shrink_0();
+            return div()
+                .flex_shrink_0()
+                .id(ElementId::Name(id))
+                .role(gpui::Role::List);
         }
 
         // Running x offsets: every item but the first is pulled under the previous one by
@@ -612,10 +636,30 @@ impl RenderOnce for AvatarStack {
             height = height.max(size.height);
         }
 
-        let mut stack = div().flex_shrink_0().relative().w(x).h(height);
+        let count = items.len();
+        let mut stack = div()
+            .id(ElementId::Name(id.clone()))
+            .role(gpui::Role::List)
+            .a11y_synthetic_children(|tree| {
+                // Restore reading order after back-to-front painting.
+                let parent = tree.parent_node();
+                let children: Vec<_> = parent.children().iter().rev().copied().collect();
+                parent.set_children(children);
+            })
+            .flex_shrink_0()
+            .relative()
+            .w(x)
+            .h(height);
         for (index, (element, _)) in items.into_iter().enumerate().rev() {
             stack = stack.child(
                 div()
+                    .id(ElementId::NamedInteger(id.clone(), index as u64))
+                    .role(gpui::Role::ListItem)
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(count)
+                    .when(passive_badge && index + 1 == count, |item| {
+                        item.aria_label(format!("and {more} more"))
+                    })
                     .absolute()
                     .when(rtl, |item| item.right(positions[index]))
                     .when(!rtl, |item| item.left(positions[index]))
@@ -631,6 +675,52 @@ impl RenderOnce for AvatarStack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn stack_exposes_visible_people_and_badges(cx: &mut gpui::TestAppContext) {
+        struct Page(bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .child(
+                        AvatarStack::new("users")
+                            .total(12)
+                            .avatars(
+                                ["Alice", "Bob", "Charlie", "Hidden"]
+                                    .map(|name| Avatar::text(name).accessible_image(name, name)),
+                            )
+                            .more_variant(AvatarStackMoreVariant::Dots),
+                    )
+                    .child(
+                        AvatarStack::new("actions")
+                            .total(7)
+                            .avatar(Avatar::text("A"))
+                            .on_more_click(cx.listener(|page, _, _, _| page.0 = true)),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Page(false));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert_eq!(tree.matches(r#""role": "ListItem""#).count(), 6, "{tree}");
+        assert!(
+            tree.contains("and 9 more") && tree.contains("and 4 more"),
+            "{tree}"
+        );
+        assert!(!tree.contains("Hidden"));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(page.read(cx).0));
+    }
 
     #[test]
     fn overlap_sizes_follow_the_spacing_scale() {
