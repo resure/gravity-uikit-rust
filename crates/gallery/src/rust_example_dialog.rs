@@ -22,7 +22,7 @@ struct RustCode {
 
 impl RenderOnce for RustCode {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        component_docs::rust_code(self.id, self.text, window, cx)
+        component_docs::rust_dialog_code(self.id, self.text, window, cx)
     }
 }
 

@@ -22,9 +22,19 @@ mod source;
 #[path = "docs_table.rs"]
 mod table;
 
+pub(super) fn rust_dialog_code(
+    id: &str,
+    code: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let theme = cx.theme().clone();
+    source::Source { code }.code_block(id, &theme, source::CodeSurface::Dialog, window, cx)
+}
+
 pub(super) fn rust_code(id: &str, code: &'static str, window: &mut Window, cx: &mut App) -> Div {
     let theme = cx.theme().clone();
-    source::Source { code }.code_block(id, &theme, false, window, cx)
+    source::Source { code }.code_block(id, &theme, source::CodeSurface::Inline, window, cx)
 }
 
 #[derive(Deserialize)]

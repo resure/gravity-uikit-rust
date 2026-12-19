@@ -53,7 +53,8 @@ Every embedded example offers Show Rust and Copy Rust for the source of its nati
 Full Rust source opens the corresponding gallery file. Source panels are selectable and use
 Gravity color tokens to highlight Rust syntax. Tab reaches source panels and their buttons.
 Left and Right scroll long lines inside the focused panel, and a draggable rail appears when
-the lines overflow.
+the lines overflow. The Rust example dialog scrolls both axes in one viewport so the horizontal
+rail stays above the footer even at the start of a long file.
 The List drag-and-drop integration examples use the native reorder runtime. Their names and
 preview settings follow the web fixtures, including the virtualized and sheet variants.
 Pagination's custom and anchor examples update the native preview. The anchor example resets focus

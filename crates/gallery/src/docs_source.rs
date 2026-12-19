@@ -1,4 +1,4 @@
-use std::{rc::Rc, time::Duration};
+use std::time::Duration;
 
 use crate::viewport::{focus_reveal, focusable_button};
 use gpui::{
@@ -64,6 +64,29 @@ impl SyntaxKind {
 struct CopyFeedback {
     copy: CopyToClipboardState,
     reset: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum CodeSurface {
+    Story,
+    Inline,
+    Dialog,
+}
+
+struct SourceLayout {
+    code: &'static str,
+    highlight: Vec<Highlight>,
+    width: Option<(SharedString, gpui::Pixels)>,
+}
+
+impl SourceLayout {
+    fn new(code: &'static str) -> Self {
+        Self {
+            code,
+            highlight: rust::highlight(code),
+            width: None,
+        }
+    }
 }
 
 pub(super) struct Source {
@@ -133,7 +156,7 @@ impl Source {
                 let dark = Theme::mode(ThemeMode::Dark);
                 preview.child(
                     preview_frame(theme).child(
-                        self.code_block(id, &dark, true, window, cx)
+                        self.code_block(id, &dark, CodeSurface::Story, window, cx)
                             .bg(dark.color.base_generic_ultralight),
                     ),
                 )
@@ -170,10 +193,67 @@ impl Source {
         &self,
         id: &str,
         theme: &Theme,
-        story: bool,
+        surface: CodeSurface,
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
+        let story = surface == CodeSurface::Story;
+        let code = self.code;
+        let layout = window.use_keyed_state(
+            SharedString::from(format!("{id}-rust-syntax")),
+            cx,
+            |_, _| SourceLayout::new(code),
+        );
+        if !std::ptr::eq(layout.read(cx).code, code) {
+            layout.update(cx, |layout, _| *layout = SourceLayout::new(code));
+        }
+        let runs = self.runs(theme, story, &layout.read(cx).highlight);
+        let code = SharedString::new_static(code);
+        let font_size = px(13.0);
+        let family = theme.text_font_family(TextVariant::CodeInline2);
+        let width = if surface != CodeSurface::Dialog {
+            None
+        } else if let Some((font, width)) = &layout.read(cx).width
+            && font == &family
+        {
+            Some(*width)
+        } else if let Ok(lines) =
+            window
+                .text_system()
+                .shape_text(code.clone(), font_size, &runs, None, None)
+        {
+            let width = lines
+                .iter()
+                .map(|line| line.width())
+                .fold(px(0.0), gpui::Pixels::max)
+                .ceil();
+            layout.update(cx, |layout, _| layout.width = Some((family.clone(), width)));
+            Some(width)
+        } else {
+            None
+        };
+        let text = StyledText::new(code).with_runs(runs);
+        let content = div()
+            .flex_shrink_0()
+            .py(spacing::X5)
+            .when_else(
+                story,
+                |code| code.pl(px(22.0)).pr(px(30.0)),
+                |code| code.px(spacing::X5),
+            )
+            .text_left()
+            .font_family(family)
+            .text_size(font_size)
+            .font_weight(FontWeight::NORMAL)
+            .line_height(px(19.0))
+            .whitespace_nowrap()
+            .child(selectable_styled_text(
+                SharedString::from(format!("{id}-text")),
+                text,
+            ));
+        if let Some(width) = width {
+            return content.min_w(width + spacing::X5 * 2.);
+        }
         let (scroll, scrollbar) = window
             .use_keyed_state(
                 SharedString::from(format!("{id}-source-scroll")),
@@ -182,44 +262,12 @@ impl Source {
             )
             .read(cx)
             .clone();
-        let code = self.code;
-        let syntax = window.use_keyed_state(
-            SharedString::from(format!("{id}-rust-syntax")),
-            cx,
-            |_, _| (code, Rc::new(rust::highlight(code))),
-        );
-        if !std::ptr::eq(syntax.read(cx).0, code) {
-            syntax.update(cx, |syntax, _| {
-                *syntax = (code, Rc::new(rust::highlight(code)));
-            });
-        }
-        let highlight = syntax.read(cx).1.clone();
-        let text = StyledText::new(SharedString::new_static(code))
-            .with_runs(self.runs(theme, story, &highlight));
         let viewport = h_flex()
             .id(SharedString::from(format!("{id}-source")))
             .min_w_0()
             .w_full()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .py(spacing::X5)
-                    .when_else(
-                        story,
-                        |code| code.pl(px(22.0)).pr(px(30.0)),
-                        |code| code.px(spacing::X5),
-                    )
-                    .text_left()
-                    .font_family(theme.text_font_family(TextVariant::CodeInline2))
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .line_height(px(19.0))
-                    .whitespace_nowrap()
-                    .child(selectable_styled_text(
-                        SharedString::from(format!("{id}-text")),
-                        text,
-                    )),
-            );
+            .child(content);
+
         let viewport = scrollbar.wrap_with_direction(
             viewport,
             &scroll,
