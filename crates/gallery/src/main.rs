@@ -268,7 +268,7 @@ struct Gallery {
     was_compact: bool,
     search_cursor: Option<usize>,
     search_committed: bool,
-    recent_sections: Vec<&'static str>,
+    recent_sections: Vec<(&'static str, Option<&'static str>)>,
     search_scroll: ScrollHandle,
     search_scrollbar: ScrollContainerState,
     tree_size: Option<gpui::Size<gpui::Pixels>>,
@@ -317,7 +317,7 @@ impl Gallery {
             was_compact: false,
             search_cursor: None,
             search_committed: false,
-            recent_sections: vec!["overview"],
+            recent_sections: vec![("overview", None)],
             search_scroll: ScrollHandle::new(),
             search_scrollbar: ScrollContainerState::default(),
             tree_size: None,
@@ -1123,6 +1123,11 @@ fn compact_search_opens_and_accepts_typing(cx: &mut gpui::TestAppContext) {
         assert!(gallery.navigation_open);
         assert!(gallery.search.read(cx).is_focused(window));
     });
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        cx.debug_bounds("gallery-search-field").unwrap().size.height,
+        px(36.0)
+    );
     cx.simulate_keystrokes("l i n k");
     cx.update(|_, cx| assert_eq!(gallery.read(cx).search.read(cx).value(), "link"));
     cx.simulate_keystrokes("escape escape");

@@ -605,20 +605,20 @@ impl Gallery {
         self.options.section.is_none() && window.viewport_size().width < px(COMPACT_WIDTH)
     }
 
-    fn recent_items(&self) -> Vec<sections::SectionInfo> {
-        self.recent_sections
-            .iter()
-            .filter_map(|id| sections::all().iter().find(|item| item.id == *id).copied())
-            .collect()
-    }
-
     fn search_hits(&mut self, query: &str) -> Rc<[SearchHit]> {
         if query.trim().is_empty() {
-            self.recent_items()
-                .into_iter()
-                .map(|section| SearchHit {
-                    section,
-                    example: None,
+            self.recent_sections
+                .iter()
+                .filter_map(|&(id, example)| {
+                    let section = *sections::all().iter().find(|item| item.id == id)?;
+                    let example = example.and_then(|id| {
+                        section
+                            .examples()
+                            .iter()
+                            .find(|example| example.id == id)
+                            .copied()
+                    });
+                    Some(SearchHit { section, example })
                 })
                 .collect()
         } else {
@@ -663,8 +663,9 @@ impl Gallery {
             self.selected_example = example;
             self.content_scroll.set_offset(point(px(0.0), px(0.0)));
         }
-        self.recent_sections.retain(|recent| *recent != id);
-        self.recent_sections.insert(0, id);
+        self.recent_sections
+            .retain(|(recent, story)| *recent != id || story.is_some() != example.is_some());
+        self.recent_sections.insert(0, (id, example));
         self.navigation_open = false;
         self.open_groups.insert(group);
         if !sections::examples(id).is_empty() {
@@ -1013,14 +1014,17 @@ impl Gallery {
                 }
                 let item = hit.section;
                 let recent = query.trim().is_empty();
+                let component = recent && hit.example.is_some();
+                let standalone = recent && item.examples().is_empty();
                 let mut path = item.group_path();
-                if !recent {
+                if !component && !standalone {
                     path.push_str(" / ");
                     path.push_str(item.title);
                 }
-                if let Some(group) = hit
-                    .example
-                    .and_then(|example| sections::example_group(item.id, example.id))
+                if !recent
+                    && let Some(group) = hit
+                        .example
+                        .and_then(|example| sections::example_group(item.id, example.id))
                 {
                     path.push_str(" / ");
                     path.push_str(group);
@@ -1062,21 +1066,14 @@ impl Gallery {
                     }))
                     .child(
                         div().flex_shrink_0().mt(px(2.0)).child(
-                            Icon::new(if hit.example.is_some() {
-                                IconName::Bookmark
-                            } else if recent && item.group != FOUNDATIONS {
-                                IconName::LayoutCells
+                            if component {
+                                Icon::new(IconName::LayoutCells).color(theme.color.base_info_heavy)
+                            } else if hit.example.is_some() {
+                                Icon::new(IconName::Bookmark).color(theme.color.text_link)
                             } else {
-                                IconName::FileText
-                            })
-                            .size(px(14.0))
-                            .color(
-                                if hit.example.is_some() || (recent && item.group != FOUNDATIONS) {
-                                    theme.color.text_link
-                                } else {
-                                    theme.color.text_warning_heavy
-                                },
-                            ),
+                                Icon::new(IconName::FileText).color(theme.color.text_warning_heavy)
+                            }
+                            .size(px(14.0)),
                         ),
                     )
                     .child(
@@ -1088,7 +1085,12 @@ impl Gallery {
                                     .text_variant(TextVariant::BodyShort, &theme)
                                     .text_size(px(14.0))
                                     .child(result_path(
-                                        if recent { item.title } else { hit.title() }.to_owned(),
+                                        if component || standalone {
+                                            item.title
+                                        } else {
+                                            hit.title()
+                                        }
+                                        .to_owned(),
                                         query,
                                         match_color.into(),
                                     )),
@@ -1140,9 +1142,9 @@ impl Gallery {
             .size(TextInputSize::M)
             .view(TextInputView::Clear)
             .start_content(
-                h_flex().w(px(20.0)).justify_center().child(
+                h_flex().w(px(25.0)).justify_center().child(
                     Icon::new(IconName::Magnifier)
-                        .size_16()
+                        .size_14()
                         .color(theme.color.text_secondary),
                 ),
             )
@@ -1154,7 +1156,7 @@ impl Gallery {
                             "gallery-search-clear-tip",
                             Button::icon(
                                 "gallery-search-clear",
-                                Icon::new(IconName::CircleXmark).size(px(14.0)),
+                                Icon::new(IconName::Xmark).size(px(14.0)),
                             )
                             .accessibility_label(label)
                             .view(ButtonView::FlatSecondary)
@@ -1170,18 +1172,26 @@ impl Gallery {
                         .placement(PopupPlacement::BottomEnd),
                 )
             })
-            .when(!searching && !has_query, |search| {
+            .when(!compact && !searching && !has_query, |search| {
+                let mac = cfg!(target_os = "macos");
                 search.end_content(
-                    h_flex().px(spacing::X2).child(
-                        Text::new(if cfg!(target_os = "macos") {
-                            "⌘ K"
+                    h_flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .gap(px(4.0))
+                        .mx(px(5.0))
+                        .text_variant(TextVariant::Caption2, &theme)
+                        .text_color(if theme.mode.is_dark() {
+                            theme.color.text_secondary
                         } else {
-                            "Ctrl K"
+                            theme.color.text_primary
                         })
-                        .variant(TextVariant::Caption2)
-                        .color(TextColor::Secondary)
-                        .selectable(false),
-                    ),
+                        .child(
+                            div()
+                                .when(mac, |key| key.text_size(px(14.0)))
+                                .child(if mac { "⌘" } else { "Ctrl" }),
+                        )
+                        .child("K"),
                 )
             })
             .on_change(cx.listener(|this, _: &str, _, cx| {
@@ -1190,7 +1200,20 @@ impl Gallery {
                 this.search_scroll.set_offset(point(px(0.0), px(0.0)));
                 cx.notify();
             }));
+        let search = if compact {
+            let mut input_theme = theme.clone();
+            input_theme.typography.body_short.font_size = px(16.0);
+            input_theme.typography.body_short.line_height = px(20.0);
+            gravity_uikit::ThemeProvider::new(input_theme)
+                .bg(gpui::transparent_black())
+                .w_full()
+                .child(search)
+                .into_any_element()
+        } else {
+            search.into_any_element()
+        };
         let search = div()
+            .debug_selector(|| "gallery-search-field".into())
             .relative()
             .p(if compact { px(3.0) } else { px(1.0) })
             .rounded(theme.radius.m)
@@ -1734,6 +1757,46 @@ mod tests {
         cx.simulate_resize(gpui::size(px(890.0), px(500.0)));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(gallery.read(cx).sidebar_scroll.offset().y, px(0.0)));
+    }
+
+    #[gpui::test]
+    fn recent_search_keeps_docs_and_the_latest_story_separate(cx: &mut gpui::TestAppContext) {
+        cx.update(gravity_uikit::init);
+        cx.update(gravity_uikit::text_input::init);
+        let (gallery, cx) =
+            cx.add_window_view(|window, cx| Gallery::new(crate::Options::default(), window, cx));
+        cx.simulate_resize(gpui::size(px(1024.0), px(600.0)));
+        cx.update(|window, cx| {
+            gallery.update(cx, |gallery, cx| {
+                for example in [Some("default"), None, Some("pin")] {
+                    gallery.select("button", "Inputs", example, window, cx);
+                }
+                let hits = gallery.search_hits("");
+                assert_eq!(hits.len(), 3);
+                assert_eq!(hits[0].example.unwrap().id, "pin");
+                assert_eq!(hits[1].section.id, "button");
+                assert_eq!(hits[1].title(), "Docs");
+            })
+        });
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            cx.debug_bounds("gallery-search-field").unwrap().size.height,
+            px(32.0)
+        );
+        let shortcut = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
+        for expected in [None, Some("pin")] {
+            cx.simulate_keystrokes(shortcut);
+            cx.simulate_keystrokes("home down enter");
+            cx.update(|_, cx| {
+                let gallery = gallery.read(cx);
+                assert_eq!(gallery.selected, "button");
+                assert_eq!(gallery.selected_example, expected);
+            });
+        }
     }
 
     #[gpui::test]
