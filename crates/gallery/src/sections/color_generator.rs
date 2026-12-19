@@ -482,11 +482,9 @@ impl Treatment {
         let hue = sample.hue();
         let [r, g, b] = sample.rgb;
         let (front, back) = self.contrast(sample, theme);
-        let mut content = v_flex()
-            .id("color-info-content")
+        let content = v_flex()
             .w_full()
-            .max_h(window.viewport_size().height * 0.8)
-            .overflow_y_scroll()
+            .flex_shrink_0()
             .p(spacing::X3)
             .gap(spacing::X3)
             .child(
@@ -570,8 +568,10 @@ impl Treatment {
                             .color(TextColor::Secondary),
                     ),
             );
-        content.style().restrict_scroll_to_axis = Some(true);
-        content.into_any_element()
+        gravity_uikit::ScrollContainer::new("color-info-content")
+            .max_height(window.viewport_size().height * 0.8)
+            .child(content)
+            .into_any_element()
     }
 }
 

@@ -297,38 +297,33 @@ pub fn section(_window: &mut Window, _cx: &mut App) -> impl IntoElement {
                 .gap(px(32.0))
                 .children(sizes),
         )
-        .child(
+        .child(crate::viewport::horizontal_preview(
+            "palette-column-stories",
             h_flex()
-                .id("palette-column-stories")
-                .w_full()
-                .overflow_x_scroll()
+                .flex_shrink_0()
+                .items_start()
+                .gap(px(32.0))
+                .child(labelled_palette(
+                    "1 column",
+                    Palette::new("palette-one-column")
+                        .columns(1)
+                        .options(emoji_options(0)),
+                ))
                 .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_start()
+                    v_flex()
                         .gap(px(32.0))
                         .child(labelled_palette(
-                            "1 column",
-                            Palette::new("palette-one-column")
-                                .columns(1)
+                            "10 columns",
+                            Palette::new("palette-ten-columns")
+                                .columns(10)
                                 .options(emoji_options(0)),
                         ))
-                        .child(
-                            v_flex()
-                                .gap(px(32.0))
-                                .child(labelled_palette(
-                                    "10 columns",
-                                    Palette::new("palette-ten-columns")
-                                        .columns(10)
-                                        .options(emoji_options(0)),
-                                ))
-                                .child(labelled_palette(
-                                    "20 columns",
-                                    Palette::new("palette-twenty-columns")
-                                        .columns(20)
-                                        .options(emoji_options(0)),
-                                )),
-                        ),
+                        .child(labelled_palette(
+                            "20 columns",
+                            Palette::new("palette-twenty-columns")
+                                .columns(20)
+                                .options(emoji_options(0)),
+                        )),
                 ),
-        )
+        ))
 }

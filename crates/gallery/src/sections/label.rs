@@ -259,13 +259,7 @@ fn showcase(window: &mut Window, cx: &App, rtl: bool) -> impl IntoElement {
                         }))
                 }))
         }));
-    div()
-        .id("story-label-showcase")
-        .flex()
-        .flex_shrink_0()
-        .w_full()
-        .overflow_x_scroll()
-        .child(grid)
+    crate::viewport::horizontal_preview("story-label-showcase", grid)
 }
 
 fn matrix_label(theme: LabelTheme, size: LabelSize, row: usize, with_icon: bool) -> Label {

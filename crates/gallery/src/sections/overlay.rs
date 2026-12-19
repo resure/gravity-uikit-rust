@@ -5,12 +5,12 @@
 
 use std::time::Duration;
 
-use gpui::{App, Context, Div, IntoElement, Render, ScrollHandle, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, IntoElement, Render, Window, div, prelude::*, px};
 use gravity_uikit::prelude::*;
 use gravity_uikit::theme::{direction, spacing};
 use gravity_uikit::{
     Button, Icon, Loader, LoaderSize, Overlay, OverlayBackground, Table, TableCell, TableCellAlign,
-    TableColumn, TableRow, horizontal_scroll_origin,
+    TableColumn, TableRow,
 };
 
 use super::ExampleInfo;
@@ -90,8 +90,6 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
 struct OverlayTable {
     loading: bool,
     loaded: bool,
-    scroll: ScrollHandle,
-    direction: Option<Direction>,
 }
 
 fn table_columns(loaded: bool) -> impl Iterator<Item = TableColumn> {
@@ -185,9 +183,7 @@ fn table_rows(rtl: bool) -> impl Iterator<Item = TableRow> {
 
 impl Render for OverlayTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let direction = direction(cx);
-        let rtl = direction.is_rtl();
-        let previous_direction = self.direction.replace(direction);
+        let rtl = direction(cx).is_rtl();
         let table = Table::new("overlay-data-table")
             .hoverable(false)
             .columns(table_columns(self.loaded))
@@ -207,24 +203,10 @@ impl Render for OverlayTable {
         v_flex()
             .w_full()
             .gap(spacing::X1)
-            .child(
-                div()
-                    .id("overlay-table-viewport")
-                    .w_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(
-                        h_flex()
-                            .min_w(px(771.0))
-                            .when(rtl, gpui::Styled::justify_end)
-                            .child(board),
-                    )
-                    .child(horizontal_scroll_origin(
-                        &self.scroll,
-                        previous_direction,
-                        direction,
-                    )),
-            )
+            .child(crate::viewport::horizontal_preview(
+                "overlay-table-viewport",
+                board,
+            ))
             .child(
                 h_flex()
                     .gap(spacing::X1)

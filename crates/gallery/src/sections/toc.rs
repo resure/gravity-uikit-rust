@@ -175,12 +175,9 @@ impl Render for TocDemo {
                     window.refresh();
                 }
             });
-        let article = v_flex()
-            .id("toc-linked-sections")
-            .w(px(300.0))
-            .h(px(184.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.article_scroll)
+        let article = gravity_uikit::ScrollContainer::new("toc-linked-sections")
+            .height(px(184.0))
+            .with_scroll_handle(self.article_scroll.clone())
             .children(SECTIONS.into_iter().map(|(_, title, description)| {
                 v_flex()
                     .flex_shrink_0()
@@ -212,7 +209,7 @@ impl Render for TocDemo {
                         .items_start()
                         .gap(px(20.0))
                         .child(div().w(px(280.0)).child(links))
-                        .child(article),
+                        .child(div().w(px(300.0)).max_w_full().child(article)),
                 ),
             )
     }
@@ -225,4 +222,25 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
         links_active: "vm-create".into(),
         article_scroll: ScrollHandle::new(),
     })
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn gallery_scroll_preserves_article_targets(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let scroll = ScrollHandle::new();
+    let (_, cx) = cx.add_window_view(|_, _| TocDemo {
+        active: "disk-controls".into(),
+        rtl_active: "disk-controls".into(),
+        links_active: "vm-create".into(),
+        article_scroll: scroll.clone(),
+    });
+    for index in [3, 5, 0] {
+        cx.update(|window, _| {
+            scroll.scroll_to_top_of_item(index);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(-184.0 * index as f32));
+    }
 }

@@ -24,3 +24,6 @@ tempfile = "3"
 cocoa = "0.26"
 block = "0.1"
 objc = "0.2"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

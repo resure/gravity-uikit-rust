@@ -205,16 +205,16 @@ impl SheetStory {
                     }),
             ));
         if self.show_outer {
-            controls
-                .id("sheet-story-outer-scroll")
-                .max_h((height - px(148.0)).max(px(100.0)))
-                .overflow_y_scroll()
+            ScrollContainer::new("sheet-story-outer-scroll")
+                .max_height((height - px(148.0)).max(px(100.0)))
                 .child(
-                    div()
-                        .pt(px(5.0))
-                        .pb(px(20.0))
-                        .px(px(10.0))
-                        .child(example_text(8000)),
+                    controls.flex_shrink_0().child(
+                        div()
+                            .pt(px(5.0))
+                            .pb(px(20.0))
+                            .px(px(10.0))
+                            .child(example_text(8000)),
+                    ),
                 )
                 .into_any_element()
         } else {

@@ -456,32 +456,32 @@ impl Render for ColorsDemo {
         v_flex()
             .gap(spacing::X5)
             .when(self.show_selector, |root| {
-                root.child(
-                    h_flex().id("colors-stories").overflow_x_scroll().child(
-                        SegmentedRadioGroup::new("colors-story")
-                            .size(SegmentedRadioGroupSize::M)
-                            .value(story.label)
-                            .options(
-                                STORIES
-                                    .iter()
-                                    .map(|story| {
-                                        SegmentedRadioGroupOption::new(story.label, story.label)
-                                    })
-                                    .collect(),
-                            )
-                            .on_change(move |value, _, cx| {
-                                if let Some(index) = STORIES
-                                    .iter()
-                                    .position(|story| story.label == value.as_ref())
-                                {
-                                    demo.update(cx, |this, cx| {
-                                        this.story_index = index;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    ),
-                )
+                root.child(horizontal_preview(
+                    "colors-stories",
+                    SegmentedRadioGroup::new("colors-story")
+                        .width(gravity_uikit::SegmentedRadioGroupWidth::Intrinsic)
+                        .size(SegmentedRadioGroupSize::M)
+                        .value(story.label)
+                        .options(
+                            STORIES
+                                .iter()
+                                .map(|story| {
+                                    SegmentedRadioGroupOption::new(story.label, story.label)
+                                })
+                                .collect(),
+                        )
+                        .on_change(move |value, _, cx| {
+                            if let Some(index) = STORIES
+                                .iter()
+                                .position(|story| story.label == value.as_ref())
+                            {
+                                demo.update(cx, |this, cx| {
+                                    this.story_index = index;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                ))
             })
             .child(
                 v_flex()

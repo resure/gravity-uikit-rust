@@ -4,8 +4,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Window, canvas, div, fill,
-    point, prelude::*, px, size,
+    Render, ScrollHandle, SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use gravity_uikit::text_input::{Down, Submit, Up};
 use gravity_uikit::{
@@ -630,15 +629,13 @@ impl Render for LegacyListStory {
             let rows = if self.example == "with-loading-more-items" {
                 let story = cx.weak_entity();
                 let count = self.words.len();
-                div()
-                    .id("legacy-list-loader-viewport")
-                    .w_full()
-                    .h(px(150.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(list)
+                gravity_uikit::ScrollContainer::new("legacy-list-loader-viewport")
+                    .height(px(150.0))
+                    .with_scroll_handle(self.scroll.clone())
+                    .child(div().flex_shrink_0().child(list))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .relative()
                             .flex()
                             .items_center()
@@ -767,4 +764,33 @@ fn random_rows() -> Vec<Row> {
             Row::new(index.to_string(), title)
         })
         .collect()
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn gallery_scroll_loads_more_only_at_bottom(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (story, cx) =
+        cx.add_window_view(|_, cx| LegacyListStory::new("with-loading-more-items", cx));
+    let (scroll, count) = cx.update(|_, cx| {
+        let story = story.read(cx);
+        assert!(!story.loading);
+        (story.scroll.clone(), story.words.len())
+    });
+    let max = scroll.max_offset().height;
+    assert!(max > px(0.0));
+    cx.update(|window, _| {
+        scroll.set_offset(point(px(0.0), -max));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(story.read(cx).loading));
+    cx.executor().advance_clock(Duration::from_millis(350));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(story.read(cx).words.len() > count);
+        assert!(!story.read(cx).loading);
+    });
+    assert!(scroll.max_offset().height > max);
+    assert_eq!(scroll.offset().y, -max);
 }
