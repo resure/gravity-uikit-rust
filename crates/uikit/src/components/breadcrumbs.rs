@@ -280,6 +280,18 @@ struct BreadcrumbLayout {
 }
 
 impl BreadcrumbLayout {
+    fn measure_items(
+        count: usize,
+        entries: &[Option<usize>],
+        mut measure: impl FnMut(usize) -> Pixels,
+    ) -> Vec<Pixels> {
+        let mut widths = vec![Pixels::ZERO; count];
+        for &index in entries.iter().flatten() {
+            widths[index] = measure(index);
+        }
+        widths
+    }
+
     fn width(&self, entries: &[Option<usize>], current_limit: Pixels) -> Pixels {
         let current = self.items.len().saturating_sub(1);
         let mut width = self.separator * entries.len().saturating_sub(1) as f32;
@@ -320,6 +332,7 @@ impl BreadcrumbLayout {
             .items
             .iter()
             .rev()
+            .take(entries.len())
             .enumerate()
             .scan(available, |remaining, (position, width)| {
                 *remaining -= if position == 0 {
@@ -394,23 +407,24 @@ impl Element for BreadcrumbTrail {
             cx,
         )
         .width;
-        let items = breadcrumbs
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let current = index + 1 == breadcrumbs.items.len();
-                let content = item_content(item, rtl, ellipsized_text(item.text.clone()))
-                    .text_metrics(metrics, &theme)
-                    .font_family(theme.body_font())
-                    .when(current, |content| {
-                        content
-                            .font_weight(theme.accent_weights.body)
-                            .min_w(CURRENT_MIN_WIDTH)
-                    });
-                measure(content, window, cx).width
-            })
-            .collect();
+        let entries = visible_entries(
+            breadcrumbs.items.len(),
+            breadcrumbs.show_root,
+            breadcrumbs.max_items,
+        );
+        let items = BreadcrumbLayout::measure_items(breadcrumbs.items.len(), &entries, |index| {
+            let item = &breadcrumbs.items[index];
+            let current = index + 1 == breadcrumbs.items.len();
+            let content = item_content(item, rtl, ellipsized_text(item.text.clone()))
+                .text_metrics(metrics, &theme)
+                .font_family(theme.body_font())
+                .when(current, |content| {
+                    content
+                        .font_weight(theme.accent_weights.body)
+                        .min_w(CURRENT_MIN_WIDTH)
+                });
+            measure(content, window, cx).width
+        });
         let end = breadcrumbs
             .end_content
             .as_mut()
@@ -427,11 +441,6 @@ impl Element for BreadcrumbTrail {
             separator,
             end,
         };
-        let entries = visible_entries(
-            breadcrumbs.items.len(),
-            breadcrumbs.show_root,
-            breadcrumbs.max_items,
-        );
         let width = state.width(&entries, Pixels::MAX) + end.width;
         let style = Style {
             size: size(
@@ -889,6 +898,34 @@ mod tests {
         );
         // A single visible slot still keeps the last item.
         assert_eq!(visible_entries(8, true, Some(1)), vec![Some(7)]);
+    }
+
+    #[test]
+    fn capped_trails_skip_hidden_labels_without_changing_layout() {
+        let full = BreadcrumbLayout {
+            items: (0..100).map(|i| px((17 + i * 31 % 170) as f32)).collect(),
+            separator: px(23.0),
+            end: Default::default(),
+        };
+        for root in [false, true] {
+            for cap in 1..=10 {
+                let entries = visible_entries(full.items.len(), root, Some(cap));
+                let mut measurements = 0;
+                let items = BreadcrumbLayout::measure_items(full.items.len(), &entries, |i| {
+                    measurements += 1;
+                    full.items[i]
+                });
+                assert_eq!(measurements, (cap - 1).max(1));
+                let capped = BreadcrumbLayout { items, ..full };
+                for width in (0..1600).step_by(7) {
+                    let available = px(width as f32);
+                    assert_eq!(
+                        capped.fit(available, root, Some(cap)),
+                        full.fit(available, root, Some(cap))
+                    );
+                }
+            }
+        }
     }
 
     #[test]
