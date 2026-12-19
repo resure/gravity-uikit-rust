@@ -123,6 +123,10 @@ actions!(
         Down,
         SelectUp,
         SelectDown,
+        DocumentStart,
+        DocumentEnd,
+        SelectDocumentStart,
+        SelectDocumentEnd,
         PageUp,
         PageDown,
         Submit,
@@ -181,6 +185,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", Down, context),
         KeyBinding::new("shift-up", SelectUp, context),
         KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new("cmd-up", DocumentStart, Some("TextArea")),
+        KeyBinding::new("ctrl-home", DocumentStart, Some("TextArea")),
+        KeyBinding::new("cmd-down", DocumentEnd, Some("TextArea")),
+        KeyBinding::new("ctrl-end", DocumentEnd, Some("TextArea")),
+        KeyBinding::new("shift-cmd-up", SelectDocumentStart, Some("TextArea")),
+        KeyBinding::new("shift-ctrl-home", SelectDocumentStart, Some("TextArea")),
+        KeyBinding::new("shift-cmd-down", SelectDocumentEnd, Some("TextArea")),
+        KeyBinding::new("shift-ctrl-end", SelectDocumentEnd, Some("TextArea")),
         KeyBinding::new("pageup", PageUp, Some("TextArea")),
         KeyBinding::new("pagedown", PageDown, Some("TextArea")),
         KeyBinding::new("enter", Submit, context),
@@ -2522,46 +2534,42 @@ impl TextInputState {
         cx.notify();
     }
 
-    fn move_up(&mut self, select: bool, cx: &mut Context<Self>) {
-        if !self.config.multiline {
-            return;
-        }
-        let Some(layout) = self.last_layout.clone() else {
-            return;
-        };
-        self.history.break_group();
-        let display_cursor = self.display_offset(self.edit.cursor());
-        let current = layout.cursor_point_with_affinity(display_cursor, self.caret_affinity);
-        let goal_x = self.goal_x.unwrap_or(current.x);
-        let (target, affinity) =
-            layout.caret_for_point(point(goal_x, current.y - layout.line_height));
-        let offset = self.content_offset(target);
-        self.goal_x = Some(goal_x);
-        self.caret_affinity = affinity;
-        if select {
-            self.edit.select_to(offset);
-        } else {
-            self.edit.move_to(offset);
-        }
-        cx.notify();
+    fn move_to_document_edge(&mut self, end: bool, select: bool, cx: &mut Context<Self>) {
+        self.start_caret_navigation();
+        self.apply_vertical_move(if end { self.edit.text.len() } else { 0 }, select, cx);
     }
 
-    fn move_down(&mut self, select: bool, cx: &mut Context<Self>) {
+    fn move_vertical(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
         if !self.config.multiline {
             return;
         }
-        let Some(layout) = self.last_layout.clone() else {
+        let Some(layout) = self.last_layout.as_ref() else {
             return;
         };
-        self.history.break_group();
         let display_cursor = self.display_offset(self.edit.cursor());
         let current = layout.cursor_point_with_affinity(display_cursor, self.caret_affinity);
+        let y = if down {
+            current.y + layout.line_height
+        } else {
+            current.y - layout.line_height
+        };
+        if y < Pixels::ZERO || y >= layout.height() {
+            self.move_to_document_edge(down, select, cx);
+            return;
+        }
         let goal_x = self.goal_x.unwrap_or(current.x);
-        let (target, affinity) =
-            layout.caret_for_point(point(goal_x, current.y + layout.line_height));
+        let (target, affinity) = layout.caret_for_point(point(goal_x, y));
         let offset = self.content_offset(target);
+        self.history.break_group();
         self.goal_x = Some(goal_x);
         self.caret_affinity = affinity;
+        self.apply_vertical_move(offset, select, cx);
+    }
+
+    fn apply_vertical_move(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
+        self.previous_caret = None;
+        self.page_scroll = None;
+        self.cursor_visible = true;
         if select {
             self.edit.select_to(offset);
         } else {
@@ -3980,6 +3988,18 @@ impl Render for TextInputState {
             .on_action(cx.listener(Self::on_down))
             .on_action(cx.listener(Self::on_select_up))
             .on_action(cx.listener(Self::on_select_down))
+            .on_action(cx.listener(|state, _: &DocumentStart, _, cx| {
+                state.move_to_document_edge(false, false, cx);
+            }))
+            .on_action(cx.listener(|state, _: &DocumentEnd, _, cx| {
+                state.move_to_document_edge(true, false, cx);
+            }))
+            .on_action(cx.listener(|state, _: &SelectDocumentStart, _, cx| {
+                state.move_to_document_edge(false, true, cx);
+            }))
+            .on_action(cx.listener(|state, _: &SelectDocumentEnd, _, cx| {
+                state.move_to_document_edge(true, true, cx);
+            }))
             .on_action(cx.listener(|state, _: &PageUp, _, cx| {
                 state.scroll_text_area_page(false, cx);
             }))
@@ -4116,7 +4136,7 @@ impl TextInputState {
         if self.config.number.is_some() {
             self.step_by(1, false, window, cx);
         } else {
-            self.move_up(false, cx);
+            self.move_vertical(false, false, cx);
         }
     }
 
@@ -4124,7 +4144,7 @@ impl TextInputState {
         if self.config.number.is_some() {
             self.step_by(-1, false, window, cx);
         } else {
-            self.move_down(false, cx);
+            self.move_vertical(true, false, cx);
         }
     }
 
@@ -4132,7 +4152,7 @@ impl TextInputState {
         if self.config.number.is_some() {
             self.step_by(1, true, window, cx);
         } else {
-            self.move_up(true, cx);
+            self.move_vertical(false, true, cx);
         }
     }
 
@@ -4140,7 +4160,7 @@ impl TextInputState {
         if self.config.number.is_some() {
             self.step_by(-1, true, window, cx);
         } else {
-            self.move_down(true, cx);
+            self.move_vertical(true, true, cx);
         }
     }
 
@@ -5263,6 +5283,74 @@ impl PasswordInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn keyboard_edit_document_navigation(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut state = TextInputState::new(cx, "first\n🦀\nlast");
+            state.config.multiline = true;
+            state.focus(window);
+            state
+        });
+        cx.simulate_keystrokes("cmd-up");
+        cx.update(|_, cx| assert_eq!(input.read(cx).edit.cursor(), 0));
+        cx.simulate_keystrokes("shift-cmd-down");
+        cx.update(|_, cx| assert_eq!(input.read(cx).edit.selected_text(), "first\n🦀\nlast"));
+        cx.simulate_keystrokes("cmd-down left shift-cmd-up");
+        cx.update(|_, cx| {
+            let edit = &input.read(cx).edit;
+            assert_eq!(edit.selected_text(), "first\n🦀\nlas");
+            assert_eq!(edit.cursor(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn keyboard_edit_reveals_document_edges(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut state = TextInputState::new(cx, "line\n".repeat(200));
+            state.config.rows = Some(4);
+            state.config.multiline = true;
+            state.focus(window);
+            state
+        });
+        cx.simulate_keystrokes("ctrl-home");
+        cx.update(|_, cx| assert_eq!(input.read(cx).scroll.y, Pixels::ZERO));
+        cx.simulate_keystrokes("ctrl-end");
+        cx.update(|_, cx| {
+            let state = input.read(cx);
+            let max_scroll = state.text_area_max_scroll().unwrap();
+            assert!(max_scroll > Pixels::ZERO);
+            assert_eq!(state.scroll.y, max_scroll);
+        });
+        cx.simulate_keystrokes("cmd-up");
+        cx.update(|_, cx| assert_eq!(input.read(cx).scroll.y, Pixels::ZERO));
+    }
+
+    #[gpui::test]
+    fn keyboard_edit_outer_lines(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            init(cx);
+        });
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut state = TextInputState::new(cx, "first\nlast");
+            state.config.multiline = true;
+            state.focus(window);
+            state
+        });
+        cx.simulate_keystrokes("left shift-down");
+        cx.update(|_, cx| assert_eq!(input.read(cx).edit.selected_text(), "t"));
+        cx.simulate_keystrokes("home left shift-up");
+        cx.update(|_, cx| assert_eq!(input.read(cx).edit.selected_text(), "first"));
+    }
 
     #[gpui::test]
     fn keyboard_edit_selection_and_undo(cx: &mut gpui::TestAppContext) {
