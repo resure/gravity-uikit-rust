@@ -613,22 +613,65 @@ pub fn scroll_panel_on_key(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let key = &event.keystroke;
-    let max = scroll.max_offset().height;
-    if key.modifiers.modified() || max == Pixels::ZERO {
-        return;
-    }
+    vertical_scroll_on_key(scroll, event, false, window, cx);
+}
 
-    let current = scroll.offset();
-    let page = scroll.bounds().size.height * 0.875;
-    let target = match key.key.as_str() {
-        "pageup" => current.y + page,
-        "pagedown" => current.y - page,
-        "home" => Pixels::ZERO,
-        "end" => -max,
-        _ => return,
+pub fn focused_scroll_panel_on_key(
+    scroll: &ScrollHandle,
+    focus: &gpui::FocusHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    vertical_scroll_on_key(scroll, event, focus.is_focused(window), window, cx);
+}
+
+fn vertical_target(
+    key: &str,
+    modifiers: gpui::Modifiers,
+    focused: bool,
+    current: Pixels,
+    height: Pixels,
+    max: Pixels,
+) -> Option<Pixels> {
+    let page = height * 0.875;
+    let target = if focused && key == "space" && modifiers == gpui::Modifiers::shift() {
+        current + page
+    } else if modifiers.modified() {
+        return None;
+    } else {
+        match key {
+            "up" if focused => current + px(40.0),
+            "down" if focused => current - px(40.0),
+            "space" if focused => current - page,
+            "pageup" => current + page,
+            "pagedown" => current - page,
+            "home" => Pixels::ZERO,
+            "end" => -max,
+            _ => return None,
+        }
     };
-    let target = target.clamp(-max, Pixels::ZERO);
+    Some(target.clamp(-max, Pixels::ZERO))
+}
+
+fn vertical_scroll_on_key(
+    scroll: &ScrollHandle,
+    event: &KeyDownEvent,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let current = scroll.offset();
+    let Some(target) = vertical_target(
+        &event.keystroke.key,
+        event.keystroke.modifiers,
+        focused,
+        current.y,
+        scroll.bounds().size.height,
+        scroll.max_offset().height,
+    ) else {
+        return;
+    };
     if target == current.y {
         return;
     }
@@ -1148,6 +1191,24 @@ fn overlay_opacity(
 mod tests {
     use super::*;
     use crate::theme::DEFAULT_SCROLLBAR_WIDTH as WIDTH;
+
+    #[test]
+    fn focused_panel_scroll_keys_respect_edges_and_child_controls() {
+        use gpui::Modifiers;
+        let target = |key, modifiers, focused| {
+            vertical_target(key, modifiers, focused, px(-100.0), px(160.0), px(220.0))
+        };
+        let plain = Modifiers::default();
+        assert_eq!(target("up", plain, true), Some(px(-60.0)));
+        assert_eq!(target("down", plain, true), Some(px(-140.0)));
+        assert_eq!(target("space", plain, true), Some(px(-220.0)));
+        assert_eq!(target("space", Modifiers::shift(), true), Some(px(0.0)));
+        assert_eq!(target("down", Modifiers::shift(), true), None);
+        for key in ["up", "down", "space"] {
+            assert_eq!(target(key, plain, false), None);
+        }
+        assert_eq!(target("pagedown", plain, false), Some(px(-220.0)));
+    }
 
     fn measure_region(content: Size<Pixels>, layout: &mut ScrollRegionLayout) -> bool {
         let size = size(px(320.0), px(240.0));

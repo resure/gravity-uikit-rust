@@ -56,8 +56,8 @@ pub mod scroll_container;
 pub(crate) mod scrollbar;
 pub use scroll_container::{ScrollAxes, ScrollContainer, ScrollContainerState};
 pub use scrollbar::{
-    HorizontalScrollbar, VerticalScrollbar, horizontal_scroll_origin, scroll_horizontal_on_key,
-    scroll_panel_on_key,
+    HorizontalScrollbar, VerticalScrollbar, focused_scroll_panel_on_key, horizontal_scroll_origin,
+    scroll_horizontal_on_key, scroll_panel_on_key,
 };
 pub mod segmented_radio_group;
 pub mod select;

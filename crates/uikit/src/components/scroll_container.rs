@@ -197,7 +197,9 @@ impl RenderOnce for ScrollContainer {
                     return;
                 }
                 if axes.vertical() {
-                    super::scrollbar::scroll_panel_on_key(&keys, event, window, cx);
+                    super::scrollbar::focused_scroll_panel_on_key(
+                        &keys, &key_focus, event, window, cx,
+                    );
                 }
                 if axes.horizontal() {
                     super::scrollbar::scroll_horizontal_on_key(&keys, event, window, cx);

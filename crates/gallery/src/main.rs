@@ -34,7 +34,8 @@ use gravity_uikit::prelude::*;
 use gravity_uikit::styling::keyboard_focus_ring;
 use gravity_uikit::theme::spacing;
 use gravity_uikit::{
-    Drawer, DrawerPlacement, ScrollContainerState, TextInputState, Tooltip, scroll_panel_on_key,
+    Drawer, DrawerPlacement, ScrollContainerState, TextInputState, Tooltip,
+    focused_scroll_panel_on_key,
 };
 
 const GALLERY_LOGO: &str = "gravity-logo.svg";
@@ -762,13 +763,14 @@ impl Render for Gallery {
             let scroll = self.content_scroll.clone();
             let overflow = scroll.max_offset().height > Pixels::ZERO;
             let focus = self.content_focus.clone().tab_stop(overflow);
+            let key_focus = focus.clone();
             viewport::scroll_pane(content, &scroll, &self.content_scrollbar, cx)
                 .id("gallery-preview-pane")
                 .track_focus(&focus)
                 .when(overflow, |pane| {
                     keyboard_focus_ring(
                         pane.on_key_down(move |event, window, cx| {
-                            scroll_panel_on_key(&scroll, event, window, cx)
+                            focused_scroll_panel_on_key(&scroll, &key_focus, event, window, cx)
                         }),
                         &focus,
                         theme.color.line_focus,
