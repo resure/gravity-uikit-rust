@@ -62,6 +62,13 @@ impl ScrollAxes {
 pub struct ScrollContainerState(Rc<ScrollbarState>);
 
 impl ScrollContainerState {
+    pub(crate) fn keyed(id: ElementId, window: &mut Window, cx: &mut App) -> (ScrollHandle, Self) {
+        window
+            .use_keyed_state(id, cx, |_, _| (ScrollHandle::new(), Self::default()))
+            .read(cx)
+            .clone()
+    }
+
     pub fn wrap(
         &self,
         viewport: Stateful<Div>,

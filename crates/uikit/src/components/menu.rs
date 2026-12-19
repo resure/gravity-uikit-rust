@@ -784,14 +784,11 @@ impl Menu {
         } = self;
 
         let scrolling = max_height.filter(|_| !closing).map(|height| {
-            let (inline_scroll, scrollbar) = window
-                .use_keyed_state(
-                    ElementId::Name(format!("{id}-menu-scrollbar").into()),
-                    cx,
-                    |_, _| (ScrollHandle::new(), ScrollContainerState::default()),
-                )
-                .read(cx)
-                .clone();
+            let (inline_scroll, scrollbar) = ScrollContainerState::keyed(
+                ElementId::Name(format!("{id}-menu-scrollbar").into()),
+                window,
+                cx,
+            );
             let scroll = level.map_or(inline_scroll, |level| level.scroll.clone());
             (height, scroll, scrollbar)
         });

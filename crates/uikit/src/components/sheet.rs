@@ -44,12 +44,10 @@ use crate::components::overlay::{
     OverlayFocusOptions, OverlayFocusReturn, OverlayTransition, TransitionHandler, is_escape,
     layer, overlay_is_hidden, prefers_reduced_motion, sync_overlay_focus, window_layer,
 };
-use crate::components::scroll_container::{ScrollAxes, track_scroll_input};
-use crate::components::scrollbar::{
-    focused_scroll_panel_on_key, overlay_scroll, vertical_scrollbar_with_direction,
-};
+use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
+use crate::components::scrollbar::focused_scroll_panel_on_key;
 use crate::styling::h_flex;
-use crate::theme::{ActiveTheme, direction};
+use crate::theme::ActiveTheme;
 use crate::typography::{Text, TextColor, TextVariant};
 
 #[path = "sheet_motion.rs"]
@@ -307,10 +305,12 @@ impl RenderOnce for Sheet {
             return div().into_any_element();
         }
 
-        let (scroll, scrollbar) = overlay_scroll(&id, window, cx);
+        let (scroll, scrollbar) = ScrollContainerState::keyed(
+            ElementId::Name(format!("{id}-scroll-handle").into()),
+            window,
+            cx,
+        );
         let theme = cx.theme();
-        let direction = direction(cx);
-        let rtl = direction.is_rtl();
         let viewport = window.viewport_size();
         let max_height = viewport.height * max_height_coefficient;
         let top_height = if hide_top_bar {
@@ -410,13 +410,7 @@ impl RenderOnce for Sheet {
             .flex()
             .flex_col()
             .flex_shrink(1.0)
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .px(content_padding)
-            .when(rtl, |content| {
-                content.pl(content_padding + scrollbar.gutter())
-            })
-            .when(!rtl, |content| content.scrollbar_width(scrollbar.gutter()));
+            .px(content_padding);
 
         if let Some(title) = title {
             content = content.child(
@@ -435,26 +429,21 @@ impl RenderOnce for Sheet {
                     ),
             );
         }
-        let (content, capture) =
-            track_scroll_input(content.children(children), &scroll, ScrollAxes::Vertical);
         panel = panel.child(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .min_h_0()
+            scrollbar
+                .wrap(
+                    content.children(children),
+                    &scroll,
+                    ScrollAxes::Vertical,
+                    cx,
+                )
                 .flex_auto()
                 .w_full()
                 .on_scroll(|event, window, cx| {
                     if event.delta.pixel_delta(window.line_height()).y != Pixels::ZERO {
                         cx.stop_propagation();
                     }
-                })
-                .child(content)
-                .child(capture)
-                .child(vertical_scrollbar_with_direction(
-                    scroll, scrollbar, theme, direction,
-                )),
+                }),
         );
 
         let mut veil = div()
@@ -605,6 +594,65 @@ impl Element for SheetSlide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn sheet_scroll_keeps_padding_and_stops_at_both_edges(cx: &mut gpui::TestAppContext) {
+        struct Page(gpui::ScrollHandle);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(
+                        crate::ScrollContainer::new("page")
+                            .height(px(400.))
+                            .with_scroll_handle(self.0.clone())
+                            .child(div().flex_none().h(px(1600.))),
+                    )
+                    .child(
+                        Sheet::new("test")
+                            .open(true)
+                            .disable_transition(true)
+                            .content_padding(px(16.))
+                            .child(
+                                div()
+                                    .debug_selector(|| "body".into())
+                                    .flex_none()
+                                    .w_full()
+                                    .h(px(800.)),
+                            ),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let outer = gpui::ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Page(outer.clone()));
+        cx.simulate_resize(gpui::size(px(360.), px(400.)));
+        cx.run_until_parked();
+        outer.set_offset(point(px(0.), px(-100.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let swipe = |cx: &mut gpui::VisualTestContext, y: f32| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(120.), px(220.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(y))),
+                touch_phase: gpui::TouchPhase::Started,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            assert_eq!(outer.offset().y, px(-100.));
+            let body = cx.debug_bounds("body").unwrap();
+            assert_eq!(body.left(), px(16.));
+            assert_eq!(body.right(), px(344.));
+            body
+        };
+        let top = swipe(cx, 40.);
+        assert_eq!(swipe(cx, -42.).top(), top.top() - px(42.));
+        let bottom = swipe(cx, -1000.);
+        assert_eq!(bottom.bottom(), px(400.));
+        assert_eq!(swipe(cx, -50.), bottom);
+        assert_eq!(swipe(cx, 1000.), top);
+    }
 
     #[test]
     fn sheet_tokens_match_scss() {

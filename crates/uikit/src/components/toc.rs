@@ -23,7 +23,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
-use crate::components::scrollbar::{ScrollbarState, vertical_scrollbar_with_direction};
+use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
 use crate::styling::{keyboard_focus_ring, keyed_focus_handle, v_flex};
 use crate::theme::{ActiveTheme, Theme, direction, spacing};
 
@@ -356,7 +356,7 @@ impl TocRows<'_> {
 
 struct TocScroll {
     scroll: ScrollHandle,
-    scrollbar: Rc<ScrollbarState>,
+    scrollbar: ScrollContainerState,
     focused_row: Option<usize>,
 }
 
@@ -378,7 +378,7 @@ impl RenderOnce for Toc {
         };
         contents.append(self.items, 1, "", window, cx);
 
-        let mut list = v_flex()
+        let list = v_flex()
             .id(ElementId::Name(self.id.clone()))
             .children(contents.rows);
         if let Some(height) = self.max_height {
@@ -387,7 +387,7 @@ impl RenderOnce for Toc {
                 cx,
                 |_, _| TocScroll {
                     scroll: ScrollHandle::new(),
-                    scrollbar: Rc::new(ScrollbarState::default()),
+                    scrollbar: ScrollContainerState::default(),
                     focused_row: None,
                 },
             );
@@ -400,21 +400,14 @@ impl RenderOnce for Toc {
                 }
                 (state.scroll.clone(), state.scrollbar.clone())
             });
-            list = list
-                .max_h(height)
-                .when_else(
-                    rtl,
-                    |list| list.pl(scrollbar.gutter()),
-                    |list| list.pr(scrollbar.gutter()),
+            scrollbar
+                .wrap_with_direction(
+                    list.max_h(height),
+                    &scroll,
+                    ScrollAxes::Vertical,
+                    direction,
+                    &theme,
                 )
-                .overflow_y_scroll()
-                .track_scroll(&scroll);
-            v_flex()
-                .relative()
-                .child(list)
-                .child(vertical_scrollbar_with_direction(
-                    scroll, scrollbar, &theme, direction,
-                ))
                 .into_any_element()
         } else {
             list.into_any_element()
@@ -425,6 +418,36 @@ impl RenderOnce for Toc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn keyboard_reveal_preserves_full_row_width(cx: &mut gpui::TestAppContext) {
+        struct Contents;
+        impl gpui::Render for Contents {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(200.))
+                    .child(Toc::new("contents").max_height(px(60.)).items(
+                        ["first", "second", "third"].map(|name| {
+                            TocItem::new(div().debug_selector(|| name.into()).w_full().h(px(18.)))
+                        }),
+                    ))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Contents);
+        cx.run_until_parked();
+        let first = cx.debug_bounds("first").unwrap();
+        assert_eq!(first.size.width, px(180.));
+        assert!(cx.debug_bounds("third").unwrap().top() >= px(60.));
+        for _ in 0..3 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
+        let third = cx.debug_bounds("third").unwrap();
+        assert_eq!(third.size.width, first.size.width);
+        assert!(third.bottom() <= px(60.) && third.top() >= px(0.));
+    }
 
     #[test]
     fn depth_padding_follows_scss() {
