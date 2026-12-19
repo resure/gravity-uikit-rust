@@ -74,19 +74,23 @@ const BASIC_PINS: [(ButtonPin, &str); 3] = [
     (ButtonPin::BrickBrick, "Brick"),
 ];
 
-fn showcase_row() -> gpui::Div {
-    h_flex().flex_wrap().items_start().gap(px(24.0))
+fn row(rtl: bool) -> gpui::Div {
+    h_flex().when(rtl, Styled::flex_row_reverse)
 }
 
-fn story(title: &'static str, example: impl IntoElement) -> impl IntoElement {
+fn showcase_row(rtl: bool) -> gpui::Div {
+    row(rtl).flex_wrap().items_start().gap(px(24.0))
+}
+
+fn story(rtl: bool, title: &'static str, example: impl IntoElement) -> impl IntoElement {
     v_flex()
         .gap(px(8.0))
-        .child(Text::new(title).variant(TextVariant::Subheader2))
+        .child(row(rtl).child(Text::new(title).variant(TextVariant::Subheader2)))
         .child(example)
 }
 
-fn sizes() -> impl IntoElement {
-    showcase_row().children(
+fn sizes(rtl: bool) -> impl IntoElement {
+    showcase_row(rtl).children(
         [
             (ButtonSize::Xs, "xs"),
             (ButtonSize::S, "s"),
@@ -102,8 +106,8 @@ fn sizes() -> impl IntoElement {
     )
 }
 
-fn icons() -> impl IntoElement {
-    showcase_row()
+fn icons(rtl: bool) -> impl IntoElement {
+    showcase_row(rtl)
         .child(Button::new("icon-none").label("No icon"))
         .child(
             Button::new("icon-start")
@@ -127,17 +131,17 @@ fn icons() -> impl IntoElement {
         )
 }
 
-fn basic_pins() -> impl IntoElement {
-    showcase_row().children(BASIC_PINS.map(|(pin, title)| {
+fn basic_pins(rtl: bool) -> impl IntoElement {
+    showcase_row(rtl).children(BASIC_PINS.map(|(pin, title)| {
         Button::new(format!("pin-{}", pin.name()))
             .label(title)
             .pin(pin)
     }))
 }
 
-fn pins() -> impl IntoElement {
-    v_flex().gap(px(12.0)).child(basic_pins()).child(
-        h_flex().flex_wrap().gap(px(8.0)).children(
+fn pins(rtl: bool) -> impl IntoElement {
+    v_flex().gap(px(12.0)).child(basic_pins(rtl)).child(
+        row(rtl).flex_wrap().gap(px(8.0)).children(
             ButtonPin::ALL
                 .into_iter()
                 .filter(|pin| !BASIC_PINS.iter().any(|(basic_pin, _)| basic_pin == pin))
@@ -151,45 +155,49 @@ fn pins() -> impl IntoElement {
     )
 }
 
-fn widths(theme: &Theme) -> impl IntoElement {
-    v_flex()
-        .w(px(108.0))
-        .overflow_hidden()
-        .gap(px(13.0))
-        .px(px(2.0))
-        .py(px(15.0))
-        .border_2()
-        .border_dashed()
-        .border_color(theme.color.text_secondary)
-        .child(h_flex().child(Button::new("width-none").label("none none none")))
-        .child(
-            h_flex().child(
-                Button::new("width-auto")
-                    .label("auto auto auto")
-                    .max_width(px(100.0)),
+fn widths(theme: &Theme, rtl: bool) -> impl IntoElement {
+    row(rtl).child(
+        v_flex()
+            .flex_none()
+            .w(px(108.0))
+            .overflow_hidden()
+            .gap(px(13.0))
+            .px(px(2.0))
+            .py(px(15.0))
+            .border_2()
+            .border_dashed()
+            .border_color(theme.color.text_secondary)
+            .child(row(rtl).child(Button::new("width-none").label("none none none")))
+            .child(
+                row(rtl).child(
+                    Button::new("width-auto")
+                        .label("auto auto auto")
+                        .max_width(px(100.0)),
+                ),
+            )
+            .child(
+                Button::new("width-max")
+                    .label("max")
+                    .width(ButtonWidth::Max),
             ),
-        )
-        .child(
-            Button::new("width-max")
-                .label("max")
-                .width(ButtonWidth::Max),
-        )
+    )
 }
 
-fn truncation(theme: &Theme) -> impl IntoElement {
+fn truncation(theme: &Theme, rtl: bool) -> impl IntoElement {
     let samples = [
         "Start abcdefghijklmnop Finish",
         "البداية حروف عربية طويلة النهاية",
         "Start مرحبا بالعالم Finishing",
         "رسالة 👩‍🚀 طويلة للغاية",
     ];
-    showcase_row().children(
+    showcase_row(rtl).children(
         [
             (Direction::Ltr, "Left to right"),
             (Direction::Rtl, "Right to left"),
         ]
         .map(|(direction, title)| {
             story(
+                rtl,
                 title,
                 ThemeProvider::new(theme.clone())
                     .id(format!("button-overflow-{title}"))
@@ -207,18 +215,18 @@ fn truncation(theme: &Theme) -> impl IntoElement {
     )
 }
 
-fn inline_buttons() -> impl IntoElement {
+fn inline_buttons(rtl: bool) -> impl IntoElement {
     v_flex()
-        .child(Text::new("Lorem ipsum"))
+        .child(row(rtl).child(Text::new("Lorem ipsum")))
         .child(
-            h_flex()
+            row(rtl)
                 .gap(px(4.0))
                 .items_baseline()
                 .child(Button::new("inside-text-label").label("Button"))
                 .child(Text::new("dolor")),
         )
         .child(
-            h_flex()
+            row(rtl)
                 .gap(px(4.0))
                 .items_baseline()
                 .child(Text::new("sit"))
@@ -337,8 +345,8 @@ struct ButtonDemo {
 }
 
 impl ButtonDemo {
-    fn default_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
+    fn default_button(&self, rtl: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        row(rtl)
             .items_center()
             .gap(px(12.0))
             .child(Button::new("default").label("Button").on_click(cx.listener(
@@ -371,24 +379,25 @@ fn state_button(example: &'static str) -> Button {
 impl Render for ButtonDemo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let rtl = direction(cx).is_rtl();
         if let Some(example) = self.example {
             return match example {
-                "default" => self.default_button(cx).into_any_element(),
+                "default" => self.default_button(rtl, cx).into_any_element(),
                 "view" => view_matrix(&theme, direction(cx), window, cx).into_any_element(),
-                "size" => sizes().into_any_element(),
-                "icon" => icons().into_any_element(),
+                "size" => sizes(rtl).into_any_element(),
+                "icon" => icons(rtl).into_any_element(),
                 "disabled" | "selected" | "loading" => {
-                    h_flex().child(state_button(example)).into_any_element()
+                    row(rtl).child(state_button(example)).into_any_element()
                 }
-                "width" => widths(&theme).into_any_element(),
-                "pin" => basic_pins().into_any_element(),
-                "link" => h_flex().child(link_button()).into_any_element(),
-                "inside-text" => inline_buttons().into_any_element(),
+                "width" => widths(&theme, rtl).into_any_element(),
+                "pin" => basic_pins(rtl).into_any_element(),
+                "link" => row(rtl).child(link_button()).into_any_element(),
+                "inside-text" => inline_buttons(rtl).into_any_element(),
                 "custom" => {
                     let palette = self.custom_palette.as_ref().unwrap().theme(theme.mode);
                     let background = palette.color.base_brand.into();
                     let text = palette.color.private_white_1000_solid.into();
-                    h_flex()
+                    row(rtl)
                         .child(Button::new("fancy").label("Fancy Button").style_overrides(
                             ButtonStyleOverrides {
                                 background: Some(background),
@@ -422,19 +431,21 @@ impl Render for ButtonDemo {
         }
         v_flex()
             .gap(px(24.0))
-            .child(story("Default", self.default_button(cx)))
-            .child(story("Size", sizes()))
-            .child(story("Icon", icons()))
-            .child(story("Pin", pins()))
+            .child(story(rtl, "Default", self.default_button(rtl, cx)))
+            .child(story(rtl, "Size", sizes(rtl)))
+            .child(story(rtl, "Icon", icons(rtl)))
+            .child(story(rtl, "Pin", pins(rtl)))
             .child(story(
+                rtl,
                 "Direction",
-                showcase_row().children(
+                showcase_row(rtl).children(
                     [
                         (Direction::Ltr, "Left to right"),
                         (Direction::Rtl, "Right to left"),
                     ]
                     .map(|(direction, label)| {
                         story(
+                            rtl,
                             label,
                             ThemeProvider::new(theme.clone())
                                 .id(label)
@@ -451,11 +462,12 @@ impl Render for ButtonDemo {
                     }),
                 ),
             ))
-            .child(story("Width", widths(&theme)))
-            .child(story("Truncation", truncation(&theme)))
-            .child(story("As Link", h_flex().child(link_button())))
-            .child(story("Inside Text", inline_buttons()))
+            .child(story(rtl, "Width", widths(&theme, rtl)))
+            .child(story(rtl, "Truncation", truncation(&theme, rtl)))
+            .child(story(rtl, "As Link", row(rtl).child(link_button())))
+            .child(story(rtl, "Inside Text", inline_buttons(rtl)))
             .child(story(
+                rtl,
                 "View",
                 view_matrix(&theme, direction(cx), window, cx),
             ))
