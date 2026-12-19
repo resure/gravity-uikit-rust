@@ -1789,6 +1789,56 @@ impl Gallery {
         if !compact || self.navigation_open {
             self.reveal_selection = false;
         }
+        let short = window.viewport_size().height < px(260.);
+        let close = || {
+            Button::new("gallery-close-navigation")
+                .label("Close")
+                .view(ButtonView::Flat)
+                .size(ButtonSize::S)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.navigation_open = false;
+                    cx.notify();
+                }))
+        };
+        let header = if short {
+            h_flex()
+                .items_center()
+                .gap(spacing::X2)
+                .child(search.flex_1().min_w_0())
+                .when(compact, |row| row.child(close()))
+        } else {
+            let brand = h_flex()
+                .gap(spacing::X2)
+                .items_start()
+                .px(spacing::X2)
+                .child(
+                    img(ImageSource::Resource(Resource::Embedded(
+                        GALLERY_LOGO.into(),
+                    )))
+                    .size(px(32.0)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .text_color(gpui::rgba(if theme.mode.is_dark() {
+                            0xffffffd9
+                        } else {
+                            0x000000d9
+                        }))
+                        .child(
+                            Text::new("Gravity UI")
+                                .variant(TextVariant::Header2)
+                                .inherit_color(),
+                        )
+                        .child(
+                            Text::new(format!("UIKit v{}", gravity_uikit::GRAVITY_UI_VERSION))
+                                .variant(TextVariant::Body2)
+                                .color(TextColor::Secondary),
+                        ),
+                )
+                .when(compact, |row| row.child(close()));
+            v_flex().gap(spacing::X4).child(brand).child(search)
+        };
         v_flex()
             .w(width)
             .h_full()
@@ -1804,58 +1854,7 @@ impl Gallery {
             .when(!compact, |sidebar| {
                 sidebar.border_r_1().border_color(theme.color.line_generic)
             })
-            .child(
-                v_flex()
-                    .gap(spacing::X4)
-                    .p(spacing::X3)
-                    .child(
-                        h_flex()
-                            .gap(spacing::X2)
-                            .items_start()
-                            .px(spacing::X2)
-                            .child(
-                                img(ImageSource::Resource(Resource::Embedded(
-                                    GALLERY_LOGO.into(),
-                                )))
-                                .size(px(32.0)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .text_color(gpui::rgba(if theme.mode.is_dark() {
-                                        0xffffffd9
-                                    } else {
-                                        0x000000d9
-                                    }))
-                                    .child(
-                                        Text::new("Gravity UI")
-                                            .variant(TextVariant::Header2)
-                                            .inherit_color(),
-                                    )
-                                    .child(
-                                        Text::new(format!(
-                                            "UIKit v{}",
-                                            gravity_uikit::GRAVITY_UI_VERSION
-                                        ))
-                                        .variant(TextVariant::Body2)
-                                        .color(TextColor::Secondary),
-                                    ),
-                            )
-                            .when(compact, |brand| {
-                                brand.child(
-                                    Button::new("gallery-close-navigation")
-                                        .label("Close")
-                                        .view(ButtonView::Flat)
-                                        .size(ButtonSize::S)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.navigation_open = false;
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(search),
-            )
+            .child(header.p(spacing::X3).flex_shrink_0())
             .child(viewport::scroll_pane(entries, scroll, scrollbar, cx))
     }
 }
@@ -1900,6 +1899,9 @@ mod tests {
                 "{row:?} {viewport:?}"
             );
         };
+        assert_visible(cx);
+        cx.simulate_resize(gpui::size(px(890.0), px(190.0)));
+        cx.run_until_parked();
         assert_visible(cx);
         cx.simulate_resize(gpui::size(px(890.0), px(420.0)));
         cx.run_until_parked();
