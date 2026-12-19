@@ -52,31 +52,47 @@ impl ShowcaseStyle {
             _ => SliderTooltipDisplay::Off,
         }
     }
-
-    fn apply(self, slider: Slider, value: SliderValue) -> Slider {
-        let slider = slider.tooltip_display(self.tooltip()).allow_cross(true);
-        let slider = if matches!(self, Self::StartPoint) {
-            slider.start_point(50.0)
-        } else {
-            slider.default_value(value)
-        };
-        match self {
-            Self::Disabled | Self::DisabledTooltip => slider.disabled(true),
-            Self::Error | Self::ErrorTooltip => slider.error("Error description"),
-            Self::FormattedTooltip => slider.tooltip_format(|value| format!("Value: {value}%")),
-            Self::Marks => slider.marks(11),
-            Self::NoMarks => slider.marks(0),
-            Self::SnapToMarks => slider
-                .marks([10.0f32, 20.0, 50.0, 55.0, 65.0, 80.0])
-                .step(None)
-                .snap_to_marks(true),
-            Self::Inverted => slider.inverted(true),
-            _ => slider,
-        }
-    }
 }
 
 fn showcase_slider(
+    name: String,
+    style: ShowcaseStyle,
+    size: SliderSize,
+    value: SliderValue,
+) -> Slider {
+    let slider = Slider::new(name.clone())
+        .size(size)
+        .tooltip_display(style.tooltip())
+        .allow_cross(true);
+    let slider = match value {
+        SliderValue::Single(_) => slider.accessibility_label(name),
+        SliderValue::Range(_, _) => {
+            slider.range_labels(format!("{name} minimum"), format!("{name} maximum"))
+        }
+    };
+    let slider = if matches!(style, ShowcaseStyle::StartPoint) {
+        slider.start_point(50.0)
+    } else {
+        slider.default_value(value)
+    };
+    match style {
+        ShowcaseStyle::Disabled | ShowcaseStyle::DisabledTooltip => slider.disabled(true),
+        ShowcaseStyle::Error | ShowcaseStyle::ErrorTooltip => slider.error("Error description"),
+        ShowcaseStyle::FormattedTooltip => {
+            slider.tooltip_format(|value| format!("Value: {value}%"))
+        }
+        ShowcaseStyle::Marks => slider.marks(11),
+        ShowcaseStyle::NoMarks => slider.marks(0),
+        ShowcaseStyle::SnapToMarks => slider
+            .marks([10.0f32, 20.0, 50.0, 55.0, 65.0, 80.0])
+            .step(None)
+            .snap_to_marks(true),
+        ShowcaseStyle::Inverted => slider.inverted(true),
+        _ => slider,
+    }
+}
+
+fn slider_frame(
     slider: Slider,
     size: SliderSize,
     tooltip: SliderTooltipDisplay,
@@ -87,7 +103,11 @@ fn showcase_slider(
         .when(tooltip == SliderTooltipDisplay::Off, |frame| {
             frame.pt(size.tooltip_area_height(theme))
         })
-        .child(slider.size(size))
+        .child(slider)
+}
+
+fn column_width(column: Div) -> Div {
+    column.w(px(300.0)).flex_grow(1.0).min_w_0()
 }
 
 fn showcase_column(
@@ -98,9 +118,8 @@ fn showcase_column(
     theme: &Theme,
 ) -> Div {
     let title = title.into();
-    v_flex()
-        .flex_1()
-        .min_w_0()
+    column_width(v_flex())
+        .debug_selector(|| format!("slider-column-{title}"))
         .child(
             div()
                 .mb(px(12.0))
@@ -109,13 +128,7 @@ fn showcase_column(
         )
         .children(SliderSize::ALL.map(|size| {
             let name = format!("{title} {}", size.name());
-            let slider = style.apply(Slider::new(format!("{title}-{}", size.name())), value);
-            let slider = match value {
-                SliderValue::Single(_) => slider.accessibility_label(name),
-                SliderValue::Range(_, _) => {
-                    slider.range_labels(format!("{name} minimum"), format!("{name} maximum"))
-                }
-            };
+            let slider = showcase_slider(name, style, size, value);
             h_flex()
                 .when(rtl, Styled::flex_row_reverse)
                 .items_start()
@@ -128,7 +141,7 @@ fn showcase_column(
                         .when(rtl, Styled::text_right)
                         .child(Text::new(format!("{}:", size.name()))),
                 )
-                .child(div().flex_1().min_w_0().child(showcase_slider(
+                .child(div().flex_1().min_w_0().child(slider_frame(
                     slider,
                     size,
                     style.tooltip(),
@@ -137,21 +150,30 @@ fn showcase_column(
         }))
 }
 
+fn default_slider() -> Slider {
+    Slider::new("slider-default-story")
+        .accessibility_label("Example slider field")
+        .tooltip_display(SliderTooltipDisplay::Off)
+}
+
 pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let theme = cx.theme();
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
     match id {
-        "default" => showcase_slider(
-            Slider::new("slider-default-story")
-                .accessibility_label("Default slider")
-                .tooltip_display(SliderTooltipDisplay::Off),
+        "default" => slider_frame(
+            default_slider(),
             SliderSize::M,
             SliderTooltipDisplay::Off,
             theme,
         ),
         "showcase" => {
             use ShowcaseStyle::*;
-            let row = || h_flex().when(rtl, Styled::flex_row_reverse).gap(px(60.0));
+            let row = || {
+                h_flex()
+                    .when(rtl, Styled::flex_row_reverse)
+                    .flex_wrap()
+                    .gap_x(px(60.0))
+            };
             let single = |title, style| {
                 row()
                     .child(showcase_column(
@@ -161,7 +183,7 @@ pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl Int
                         rtl,
                         theme,
                     ))
-                    .child(div().flex_1())
+                    .child(column_width(div()))
             };
             v_flex()
                 .w_full()
@@ -188,6 +210,7 @@ pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl Int
                             40.0
                         };
                         row()
+                            .gap_y(px(24.0))
                             .child(showcase_column(
                                 title,
                                 style,
@@ -443,4 +466,32 @@ impl Render for SliderDemo {
 /// Renders the section content (the gallery wraps it with the section header).
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-slider", cx, |_, _cx| SliderDemo::new())
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn showcase_reflows_range_controls_on_narrow_previews(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let options = crate::Options {
+        section: Some("slider".into()),
+        example: Some("showcase".into()),
+        bare: true,
+        ..Default::default()
+    };
+    let (_gallery, cx) = cx.add_window_view(|window, cx| crate::Gallery::new(options, window, cx));
+    for width in [1024.0, 390.0, 1024.0] {
+        cx.simulate_resize(gpui::size(px(width), px(900.0)));
+        cx.run_until_parked();
+        let single = cx.debug_bounds("slider-column-size").unwrap();
+        let range = cx.debug_bounds("slider-column-Range size").unwrap();
+        if width < 400.0 {
+            assert_eq!(range.top() - single.bottom(), px(24.0));
+            assert!(range.size.width >= px(240.0));
+            assert!(range.right() <= px(width));
+        } else {
+            assert_eq!(single.top(), range.top());
+            assert_eq!(range.left() - single.right(), px(60.0));
+        }
+    }
 }

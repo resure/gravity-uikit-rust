@@ -252,7 +252,8 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("sheet", Some(_)) => render_example!("sheet", SheetStory),
         ("sheet", None) => render_example!("sheet", SheetDemo),
         ("skeleton", _) => example_file!("skeleton", function),
-        ("slider", Some(_)) => example_file!("slider", "example"),
+        ("slider", Some("default")) => example_file!("slider", "default_slider"),
+        ("slider", Some("showcase")) => example_file!("slider", "showcase_slider"),
         ("slider", None) => render_example!("slider", SliderDemo),
         ("spin", _) => example_file!("spin", function),
         ("stepper", _) => example_file!("stepper", function),
@@ -372,7 +373,13 @@ mod tests {
     fn example_source_follows_the_actual_rust_dispatch() {
         for (section, example, file, signature) in [
             ("overview", None, "overview.rs", "fn landing("),
-            ("slider", Some("default"), "slider.rs", "fn example("),
+            ("slider", Some("default"), "slider.rs", "fn default_slider("),
+            (
+                "slider",
+                Some("showcase"),
+                "slider.rs",
+                "fn showcase_slider(",
+            ),
             (
                 "list_item_view",
                 Some("slots"),
@@ -557,6 +564,8 @@ mod tests {
     #[test]
     fn stateful_stories_show_the_component_builders() {
         for (section, example, builder) in [
+            ("slider", "default", "Slider::new"),
+            ("slider", "showcase", ".snap_to_marks(true)"),
             ("button", "default", "Button::new"),
             ("button", "loading", ".loading("),
             ("dialog", "default", "Dialog::new"),
