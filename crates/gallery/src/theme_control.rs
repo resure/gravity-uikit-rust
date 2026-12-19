@@ -324,6 +324,31 @@ fn toolbar_trigger(theme: &Theme, palette: &StorybookPalette) -> gpui::Div {
         .whitespace_nowrap()
 }
 
+pub(super) fn sidebar_theme(mode: ThemeMode) -> Theme {
+    let dark = mode.is_dark();
+    let palette = StorybookPalette::for_mode(mode);
+    let mut theme = if dark { Theme::dark() } else { Theme::light() };
+    if cfg!(target_os = "macos") {
+        theme.font_sans = "Helvetica Neue";
+    }
+    theme.typography.header_2.font_size = px(26.0);
+    theme.typography.header_2.line_height = px(32.0);
+    theme.typography.header_2.font_weight = FontWeight::SEMIBOLD;
+    theme.typography.body_2.font_size = px(14.0);
+    theme.color.text_primary = palette.text;
+    theme.color.text_secondary = rgb(if dark { 0x95999d } else { 0x5c6570 });
+    theme.color.text_hint = theme.color.text_secondary;
+    theme.color.base_generic_ultralight = rgb(if dark { 0x1b1c1d } else { 0xf6f9fc });
+    theme.color.line_generic = rgb(if dark { 0x323334 } else { 0xd9e5f2 });
+    theme.color.base_selection = rgb(if dark { 0x006dea } else { 0x006deb });
+    theme.color.base_simple_hover = palette.highlight;
+    theme.color.text_misc = rgb(if dark { 0xff4785 } else { 0x2a0481 });
+    theme.color.text_warning_heavy = rgb(if dark { 0xffae00 } else { 0xff8300 });
+    theme.color.text_link = rgb(0x37d5d3);
+    theme.color.base_info_heavy = rgb(if dark { 0x479dff } else { 0x006deb });
+    theme
+}
+
 pub(super) fn toolbar_icon(icon: IconName, mode: ThemeMode) -> Icon {
     let color = if mode.is_dark() { 0x95999d } else { 0x5c6570 };
     Icon::new(icon).size(px(14.0)).color(rgb(color))
@@ -383,4 +408,32 @@ fn mirror(color: Rgba) -> impl IntoElement {
     .border_1()
     .border_color(color)
     .rounded(px(0.5))
+}
+
+#[cfg(test)]
+#[test]
+fn sidebar_follows_the_storybook_manager_across_preview_modes() {
+    for (standard, contrast, background, selection) in [
+        (
+            ThemeMode::Light,
+            ThemeMode::LightHighContrast,
+            0xf6f9fc,
+            0x006deb,
+        ),
+        (
+            ThemeMode::Dark,
+            ThemeMode::DarkHighContrast,
+            0x1b1c1d,
+            0x006dea,
+        ),
+    ] {
+        let sidebar = sidebar_theme(standard);
+        assert_eq!(sidebar, sidebar_theme(contrast));
+        assert_eq!(sidebar.color.base_generic_ultralight, rgb(background));
+        assert_eq!(sidebar.color.base_selection, rgb(selection));
+        assert_ne!(
+            sidebar.color.base_selection,
+            Theme::mode(contrast).color.base_selection
+        );
+    }
 }

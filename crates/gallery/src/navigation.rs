@@ -1386,9 +1386,9 @@ impl Gallery {
                     .h(px(28.0))
                     .flex_shrink_0()
                     .items_center()
-                    .gap(spacing::X2)
+                    .gap(px(6.0))
                     .px(spacing::X2)
-                    .rounded(theme.radius.s)
+                    .rounded(px(4.0))
                     .track_focus(&focus)
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.color.base_simple_hover))
@@ -1409,7 +1409,7 @@ impl Gallery {
                     )
                     .child(
                         Icon::new(IconName::Folder)
-                            .size_16()
+                            .size(px(14.0))
                             .color(theme.color.text_misc),
                     )
                     .child(Text::new(group).ellipsis().selectable(false)),
@@ -1449,16 +1449,18 @@ impl Gallery {
                         .h(px(28.0))
                         .flex_shrink_0()
                         .items_center()
-                        .gap(spacing::X2)
+                        .gap(px(6.0))
                         .pl(if has_examples {
                             spacing::X2
                         } else {
                             spacing::X7
                         })
                         .pr(spacing::X2)
-                        .rounded(theme.radius.s)
+                        .rounded(px(4.0))
                         .cursor_pointer()
-                        .when(active, |row| row.bg(theme.color.base_selection))
+                        .when(active, |row| {
+                            row.bg(theme.color.base_selection).text_color(gpui::white())
+                        })
                         .when(!active, |row| {
                             row.hover(|style| style.bg(theme.color.base_simple_hover))
                         })
@@ -1485,7 +1487,13 @@ impl Gallery {
                                             IconName::ChevronRight
                                         })
                                         .size(px(12.0))
-                                        .color(theme.color.text_secondary),
+                                        .color(
+                                            if active {
+                                                gpui::rgb(0xffffff)
+                                            } else {
+                                                theme.color.text_secondary
+                                            },
+                                        ),
                                     ),
                             )
                         })
@@ -1495,14 +1503,22 @@ impl Gallery {
                             } else {
                                 IconName::LayoutCells
                             })
-                            .size_16()
-                            .color(theme.color.text_link),
+                            .size(px(14.0))
+                            .color(if active {
+                                gpui::rgb(0xffffff)
+                            } else if group == FOUNDATIONS {
+                                theme.color.text_warning_heavy
+                            } else {
+                                theme.color.base_info_heavy
+                            }),
                         )
                         .child(
                             Text::new(item.title)
                                 .ellipsis()
                                 .selectable(false)
-                                .when(active, |text| text.weight(gpui::FontWeight::SEMIBOLD)),
+                                .when(active, |text| {
+                                    text.inherit_color().weight(gpui::FontWeight::BOLD)
+                                }),
                         ),
                     &focus,
                     theme.color.line_focus,
@@ -1529,43 +1545,50 @@ impl Gallery {
                     }
                     let reveal = (active && self.reveal_selection)
                         || (focused && self.focused_row != focused_row);
-                    entries = entries.child(keyboard_focus_ring(
-                        h_flex()
-                            .id(id)
-                            .when(reveal, |row| row.child(reveal_tree_row(scroll)))
-                            .track_focus(&focus.clone().tab_stop(true))
-                            .h(px(28.0))
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(spacing::X2)
-                            .pl(spacing::X10 + spacing::X1)
-                            .pr(spacing::X2)
-                            .rounded(theme.radius.s)
-                            .cursor_pointer()
-                            .when(active, |row| row.bg(theme.color.base_selection))
-                            .when(!active, |row| {
-                                row.hover(|style| style.bg(theme.color.base_simple_hover))
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select(item.id, group, Some(example.id), window, cx);
-                            }))
-                            .child(
-                                Icon::new(IconName::Bookmark)
-                                    .size_16()
-                                    .color(theme.color.text_link),
-                            )
-                            .child(
-                                Text::new(example.title)
-                                    .ellipsis()
-                                    .selectable(false)
-                                    .when(active, |text| text.weight(gpui::FontWeight::SEMIBOLD)),
-                            ),
-                        &focus,
-                        theme.color.line_focus,
-                        px(0.0),
-                        window,
-                        cx,
-                    ));
+                    entries =
+                        entries.child(keyboard_focus_ring(
+                            h_flex()
+                                .id(id)
+                                .when(reveal, |row| row.child(reveal_tree_row(scroll)))
+                                .track_focus(&focus.clone().tab_stop(true))
+                                .h(px(28.0))
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(6.0))
+                                .pl(spacing::X10 + spacing::X1)
+                                .pr(spacing::X2)
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .when(active, |row| {
+                                    row.bg(theme.color.base_selection).text_color(gpui::white())
+                                })
+                                .when(!active, |row| {
+                                    row.hover(|style| style.bg(theme.color.base_simple_hover))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select(item.id, group, Some(example.id), window, cx);
+                                }))
+                                .child(Icon::new(IconName::Bookmark).size(px(14.0)).color(
+                                    if active {
+                                        gpui::rgb(0xffffff)
+                                    } else {
+                                        theme.color.text_link
+                                    },
+                                ))
+                                .child(
+                                    Text::new(example.title)
+                                        .ellipsis()
+                                        .selectable(false)
+                                        .when(active, |text| {
+                                            text.inherit_color().weight(gpui::FontWeight::BOLD)
+                                        }),
+                                ),
+                            &focus,
+                            theme.color.line_focus,
+                            px(0.0),
+                            window,
+                            cx,
+                        ));
                 }
             }
         }
@@ -1607,7 +1630,16 @@ impl Gallery {
                             .child(
                                 v_flex()
                                     .flex_1()
-                                    .child(Text::new("Gravity UI").variant(TextVariant::Header2))
+                                    .text_color(gpui::rgba(if theme.mode.is_dark() {
+                                        0xffffffd9
+                                    } else {
+                                        0x000000d9
+                                    }))
+                                    .child(
+                                        Text::new("Gravity UI")
+                                            .variant(TextVariant::Header2)
+                                            .inherit_color(),
+                                    )
                                     .child(
                                         Text::new(format!(
                                             "UIKit v{}",

@@ -829,23 +829,32 @@ impl Gallery {
 struct DesktopSidebar(gpui::WeakEntity<Gallery>);
 
 impl Render for DesktopSidebar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.0
-            .update(cx, |gallery, cx| {
-                gallery.sidebar(false, window, cx).into_any_element()
-            })
-            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sidebar_surface(self.0.clone(), false, cx)
     }
 }
 
-#[derive(IntoElement)]
-struct CompactSidebar(gpui::WeakEntity<Gallery>);
+fn sidebar_surface(
+    gallery: gpui::WeakEntity<Gallery>,
+    compact: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    ThemeProvider::new(theme_control::sidebar_theme(cx.theme().mode))
+        .size_full()
+        .child(SidebarContent { gallery, compact })
+}
 
-impl RenderOnce for CompactSidebar {
+#[derive(IntoElement)]
+struct SidebarContent {
+    gallery: gpui::WeakEntity<Gallery>,
+    compact: bool,
+}
+
+impl RenderOnce for SidebarContent {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.0
+        self.gallery
             .update(cx, |gallery, cx| {
-                gallery.sidebar(true, window, cx).into_any_element()
+                gallery.sidebar(self.compact, window, cx).into_any_element()
             })
             .unwrap_or_else(|_| gpui::Empty.into_any_element())
     }
@@ -956,7 +965,7 @@ impl Render for Gallery {
                             });
                         })
                         .when(compact, |drawer| {
-                            drawer.child(CompactSidebar(cx.weak_entity()))
+                            drawer.child(sidebar_surface(cx.weak_entity(), true, cx))
                         }),
                 )
             })
