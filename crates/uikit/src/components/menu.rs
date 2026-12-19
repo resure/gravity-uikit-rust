@@ -22,7 +22,7 @@
 //! # use gravity_uikit::{DropdownMenu, IconName, MenuItem, MenuTrigger};
 //! # fn build() -> impl gpui::IntoElement {
 //! DropdownMenu::new("actions")
-//!     .trigger(MenuTrigger::new("actions-trigger"))
+//!     .trigger_button(MenuTrigger::new("actions-trigger"))
 //!     .items([
 //!         MenuItem::new("copy", "Copy").icon(IconName::Copy),
 //!         MenuItem::new("delete", "Delete").theme(gravity_uikit::MenuItemTheme::Danger),
@@ -1409,7 +1409,6 @@ impl MenuTrigger {
         self
     }
 
-    /// An optional text label next to the icon.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
@@ -1417,26 +1416,30 @@ impl MenuTrigger {
 
     /// Builds the underlying [`Button`] with an explicit id.
     pub fn into_button(self, id: impl Into<SharedString>) -> Button {
-        let icon = if self.vertical {
-            IconName::EllipsisVertical
-        } else {
-            IconName::Ellipsis
-        };
-        let mut button = Button::new(id)
-            .start_icon(icon)
-            .view(self.view)
-            .size(button_size(self.size));
-        if let Some(label) = self.label {
-            button = button.label(label);
+        let button = Button::new(id).view(self.view).size(button_size(self.size));
+        match self.label {
+            Some(label) => button.label(label),
+            None => button
+                .accessibility_label("More actions")
+                .start_icon(if self.vertical {
+                    IconName::EllipsisVertical
+                } else {
+                    IconName::Ellipsis
+                }),
         }
-        button
+    }
+}
+
+impl From<MenuTrigger> for Button {
+    fn from(trigger: MenuTrigger) -> Self {
+        let id = trigger.id.clone();
+        trigger.into_button(id)
     }
 }
 
 impl RenderOnce for MenuTrigger {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let id = self.id.clone();
-        self.into_button(id)
+        Button::from(self)
     }
 }
 
@@ -1852,6 +1855,11 @@ impl Element for MenuCascade {
     }
 }
 
+enum DropdownTrigger {
+    Custom(AnyElement),
+    Button(Box<Button>),
+}
+
 /// A menu anchored to a trigger: Gravity's `Menu` with a trigger, composed from [`Popup`] and
 /// [`Menu`].
 ///
@@ -1863,7 +1871,7 @@ impl Element for MenuCascade {
 /// # use gravity_uikit::{DropdownMenu, MenuItem, MenuTrigger};
 /// # fn build() -> impl gpui::IntoElement {
 /// DropdownMenu::new("actions")
-///     .trigger(MenuTrigger::new("actions-trigger"))
+///     .trigger_button(MenuTrigger::new("actions-trigger"))
 ///     .items([
 ///         MenuItem::new("copy", "Copy"),
 ///         MenuItem::new("paste", "Paste").disabled(true),
@@ -1874,7 +1882,7 @@ impl Element for MenuCascade {
 #[derive(IntoElement)]
 pub struct DropdownMenu {
     id: SharedString,
-    trigger: Option<AnyElement>,
+    trigger: Option<DropdownTrigger>,
     trigger_focus: Option<FocusHandle>,
     trigger_label: Option<SharedString>,
     anchor: Option<Bounds<Pixels>>,
@@ -1918,7 +1926,13 @@ impl DropdownMenu {
     /// The element that toggles the menu and anchors the popup. [`MenuTrigger`] is the Gravity
     /// default.
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
-        self.trigger = Some(trigger.into_any_element());
+        self.trigger = Some(DropdownTrigger::Custom(trigger.into_any_element()));
+        self.anchor = None;
+        self
+    }
+
+    pub fn trigger_button(mut self, trigger: impl Into<Button>) -> Self {
+        self.trigger = Some(DropdownTrigger::Button(Box::new(trigger.into())));
         self.anchor = None;
         self
     }
@@ -2106,9 +2120,9 @@ impl RenderOnce for DropdownMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
-            mut trigger,
+            trigger,
             trigger_focus,
-            trigger_label,
+            mut trigger_label,
             anchor,
             menu,
             placement,
@@ -2123,6 +2137,8 @@ impl RenderOnce for DropdownMenu {
             on_open_change,
         } = self;
 
+        let disabled = disabled
+            || matches!(&trigger,Some(DropdownTrigger::Button(button)) if button.is_inactive());
         let state = window.use_keyed_state(
             ElementId::Name(format!("{id}-dropdown-state").into()),
             cx,
@@ -2426,11 +2442,22 @@ impl RenderOnce for DropdownMenu {
         }
 
         let trigger_id = ElementId::Name(format!("{id}-trigger").into());
-        let manages_trigger_focus = trigger.as_mut().is_some_and(|trigger| {
-            trigger
-                .downcast_mut::<<MenuTrigger as IntoElement>::Element>()
-                .is_some()
-        });
+        let (trigger, manages_trigger_focus) = match trigger {
+            Some(DropdownTrigger::Button(button)) => {
+                let button = button
+                    .disabled(disabled)
+                    .popup_trigger(gpui::accesskit::HasPopup::Menu, open)
+                    .when_some(trigger_label.take(), Button::accessibility_label);
+                (Some(button.into_any_element()), true)
+            }
+            Some(DropdownTrigger::Custom(mut trigger)) => {
+                let manages = trigger
+                    .downcast_mut::<<MenuTrigger as IntoElement>::Element>()
+                    .is_some();
+                (Some(trigger), manages)
+            }
+            None => (None, false),
+        };
         let draw_focus =
             !manages_trigger_focus && (trigger_focus.is_none() || trigger_outline.is_some());
         let trigger_tab_stop = trigger_focus.is_some() || !manages_trigger_focus;
@@ -2595,6 +2622,72 @@ fn menu_row_target(key: &str, current: Option<usize>, len: usize, wrap: bool) ->
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn dropdown_button_owns_one_tab_stop_and_keeps_focus_after_escape(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Page(FocusHandle, FocusHandle);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .child(
+                        DropdownMenu::new("locked")
+                            .disabled(true)
+                            .trigger_button(MenuTrigger::new("more")),
+                    )
+                    .child(
+                        DropdownMenu::new("actions")
+                            .trigger_button(
+                                Button::new("edit")
+                                    .label("Edit")
+                                    .with_focus_handle(self.0.clone()),
+                            )
+                            .items([MenuItem::new("copy", "Copy")]),
+                    )
+                    .child(
+                        Button::new("next")
+                            .label("Next")
+                            .with_focus_handle(self.1.clone()),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (page, cx) = cx.add_window_view(|_, cx| Page(cx.focus_handle(), cx.focus_handle()));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.activate_window());
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let initial = tree(cx);
+        assert!(initial.contains(r#""label": "More actions""#));
+        assert_eq!(initial.matches(r#""role": "Button""#).count(), 3);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(page.read(cx).0.is_focused(window)));
+        cx.simulate_keystrokes("down");
+        let open = tree(cx);
+        assert!(open.contains(r#""expanded": true"#) && open.contains(r#""label": "Copy""#));
+        cx.simulate_keystrokes("escape");
+        assert!(!tree(cx).contains(r#""expanded": true"#));
+        cx.update(|window, cx| {
+            assert!(page.read(cx).0.is_focused(window));
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(page.read(cx).1.is_focused(window)));
+        cx.simulate_click(gpui::point(px(12.), px(12.)), Default::default());
+        assert!(!tree(cx).contains(r#""expanded": true"#));
+        cx.simulate_click(gpui::point(px(12.), px(46.)), Default::default());
+        assert!(tree(cx).contains(r#""expanded": true"#));
+        let row = cx.debug_bounds("menu-row-copy").unwrap();
+        cx.simulate_click(row.center(), Default::default());
+        assert!(!tree(cx).contains(r#""expanded": true"#));
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

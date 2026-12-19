@@ -1,6 +1,4 @@
-use gpui::{
-    App, Div, HighlightStyle, IntoElement, SharedString, StyledText, Window, div, prelude::*, px,
-};
+use gpui::{App, Div, HighlightStyle, SharedString, StyledText, Window, div, prelude::*, px};
 
 use gravity_uikit::theme::direction;
 use gravity_uikit::{
@@ -250,32 +248,36 @@ pub fn dropdown_example(id: &'static str, window: &mut Window, cx: &mut App) -> 
     let selection = window.use_keyed_state("legacy-dropdown-status", cx, |_, _| 0usize);
     let (status, theme) = STATUSES[*selection.read(cx)];
     let disabled = id == "disabled";
-    let trigger = match id {
-        "text-switcher" => div()
-            .px(px(4.0))
-            .text_variant(TextVariant::Body1, cx.theme())
-            .font_weight(gpui::FontWeight::BOLD)
-            .child("John Doe")
-            .into_any_element(),
-        "label-switcher" => Label::new("legacy-status-label")
-            .theme(theme)
-            .content(status)
-            .into_any_element(),
-        _ => Button::new("legacy-dropdown-trigger")
-            .view(ButtonView::Flat)
-            .size(if id == "size" {
-                ButtonSize::Xl
-            } else {
-                ButtonSize::M
-            })
-            .disabled(disabled)
-            .focusable(false)
-            .start_icon(if id == "custom-icon" {
-                IconName::Bars
-            } else {
-                IconName::Ellipsis
-            })
-            .into_any_element(),
+    let dropdown = DropdownMenu::new("legacy-dropdown");
+    let dropdown = match id {
+        "text-switcher" => dropdown.trigger_label("John Doe").trigger(
+            div()
+                .px(px(4.0))
+                .text_variant(TextVariant::Body1, cx.theme())
+                .font_weight(gpui::FontWeight::BOLD)
+                .child("John Doe"),
+        ),
+        "label-switcher" => dropdown.trigger_label(status).trigger(
+            Label::new("legacy-status-label")
+                .theme(theme)
+                .content(status),
+        ),
+        _ => dropdown.trigger_button(
+            Button::new("legacy-dropdown-trigger")
+                .view(ButtonView::Flat)
+                .size(if id == "size" {
+                    ButtonSize::Xl
+                } else {
+                    ButtonSize::M
+                })
+                .disabled(disabled)
+                .accessibility_label("More actions")
+                .start_icon(if id == "custom-icon" {
+                    IconName::Bars
+                } else {
+                    IconName::Ellipsis
+                }),
+        ),
     };
     let menu_size = match id {
         "size" => MenuSize::Xl,
@@ -295,8 +297,7 @@ pub fn dropdown_example(id: &'static str, window: &mut Window, cx: &mut App) -> 
         .items_start()
         .when(direction(cx).is_rtl(), |row| row.flex_row_reverse())
         .child(
-            DropdownMenu::new("legacy-dropdown")
-                .trigger(trigger)
+            dropdown
                 .menu(dropdown_menu(id, cx))
                 .size(menu_size)
                 .width(px(width))

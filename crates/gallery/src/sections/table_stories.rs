@@ -749,12 +749,12 @@ fn action_control(
     let row = record_json(person);
     TableCell::element(fixed_height(
         DropdownMenu::new(key.clone())
-            .trigger(
+            .trigger_button(
                 Button::new(key)
                     .size(ButtonSize::M)
                     .view(ButtonView::FlatSecondary)
                     .start_icon(icon)
-                    .focusable(false),
+                    .accessibility_label(format!("Actions for {}", person.name)),
             )
             .placement(PopupPlacement::BottomEnd)
             .items([

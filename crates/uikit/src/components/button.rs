@@ -707,7 +707,11 @@ impl Button {
     }
 
     pub(crate) fn can_take_focus(&self) -> bool {
-        self.focusable && !self.disabled && !self.loading
+        self.focusable && !self.is_inactive()
+    }
+
+    pub(crate) fn is_inactive(&self) -> bool {
+        self.disabled || self.loading
     }
 
     /// Track a supplied focus handle so a parent can focus the button.

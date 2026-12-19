@@ -181,10 +181,9 @@ fn story_actions(window: &mut Window, cx: &mut App) -> Div {
                 .custom_actions(
                     div().mt(spacing::X5).child(
                         DropdownMenu::new("placeholder-story-menu")
-                            .trigger(
+                            .trigger_button(
                                 Button::new("placeholder-story-menu-trigger")
                                     .label("Text")
-                                    .focusable(false)
                                     .end_icon(IconName::ChevronDown),
                             )
                             .items([
@@ -281,11 +280,10 @@ impl Render for ActionsDemo {
             .custom_actions(
                 div().mt(px(20.0)).child(
                     DropdownMenu::new("placeholder-custom-action")
-                        .trigger(
+                        .trigger_button(
                             Button::new("placeholder-custom-action-trigger")
                                 .label("Text")
                                 .size(ButtonSize::M)
-                                .focusable(false)
                                 .end_icon(IconName::ChevronDown),
                         )
                         .items([

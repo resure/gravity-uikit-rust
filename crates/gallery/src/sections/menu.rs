@@ -125,7 +125,7 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> AnyElemen
 }
 
 fn story_dropdown(id: &'static str) -> DropdownMenu {
-    DropdownMenu::new(id).trigger(MenuTrigger::new(format!("{id}-action-trigger")))
+    DropdownMenu::new(id).trigger_button(MenuTrigger::new(format!("{id}-action-trigger")))
 }
 
 fn story_full_menu(id: &'static str, submenus: bool) -> Menu {
@@ -402,7 +402,7 @@ impl Render for MenuDemo {
 
         // -- DropdownMenu: closed + open ----------------------------------------------------
         let dropdown_closed = DropdownMenu::new("menu-dropdown-closed")
-            .trigger(MenuTrigger::new("menu-dropdown-closed-trigger"))
+            .trigger_button(MenuTrigger::new("menu-dropdown-closed-trigger"))
             .items(simple_items(true))
             .on_select(
                 cx.processor(|this: &mut MenuDemo, id: SharedString, _window, cx| {
@@ -412,7 +412,7 @@ impl Render for MenuDemo {
             );
 
         let dropdown_open = DropdownMenu::new("menu-dropdown-open")
-            .trigger(MenuTrigger::new("menu-dropdown-open-trigger").vertical())
+            .trigger_button(MenuTrigger::new("menu-dropdown-open-trigger").vertical())
             .items(full_featured_items())
             .divider()
             .item(
@@ -431,11 +431,10 @@ impl Render for MenuDemo {
             );
 
         let dropdown_label = DropdownMenu::new("menu-dropdown-label")
-            .trigger(
+            .trigger_button(
                 Button::new("menu-dropdown-label-trigger")
                     .label("Direction")
-                    .view(ButtonView::Outlined)
-                    .focusable(false),
+                    .view(ButtonView::Outlined),
             )
             .items(direction_items(&selected))
             .selected(Some(selected.clone()))
@@ -478,7 +477,7 @@ impl Render for MenuDemo {
             .child(caption("Right-to-left menus"))
             .child(
                 DropdownMenu::new("menu-dropdown-rtl")
-                    .trigger(MenuTrigger::new("menu-dropdown-rtl-trigger").label("Actions"))
+                    .trigger_button(MenuTrigger::new("menu-dropdown-rtl-trigger").label("Actions"))
                     .items(full_featured_items())
                     .divider()
                     .items(submenu_items())
