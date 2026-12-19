@@ -2429,18 +2429,14 @@ impl RenderOnce for Select {
                 .child(trigger_release_listener(state.clone()));
         }
 
-        let control_width = match width {
-            SelectWidth::Fixed(width) if trigger.size.width == Pixels::ZERO => width,
-            _ => trigger.size.width,
-        };
         let open_width = state.update(cx, |state, _| {
             if open && state.open_width == Pixels::ZERO {
-                state.open_width = control_width;
+                state.open_width = measured_width;
             }
             if open || closing {
                 state.open_width
             } else {
-                control_width
+                measured_width
             }
         });
         let resolved_popup_width = match popup_width {
@@ -2540,6 +2536,7 @@ impl RenderOnce for Select {
 
             let mut list = v_flex()
                 .id(ElementId::Name(format!("{id}-list").into()))
+                .debug_selector(|| format!("select-list-{id}"))
                 .role(gpui::Role::ListBox)
                 .when_some(
                     control_focus_handle.as_ref().filter(|_| focus_list),
@@ -2821,7 +2818,7 @@ impl RenderOnce for Select {
         } else {
             let viewport_width = window.viewport_size().width;
             let max_width = (viewport_width * 0.9)
-                .max(control_width - px(2.0))
+                .max(open_width - px(2.0))
                 .min(viewport_width - POPUP_VIEWPORT_PADDING * 2.0)
                 .max(Pixels::ZERO);
             let mut popup = Popup::new(format!("{id}-popup"))
@@ -2888,6 +2885,62 @@ impl RenderOnce for Select {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn initially_open_select_fits_the_measured_trigger(cx: &mut gpui::TestAppContext) {
+        struct Example(Pixels, bool);
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    div().w(self.0).child(
+                        Select::new("fit")
+                            .width(SelectWidth::Fixed(px(300.)))
+                            .when_else(
+                                self.1,
+                                |select| select.virtualization(SelectVirtualization::default()),
+                                Select::match_popup_width,
+                            )
+                            .default_open(true)
+                            .options([
+                                SelectOption::new("a", "Alpha"),
+                                SelectOption::new("b", "Beta"),
+                            ]),
+                    ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        for (virtualized, initial, reopened) in [(false, 158., 298.), (true, 160., 300.)] {
+            let (view, cx) = cx.add_window_view(|_, _| Example(px(160.), virtualized));
+            cx.simulate_resize(gpui::size(px(600.), px(400.)));
+            cx.run_until_parked();
+            let panel = |cx: &mut gpui::VisualTestContext| {
+                cx.run_until_parked();
+                cx.debug_bounds("select-list-fit").unwrap().size.width
+            };
+            assert_eq!(
+                cx.debug_bounds("select-control-fit").unwrap().size.width,
+                px(160.)
+            );
+            assert_eq!(panel(cx), px(initial));
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.0 = px(360.);
+                    cx.notify();
+                })
+            });
+            assert_eq!(panel(cx), px(initial));
+            let center = cx.debug_bounds("select-control-fit").unwrap().center();
+            cx.simulate_click(center, Default::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("select-list-fit").is_none());
+            cx.simulate_click(center, Default::default());
+            assert_eq!(panel(cx), px(reopened));
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
