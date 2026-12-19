@@ -90,29 +90,35 @@ impl Element for StickyCells {
             .colors
             .hover
             .map(|_| window.insert_hitbox(row, HitboxBehavior::Normal));
+        let viewport = self.scroll.bounds();
+        let pinned: Vec<_> = self
+            .cells
+            .iter()
+            .zip(children.iter())
+            .enumerate()
+            .filter_map(|(index, ((side, _), &layout))| {
+                let offset = sticky_offset((*side)?, self.rtl, row, viewport);
+                let mut bounds = window.layout_bounds(layout);
+                bounds.origin.x += offset;
+                Some((index, offset, bounds))
+            })
+            .collect();
         let mut scrolling_cells = Vec::new();
         for (index, ((side, child), &layout)) in
             self.cells.iter_mut().zip(children.iter()).enumerate()
         {
             if side.is_none() {
-                let bounds = window.layout_bounds(layout);
+                let bounds = visible_cell(window.layout_bounds(layout), viewport, &pinned);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     child.prepaint(window, cx)
                 });
                 scrolling_cells.push((index, bounds));
             }
         }
-        let viewport = self.scroll.bounds();
-        let mut pinned_hitboxes = Vec::new();
-        for (index, ((side, child), &layout)) in
-            self.cells.iter_mut().zip(children.iter()).enumerate()
-        {
-            let Some(side) = side else {
-                continue;
-            };
-            let offset = sticky_offset(*side, self.rtl, row, viewport);
-            let mut bounds = window.layout_bounds(layout);
-            bounds.origin.x += offset;
+        let mut pinned_hitboxes = Vec::with_capacity(pinned.len());
+        for (position, &(index, offset, bounds)) in pinned.iter().enumerate() {
+            let child = &mut self.cells[index].1;
+            let bounds = visible_cell(bounds, viewport, &pinned[position + 1..]);
             let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 window.with_element_offset(point(offset, Pixels::ZERO), |window| {
@@ -165,16 +171,7 @@ impl Element for StickyCells {
         if let Some(background) = hover.or(self.colors.row) {
             window.paint_quad(fill(row, background));
         }
-        for &(index, mut bounds) in &frame.scrolling_cells {
-            let exposed = exposed_bounds(
-                bounds.left()..bounds.right(),
-                frame
-                    .pinned_hitboxes
-                    .iter()
-                    .map(|(_, hitbox)| hitbox.left()..hitbox.right()),
-            );
-            bounds.origin.x = exposed.start;
-            bounds.size.width = exposed.end - exposed.start;
+        for &(index, bounds) in &frame.scrolling_cells {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 window.paint_layer(bounds, |window| self.cells[index].1.paint(window, cx));
             });
@@ -190,6 +187,27 @@ impl Element for StickyCells {
             });
         }
     }
+}
+
+fn visible_cell(
+    mut cell: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    above: &[(usize, Pixels, Bounds<Pixels>)],
+) -> Bounds<Pixels> {
+    if viewport.size.width <= Pixels::ZERO {
+        return cell;
+    }
+    let left = cell.left().clamp(viewport.left(), viewport.right());
+    let right = cell.right().clamp(viewport.left(), viewport.right());
+    let visible = exposed_bounds(
+        left..right,
+        above
+            .iter()
+            .map(|(_, _, bounds)| bounds.left()..bounds.right()),
+    );
+    cell.origin.x = visible.start;
+    cell.size.width = visible.end - visible.start;
+    cell
 }
 
 fn exposed_bounds(
@@ -264,6 +282,24 @@ mod tests {
             sticky_offset(TableColumnSticky::End, true, row, viewport),
             px(70.0)
         );
+    }
+
+    #[test]
+    fn narrow_viewports_give_the_later_pin_priority_in_both_directions() {
+        let rect = |x, width| Bounds::new(point(px(x), px(0.0)), size(px(width), px(40.0)));
+        let viewport = rect(20.0, 160.0);
+        for (start, end, remaining) in [
+            (rect(20.0, 112.0), rect(80.0, 100.0), rect(20.0, 60.0)),
+            (rect(68.0, 112.0), rect(20.0, 100.0), rect(120.0, 60.0)),
+        ] {
+            let pins = [(0, Pixels::ZERO, start), (1, Pixels::ZERO, end)];
+            assert_eq!(visible_cell(start, viewport, &pins[1..]), remaining);
+            assert_eq!(visible_cell(end, viewport, &[]), end);
+            assert_eq!(
+                visible_cell(rect(-80.0, 400.0), viewport, &pins).size.width,
+                Pixels::ZERO
+            );
+        }
     }
 
     #[test]
