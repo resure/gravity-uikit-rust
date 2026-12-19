@@ -103,6 +103,7 @@ pub struct Dialog {
     id: String,
     open: bool,
     on_close: Option<CloseHandler>,
+    accessibility_label: Option<SharedString>,
     header: Option<HeaderContent>,
     header_before: Option<AnyElement>,
     header_after: Option<AnyElement>,
@@ -148,6 +149,7 @@ impl Dialog {
             id: id.into(),
             open: false,
             on_close: None,
+            accessibility_label: None,
             header: None,
             header_before: None,
             header_after: None,
@@ -195,6 +197,11 @@ impl Dialog {
         handler: impl Fn(ModalCloseReason, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_close = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -422,6 +429,7 @@ impl RenderOnce for Dialog {
             id,
             open,
             on_close,
+            accessibility_label,
             header,
             header_before,
             header_after,
@@ -509,6 +517,10 @@ impl RenderOnce for Dialog {
         } else {
             ButtonWidth::Auto
         };
+        let accessibility_label = accessibility_label.or_else(|| match &header {
+            Some(HeaderContent::Caption(text)) => Some(text.clone()),
+            _ => None,
+        });
         let has_header = header.is_some() || header_before.is_some() || header_after.is_some();
         let has_footer =
             footer.is_some() || render_buttons.is_some() || cancel.is_some() || apply.is_some();
@@ -542,6 +554,7 @@ impl RenderOnce for Dialog {
                     .when(!rtl, |close| close.right(inset))
                     .child(
                         Button::new(format!("{id}-close"))
+                            .accessibility_label("Close dialog")
                             .view(ButtonView::Flat)
                             .size(button_size)
                             .start_icon(Icon::new(IconName::Xmark).size(px(20.0)))
@@ -756,6 +769,9 @@ impl RenderOnce for Dialog {
             .keep_mounted(keep_mounted)
             .disable_transition(disable_transition)
             .child(content);
+        if let Some(label) = accessibility_label {
+            modal = modal.accessibility_label(label);
+        }
         if let Some(handler) = on_transition {
             modal = modal.on_transition(move |event, window, cx| handler(event, window, cx));
         }
@@ -784,6 +800,42 @@ impl RenderOnce for Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn dialog_name_defaults_to_caption_and_accepts_an_override(cx: &mut gpui::TestAppContext) {
+        struct Example(bool);
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let dialog = Dialog::new("example")
+                    .open(true)
+                    .disable_transition(true)
+                    .caption("Settings")
+                    .body(div().h(px(80.)));
+                if self.0 {
+                    dialog.accessibility_label("Account settings")
+                } else {
+                    dialog
+                }
+            }
+        }
+        cx.update(crate::init);
+        for (explicit, expected) in [(false, "Settings"), (true, "Account settings")] {
+            let (_, cx) = cx.add_window_view(|_, _| Example(explicit));
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let (_, dialog) = tree.split_once(r#""role": "Dialog""#).expect("dialog role");
+            let dialog = dialog.split_once('}').unwrap().0;
+            assert!(
+                dialog.contains(&format!(r#""label": "{expected}""#)),
+                "{tree}"
+            );
+            assert!(tree.contains(r#""label": "Close dialog""#), "{tree}");
+        }
+    }
 
     #[gpui::test]
     fn dialog_body_tracks_both_axes_on_the_supplied_handle(cx: &mut gpui::TestAppContext) {

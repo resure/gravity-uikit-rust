@@ -46,7 +46,7 @@ use std::{
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, ElementId, FocusHandle, Global, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, RenderOnce, Window, div, prelude::*, px,
+    ParentElement, Pixels, RenderOnce, SharedString, Window, div, prelude::*, px,
 };
 
 use crate::components::button::{Button, ButtonSize, ButtonView};
@@ -143,6 +143,7 @@ pub enum ModalCloseReason {
 /// A centered Gravity modal dialog.
 #[derive(IntoElement)]
 pub struct Modal {
+    accessibility_label: Option<SharedString>,
     id: String,
     open: bool,
     on_close: Option<CloseHandler>,
@@ -184,6 +185,7 @@ impl Modal {
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
+            accessibility_label: None,
             open: false,
             on_close: None,
             width: None,
@@ -207,6 +209,11 @@ impl Modal {
             return_focus: OverlayFocusReturn::Previous,
             children: Vec::new(),
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// Controlled visibility (Gravity `open`).
@@ -371,6 +378,7 @@ impl ParentElement for Modal {
 impl RenderOnce for Modal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            accessibility_label,
             id,
             open,
             on_close,
@@ -563,6 +571,14 @@ impl RenderOnce for Modal {
         .when_some(max_height, |surface, height| surface.max_h(height))
         .block_mouse_except_scroll()
         .track_focus(&focus.surface)
+        .when(open, |surface| {
+            surface
+                .role(gpui::Role::Dialog)
+                .when_some(accessibility_label, |surface, label| {
+                    surface.aria_label(label)
+                })
+                .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
+        })
         .when(mobile, |surface| {
             let reveal = if prefers_reduced_motion(cx) {
                 f32::from(open)
@@ -590,6 +606,7 @@ impl RenderOnce for Modal {
                     )
                     .child(
                         Button::icon(format!("{id}-close"), IconName::Xmark)
+                            .accessibility_label("Close")
                             .view(ButtonView::Flat)
                             .size(ButtonSize::L)
                             .on_click(move |_, window, cx| {
@@ -679,6 +696,54 @@ impl RenderOnce for Modal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn modal_accessibility_tracks_visibility_and_escape(cx: &mut gpui::TestAppContext) {
+        struct Page(bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let page = cx.weak_entity();
+                div().size_full().child(
+                    Modal::new("preferences")
+                        .accessibility_label("Preferences")
+                        .keep_mounted(true)
+                        .disable_transition(true)
+                        .open(self.0)
+                        .width(px(300.))
+                        .height(px(160.))
+                        .close_button(true)
+                        .on_close(move |_, cx| {
+                            let _ = page.update(cx, |page, cx| {
+                                page.0 = false;
+                                cx.notify();
+                            });
+                        }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Page(true));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        for open in [true, false] {
+            if !open {
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+            }
+            cx.update(|_, cx| assert_eq!(page.read(cx).0, open));
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            for property in [
+                r#""role": "Dialog""#,
+                r#""label": "Preferences""#,
+                r#""label": "Close""#,
+            ] {
+                assert_eq!(tree.contains(property), open, "{property} {tree}");
+            }
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
