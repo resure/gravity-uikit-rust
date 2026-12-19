@@ -78,6 +78,7 @@ use crate::icons::{Icon, IconName};
 use crate::styling::{h_flex, keyboard_focus_ring, keyed_focus_handle, v_flex};
 use crate::theme::{ActiveTheme, Theme, spacing};
 use crate::typography::TextVariant;
+use gpui_base::A11yDisabledExt;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type SelectHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
@@ -798,6 +799,7 @@ impl Menu {
 
         let mut list = v_flex()
             .id(ElementId::Name(id.clone()))
+            .when(!closing, |list| list.role(gpui::Role::Menu))
             .flex_shrink_0()
             .py(spacing::X1)
             .when(!legacy_style, |list| list.px(spacing::X1))
@@ -1057,6 +1059,17 @@ fn render_menu_item(
     };
     let mut row = h_flex()
         .id(self::item_id(menu_id, &item_id))
+        .when(!closing, |row| {
+            row.role(gpui::Role::MenuItem)
+                .when_some(label.clone(), |row, label| row.aria_label(label))
+                .when(has_submenu, |row| {
+                    row.aria_expanded(branch_open)
+                        .a11y_synthetic_children(|tree| {
+                            tree.parent_node()
+                                .set_has_popup(gpui::accesskit::HasPopup::Menu)
+                        })
+                })
+        })
         .when(rtl, Styled::flex_row_reverse)
         .flex_shrink_0()
         .items_center()
@@ -1244,7 +1257,7 @@ fn render_menu_item(
         }
     }
 
-    row.into_any_element()
+    row.a11y_disabled(disabled).into_any_element()
 }
 
 /// A [`MenuDivider`]: the Gravity `Divider` with 4px block margins.
@@ -1872,6 +1885,7 @@ pub struct DropdownMenu {
     id: SharedString,
     trigger: Option<AnyElement>,
     trigger_focus: Option<FocusHandle>,
+    trigger_label: Option<SharedString>,
     anchor: Option<Bounds<Pixels>>,
     menu: Menu,
     placement: PlacementStrategy,
@@ -1895,6 +1909,7 @@ impl DropdownMenu {
             id,
             trigger: None,
             trigger_focus: None,
+            trigger_label: None,
             anchor: None,
             placement: PlacementStrategy::Preferred(PopupPlacement::BottomStart),
             offset: gpui::Point::default(),
@@ -1922,6 +1937,11 @@ impl DropdownMenu {
         self.anchor = Some(bounds);
         self.trigger = None;
         self.trigger_focus = None;
+        self
+    }
+
+    pub fn trigger_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.trigger_label = Some(label.into());
         self
     }
 
@@ -2097,6 +2117,7 @@ impl RenderOnce for DropdownMenu {
             id,
             mut trigger,
             trigger_focus,
+            trigger_label,
             anchor,
             menu,
             placement,
@@ -2429,6 +2450,16 @@ impl RenderOnce for DropdownMenu {
         let trigger_state = state.clone();
         let mut trigger_container = div()
             .id(trigger_id)
+            .when_some(trigger_label, |button, label| {
+                button
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .aria_expanded(open)
+                    .a11y_synthetic_children(|tree| {
+                        tree.parent_node()
+                            .set_has_popup(gpui::accesskit::HasPopup::Menu)
+                    })
+            })
             .flex()
             .flex_shrink_0()
             .track_focus(&focus)

@@ -1060,6 +1060,7 @@ impl TabsMore {
         DropdownMenu::new(format!("{id}-more"))
             .trigger(trigger)
             .trigger_focus(focus)
+            .trigger_label(format!("{} {}", trigger_item.title, self.menu_items.len()))
             .placements([PopupPlacement::BottomStart, PopupPlacement::BottomEnd])
             .items(self.menu_items.into_iter().map(|item| {
                 MenuItem::new(item.id.clone(), item.title.clone())
@@ -1095,6 +1096,51 @@ impl TabsMore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn collapsed_tabs_expose_the_selected_trigger_and_hidden_items(cx: &mut gpui::TestAppContext) {
+        struct Example(SharedString);
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(120.)).child(
+                    Tabs::new("compact")
+                        .active(self.0.clone())
+                        .overflow(TabsOverflow::Collapse)
+                        .items(["First", "Disabled", "Last"].map(|name| {
+                            TabItem::new(name, name)
+                                .width(px(100.))
+                                .disabled(name == "Disabled")
+                        }))
+                        .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                            this.0 = value.clone();
+                            cx.notify();
+                        })),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, _| Example("Last".into()));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let closed = tree(cx);
+        assert!(closed.contains(r#""expanded": false"#));
+        assert!(closed.contains("Last 2"), "{closed}");
+        cx.simulate_keystrokes("down");
+        let open = tree(cx);
+        assert!(open.contains(r#""expanded": true"#));
+        assert!(open.contains(r#""role": "Menu""#));
+        assert_eq!(open.matches(r#""role": "MenuItem""#).count(), 2, "{open}");
+        assert!(open.contains("First") && open.contains("Disabled"));
+        cx.simulate_keystrokes("enter");
+        assert!(tree(cx).contains("First 2"));
+        cx.update(|_, cx| assert_eq!(view.read(cx).0.as_ref(), "First"));
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
