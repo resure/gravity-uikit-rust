@@ -108,7 +108,14 @@ fn showcase_column(
                 .child(Text::new(title.clone()).variant(TextVariant::Subheader3)),
         )
         .children(SliderSize::ALL.map(|size| {
+            let name = format!("{title} {}", size.name());
             let slider = style.apply(Slider::new(format!("{title}-{}", size.name())), value);
+            let slider = match value {
+                SliderValue::Single(_) => slider.accessibility_label(name),
+                SliderValue::Range(_, _) => {
+                    slider.range_labels(format!("{name} minimum"), format!("{name} maximum"))
+                }
+            };
             h_flex()
                 .when(rtl, Styled::flex_row_reverse)
                 .items_start()
@@ -135,7 +142,9 @@ pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl Int
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
     match id {
         "default" => showcase_slider(
-            Slider::new("slider-default-story").tooltip_display(SliderTooltipDisplay::Off),
+            Slider::new("slider-default-story")
+                .accessibility_label("Default slider")
+                .tooltip_display(SliderTooltipDisplay::Off),
             SliderSize::M,
             SliderTooltipDisplay::Off,
             theme,
@@ -261,6 +270,7 @@ impl Render for SliderDemo {
         let mut sizes = v_flex().gap(px(12.0));
         for (index, size) in SliderSize::ALL.into_iter().enumerate() {
             let slider = Slider::new(format!("size-{}", size.name()))
+                .accessibility_label(format!("Size {}", size.name()))
                 .size(size)
                 .value(self.sizes[index])
                 .on_change(cx.listener(move |this, value: &SliderValue, _window, cx| {
@@ -274,6 +284,10 @@ impl Render for SliderDemo {
         for (index, size) in SliderSize::ALL.into_iter().enumerate() {
             let (start, end) = self.range_sizes[index];
             let slider = Slider::new(format!("range-{}", size.name()))
+                .range_labels(
+                    format!("Size {} minimum", size.name()),
+                    format!("Size {} maximum", size.name()),
+                )
                 .size(size)
                 .value(SliderValue::Range(start, end))
                 .allow_cross(true)
@@ -285,6 +299,7 @@ impl Render for SliderDemo {
         }
 
         let tooltip_on = Slider::new("tooltip-on")
+            .accessibility_label("Tooltip on")
             .value(self.tooltip)
             .tooltip_display(SliderTooltipDisplay::On)
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
@@ -292,6 +307,7 @@ impl Render for SliderDemo {
                 cx.notify();
             }));
         let tooltip_auto = Slider::new("tooltip-auto")
+            .accessibility_label("Automatic tooltip")
             .value(self.tooltip)
             .tooltip_display(SliderTooltipDisplay::Auto)
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
@@ -299,6 +315,7 @@ impl Render for SliderDemo {
                 cx.notify();
             }));
         let formatted = Slider::new("tooltip-formatted")
+            .accessibility_label("Formatted marks")
             .value(self.formatted)
             .tooltip_display(SliderTooltipDisplay::On)
             .tooltip_format(|value| format!("Value: {value}%"))
@@ -308,14 +325,19 @@ impl Render for SliderDemo {
                 cx.notify();
             }));
         let error = Slider::new("error")
+            .accessibility_label("Error")
             .value(self.error)
             .error("Error description")
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
                 this.error = value.end();
                 cx.notify();
             }));
-        let disabled = Slider::new("disabled").value(30.0).disabled(true);
+        let disabled = Slider::new("disabled")
+            .accessibility_label("Disabled")
+            .value(30.0)
+            .disabled(true);
         let marks_all = Slider::new("marks-all")
+            .accessibility_label("11 marks")
             .value(self.marks_all)
             .marks(11)
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
@@ -323,6 +345,7 @@ impl Render for SliderDemo {
                 cx.notify();
             }));
         let marks_selected = Slider::new("marks-selected")
+            .accessibility_label("Marks only")
             .value(self.marks_selected)
             .marks([10.0f32, 20.0, 50.0, 55.0, 65.0, 80.0])
             .step(None)
@@ -332,12 +355,14 @@ impl Render for SliderDemo {
                 cx.notify();
             }));
         let range_marks = Slider::new("range-marks-selected")
+            .range_labels("Minimum mark", "Maximum mark")
             .default_value((20.0, 50.0))
             .marks([10.0f32, 20.0, 50.0, 55.0, 65.0, 80.0])
             .step(None)
             .snap_to_marks(true)
             .allow_cross(true);
         let no_marks = Slider::new("no-marks")
+            .accessibility_label("No marks")
             .value(self.unbounded)
             .marks(SliderMarks::Number(0))
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
@@ -345,9 +370,11 @@ impl Render for SliderDemo {
                 cx.notify();
             }));
         let start_point = Slider::new("start-point")
+            .accessibility_label("Starts at 50")
             .start_point(50.0)
             .tooltip_display(SliderTooltipDisplay::On);
         let inverted = Slider::new("inverted")
+            .accessibility_label("Inverted")
             .value(self.inverted)
             .inverted(true)
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
@@ -355,6 +382,7 @@ impl Render for SliderDemo {
                 cx.notify();
             }));
         let rtl = Slider::new("rtl")
+            .accessibility_label("Right to left")
             .value(self.rtl_value)
             .rtl(true)
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {
@@ -362,6 +390,7 @@ impl Render for SliderDemo {
                 cx.notify();
             }));
         let rtl_range = Slider::new("rtl-range")
+            .range_labels("Right to left minimum", "Right to left maximum")
             .value(self.rtl_range)
             .rtl(true)
             .on_change(cx.listener(|this, value: &SliderValue, _window, cx| {

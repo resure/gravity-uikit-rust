@@ -44,6 +44,8 @@ use gpui::{
     div, point, prelude::*, px, quad, relative, size,
 };
 
+use gpui_base::A11yDisabledExt;
+
 use crate::styling::keyed_focus_handle;
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{Text, TextColor, TextVariant};
@@ -328,6 +330,7 @@ struct SliderInteraction {
 /// See the [module docs](self) for the value model.
 #[derive(IntoElement)]
 pub struct Slider {
+    handle_labels: [Option<SharedString>; 2],
     id: SharedString,
     value: Option<SliderValue>,
     default_value: Option<SliderValue>,
@@ -370,6 +373,7 @@ impl Slider {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            handle_labels: [None, None],
             value: None,
             default_value: None,
             min: 0.0,
@@ -415,6 +419,21 @@ impl Slider {
     /// The maximum value (default `100`).
     pub fn max(mut self, max: f32) -> Self {
         self.max = max;
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        self.handle_labels = [Some(label.clone()), Some(label)];
+        self
+    }
+
+    pub fn range_labels(
+        mut self,
+        start: impl Into<SharedString>,
+        end: impl Into<SharedString>,
+    ) -> Self {
+        self.handle_labels = [Some(start.into()), Some(end.into())];
         self
     }
 
@@ -669,16 +688,49 @@ impl RenderOnce for Slider {
             .flex()
             .flex_col()
             .child(SliderElement { config });
+        let current = input.current(cx);
+        for index in 0..current.handle_count() {
+            let number = current.handle_value(index);
+            let fraction = input.track_fraction(value_fraction(number, min, span));
+            let mut thumb = div()
+                .id(ElementId::Name(format!("{}-thumb-{index}", self.id).into()))
+                .absolute()
+                .top(tooltip_area)
+                .left(relative(fraction))
+                .ml(-thumb_diameter * fraction)
+                .size(thumb_diameter)
+                .role(gpui::Role::Slider)
+                .aria_orientation(gpui::accesskit::Orientation::Horizontal)
+                .aria_min_numeric_value(min.into())
+                .aria_max_numeric_value(max.into())
+                .aria_numeric_value(number.into())
+                .when_some(self.step, |thumb, step| {
+                    thumb.aria_numeric_value_step(step.into())
+                })
+                .when_some(self.handle_labels[index].clone(), |thumb, label| {
+                    thumb.aria_label(label)
+                });
+            if let Some(handle) = input.focus_handles.get(index) {
+                thumb = thumb.track_focus(handle);
+                for (action, direction) in [
+                    (gpui::accesskit::Action::Increment, 1),
+                    (gpui::accesskit::Action::Decrement, -1),
+                ] {
+                    let input = input.clone();
+                    thumb = thumb.on_a11y_action(action, move |_, window, cx| {
+                        let current = input.current(cx).handle_value(index);
+                        let target = input.keyboard_target(current, SliderKey::Step(direction));
+                        input.update_handle(index, target, window, cx);
+                        input.complete(window, cx);
+                    });
+                }
+            }
+            root = root.child(thumb.a11y_disabled(self.disabled));
+        }
         if !self.disabled {
             let on_key_down = input.clone();
             let on_key_up = input.clone();
             root = root
-                .children(
-                    input
-                        .focus_handles
-                        .iter()
-                        .map(|handle| div().absolute().size_0().track_focus(handle)),
-                )
                 .on_key_down(move |event, window, cx| {
                     if let Some(key) = slider_key(event.keystroke.key.as_str(), on_key_down.rtl)
                         && let Some(index) = on_key_down.focused_handle(window)
@@ -1714,6 +1766,44 @@ fn register_mouse_interaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn range_exposes_each_thumb_and_follows_rtl_keys(cx: &mut gpui::TestAppContext) {
+        struct Range;
+        impl Render for Range {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Slider::new("range")
+                    .default_value((20., 80.))
+                    .range_labels("From", "To")
+                    .step(5.)
+                    .rtl(true)
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Range);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        for property in [
+            "From",
+            "To",
+            "Slider",
+            "Increment",
+            "Decrement",
+            r#""numeric_value": 25.0"#,
+            r#""numeric_value": 80.0"#,
+            r#""numeric_value_step": 5.0"#,
+            r#""min_numeric_value": 0.0"#,
+            r#""max_numeric_value": 100.0"#,
+        ] {
+            assert!(tree.contains(property), "{tree}");
+        }
+    }
 
     #[test]
     fn right_to_left_reverses_only_horizontal_arrows() {
