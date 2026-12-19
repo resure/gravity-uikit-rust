@@ -355,7 +355,19 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("pin_input", Some("with-label")) => example_file!("pin_input", "with_label_pin"),
         ("pin_input", None) => render_example!("pin_input", PinInputDemo),
         ("placeholder_container", _) => example_file!("placeholder_container", function),
-        ("popover", _) => example_file!("popover", function),
+        ("popover", Some(id)) => example_file!(
+            "popover",
+            match id {
+                "default" => "story_popover",
+                "delay" => "delayed_popovers",
+                "only-click" => "click_popover",
+                "disabled" => "disabled_popover",
+                "safe-polygon" => "safe_polygon_popover",
+                "focus-management" => "focus_story_popover",
+                _ => return None,
+            }
+        ),
+        ("popover", None) => example_file!("popover", "section"),
         ("popup", Some(_)) => example_file!("popup", "example"),
         ("popup", None) => render_example!("popup", PopupDemo),
         ("portal", Some(_)) => example_file!("portal", "example"),
@@ -516,6 +528,32 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn popover_story_sources_show_their_own_settings() {
+        let mut entries = std::collections::HashSet::new();
+        for (id, settings) in [
+            ("default", ["Popover::new(", "PopoverTrigger::All"]),
+            ("delay", [".open_delay(", ".close_delay("]),
+            (
+                "only-click",
+                ["PopoverTrigger::Click", ".click_after_release()"],
+            ),
+            ("disabled", ["story_popover(", ".disabled(true)"]),
+            (
+                "safe-polygon",
+                [".gap(px(50.0))", ".enable_safe_polygon(true)"],
+            ),
+            ("focus-management", [".modal(modal)", ".initial_focus("]),
+        ] {
+            let entry = source("popover", Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            for setting in settings {
+                assert!(entry.contains(setting), "{id} missing {setting}");
+            }
+        }
+        assert_eq!(entries.len(), sections::examples("popover").len());
     }
 
     #[test]

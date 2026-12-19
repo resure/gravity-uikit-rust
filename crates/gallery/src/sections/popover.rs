@@ -51,6 +51,33 @@ fn story_popover(id: &'static str, label: &'static str) -> Popover {
         .content(content)
 }
 
+fn delayed_popovers() -> [Popover; 2] {
+    [
+        story_popover("popover-story-delay-open", "Open Delay: 1000ms")
+            .open_delay(Duration::from_secs(1)),
+        story_popover("popover-story-delay-close", "Close Delay: 2000ms")
+            .close_delay(Duration::from_secs(2)),
+    ]
+}
+
+fn click_popover() -> Popover {
+    story_popover("popover-story-only-click", "Anchor")
+        .trigger_mode(PopoverTrigger::Click)
+        .click_after_release()
+}
+
+fn disabled_popover() -> Popover {
+    story_popover("popover-story-disabled", "Anchor").disabled(true)
+}
+
+fn safe_polygon_popover() -> Popover {
+    story_popover("popover-story-safe-polygon", "Anchor")
+        .open_delay(Duration::ZERO)
+        .close_delay(Duration::ZERO)
+        .gap(px(50.0))
+        .enable_safe_polygon(true)
+}
+
 fn focus_story_popover(
     id: &'static str,
     label: &'static str,
@@ -113,28 +140,10 @@ pub fn example(example_id: &'static str, window: &mut Window, cx: &mut App) -> i
         .gap(spacing::X3);
     match example_id {
         "default" => row.child(story_popover("popover-story-default", "Anchor")),
-        "delay" => row
-            .child(
-                story_popover("popover-story-delay-open", "Open Delay: 1000ms")
-                    .open_delay(Duration::from_secs(1)),
-            )
-            .child(
-                story_popover("popover-story-delay-close", "Close Delay: 2000ms")
-                    .close_delay(Duration::from_secs(2)),
-            ),
-        "only-click" => row.child(
-            story_popover("popover-story-only-click", "Anchor")
-                .trigger_mode(PopoverTrigger::Click)
-                .click_after_release(),
-        ),
-        "disabled" => row.child(story_popover("popover-story-disabled", "Anchor").disabled(true)),
-        "safe-polygon" => row.child(
-            story_popover("popover-story-safe-polygon", "Anchor")
-                .open_delay(Duration::ZERO)
-                .close_delay(Duration::ZERO)
-                .gap(px(50.0))
-                .enable_safe_polygon(true),
-        ),
+        "delay" => row.children(delayed_popovers()),
+        "only-click" => row.child(click_popover()),
+        "disabled" => row.child(disabled_popover()),
+        "safe-polygon" => row.child(safe_polygon_popover()),
         "focus-management" => row.children(
             [
                 ("popover-story-focus-default", "Default", false, None),
@@ -397,4 +406,61 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .default_open(true),
                 ),
         ))
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn popover_story_pointer_triggers(cx: &mut gpui::TestAppContext) {
+    struct Page(&'static str);
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w_full().child(example(self.0, window, cx))
+        }
+    }
+    cx.update(gravity_uikit::init);
+    let open = |cx: &mut gpui::VisualTestContext, ms: u64| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            window
+                .debug_a11y_tree_json()
+                .unwrap()
+                .contains(r#""role": "Dialog""#)
+        })
+    };
+    for id in ["only-click", "disabled", "delay", "safe-polygon"] {
+        let (_, cx) = cx.add_window_view(|_, _| Page(id));
+        cx.simulate_resize(gpui::size(px(600.), px(300.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let anchor = gpui::point(px(if id == "delay" { 220. } else { 300. }), px(14.));
+        cx.simulate_mouse_move(anchor, None, Default::default());
+        if id == "safe-polygon" {
+            assert!(open(cx, 0));
+            for y in [26., 34., 52., 74., 90.] {
+                cx.simulate_mouse_move(gpui::point(px(300.), px(y)), None, Default::default());
+                assert!(open(cx, 8), "closed at {y}");
+            }
+            assert!(open(cx, 500));
+            cx.simulate_mouse_move(gpui::point(px(550.), px(90.)), None, Default::default());
+            assert!(!open(cx, 0));
+            continue;
+        }
+        assert!(!open(cx, 999), "{id}");
+        if id == "delay" {
+            assert!(open(cx, 1));
+            cx.simulate_mouse_move(gpui::point(px(380.), px(14.)), None, Default::default());
+            assert!(!open(cx, 300));
+            assert!(open(cx, 200));
+            cx.simulate_mouse_move(gpui::point(px(550.), px(14.)), None, Default::default());
+            assert!(open(cx, 1999));
+            assert!(!open(cx, 1));
+        } else {
+            cx.simulate_mouse_down(anchor, gpui::MouseButton::Left, Default::default());
+            assert!(!open(cx, 0));
+            cx.simulate_mouse_up(anchor, gpui::MouseButton::Left, Default::default());
+            assert_eq!(open(cx, 0), id == "only-click");
+        }
+    }
 }
