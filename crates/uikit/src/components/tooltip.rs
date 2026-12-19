@@ -183,7 +183,12 @@ impl Render for Tooltip {
 }
 
 impl Tooltip {
-    fn surface(&self, theme: &Theme, viewport_width: Option<Pixels>, rtl: bool) -> gpui::Div {
+    fn surface(
+        &self,
+        theme: &Theme,
+        viewport_width: Option<Pixels>,
+        rtl: bool,
+    ) -> gpui::Stateful<gpui::Div> {
         let mut shadows = theme.shadows.float.clone();
         if viewport_width.is_some() {
             // CSS Backgrounds §6.1.2 defines blur radius as twice the Gaussian deviation GPUI uses.
@@ -196,6 +201,14 @@ impl Tooltip {
                 .min((width - POPUP_OVERFLOW_PADDING * 2.0).max(px(0.0)))
         });
         let panel = h_flex()
+            .id("tooltip-surface")
+            .role(gpui::Role::Tooltip)
+            .when(!self.text.is_empty(), |panel| {
+                panel.aria_label(self.text.clone())
+            })
+            .when_some(self.description.clone(), |panel, description| {
+                panel.aria_description(description)
+            })
             .when(rtl, |panel| panel.text_right())
             .max_w(max_width)
             .rounded(px(4.0))
@@ -1141,6 +1154,66 @@ mod tests {
         assert_eq!(*events.borrow(), [true]);
         scroll(cx, -20.);
         assert_eq!(*events.borrow(), [true, false]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn tooltip_keyboard_focus_and_dismissal(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                h_flex()
+                    .child(
+                        Tooltip::new("Keyboard help")
+                            .description("More details")
+                            .trigger("keyboard", crate::Button::new("first").label("Help"))
+                            .focus_only(true),
+                    )
+                    .child(
+                        Tooltip::new("Hidden")
+                            .trigger("disabled", crate::Button::new("second").label("Other"))
+                            .disabled(true),
+                    )
+                    .child(
+                        ActionTooltip::new("Save changes")
+                            .hotkey("mod+s")
+                            .trigger("action", crate::Button::new("third").label("Save")),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let role = r#""role": "Tooltip""#;
+        let anchor = point(px(15.), px(12.));
+        cx.simulate_mouse_move(anchor, None, Default::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(1200));
+        assert!(!tree(cx).contains(role));
+        cx.simulate_click(anchor, Default::default());
+        assert!(!tree(cx).contains(role));
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        let help = tree(cx);
+        assert!(help.contains(role), "{help}");
+        assert!(help.contains(r#""label": "Keyboard help""#));
+        assert!(help.contains(r#""description": "More details""#));
+        cx.simulate_keystrokes("escape");
+        assert!(!tree(cx).contains(role));
+        cx.update(|window, cx| window.focus_next(cx));
+        assert!(!tree(cx).contains(role));
+        cx.update(|window, cx| window.focus_next(cx));
+        assert!(tree(cx).contains(r#""label": "Save changes""#));
+        cx.update(|window, cx| window.blur(cx));
+        assert!(!tree(cx).contains(role));
     }
 
     #[test]

@@ -49,21 +49,21 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
 fn default_tooltip() -> impl IntoElement {
     ActionTooltip::new("Save").trigger(
         "default",
-        Button::icon("action-tooltip-story-save", IconName::FloppyDisk),
+        Button::icon("action-tooltip-story-save", IconName::FloppyDisk).accessibility_label("Save"),
     )
 }
 
 fn hotkey() -> impl IntoElement {
     ActionTooltip::new("Save").hotkey("mod+s").trigger(
         "hotkey",
-        Button::icon("action-tooltip-story-save", IconName::FloppyDisk),
+        Button::icon("action-tooltip-story-save", IconName::FloppyDisk).accessibility_label("Save"),
     )
 }
 
 fn description() -> impl IntoElement {
     ActionTooltip::new("Save").description(DESCRIPTION).trigger(
         "description",
-        Button::icon("action-tooltip-story-save", IconName::FloppyDisk),
+        Button::icon("action-tooltip-story-save", IconName::FloppyDisk).accessibility_label("Save"),
     )
 }
 
@@ -78,7 +78,12 @@ fn toolbar(row: gpui::Div, window: &mut Window, cx: &mut App) -> gpui::Div {
         .children(TOOLBAR.map(|(title, hotkey, icon)| {
             ActionTooltip::new(title)
                 .hotkey(hotkey)
-                .trigger(title, Button::icon(title, icon).view(ButtonView::Flat))
+                .trigger(
+                    title,
+                    Button::icon(title, icon)
+                        .accessibility_label(title)
+                        .view(ButtonView::Flat),
+                )
                 .delay_group(group.clone())
         }))
 }
@@ -112,7 +117,9 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .child(
                             tooltip.trigger(
                                 label,
-                                Button::new(label).start_icon(IconName::FloppyDisk),
+                                Button::new(label)
+                                    .accessibility_label("Save")
+                                    .start_icon(IconName::FloppyDisk),
                             ),
                         )
                 }),
@@ -128,7 +135,10 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                             .hotkey(hotkey)
                             .trigger(
                                 title,
-                                Button::new(title).view(ButtonView::Flat).start_icon(icon),
+                                Button::new(title)
+                                    .accessibility_label(title)
+                                    .view(ButtonView::Flat)
+                                    .start_icon(icon),
                             )
                             .delay_group(group.clone())
                     },
