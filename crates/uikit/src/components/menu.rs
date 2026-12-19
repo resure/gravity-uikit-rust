@@ -71,8 +71,7 @@ use crate::components::overlay::{OverlayEasing, overlay_progress, viewport_bound
 use crate::components::popup::{
     PlacementStrategy, Popup, PopupPlacement, TRANSITION_DURATION, submenu_origin,
 };
-use crate::components::scroll_container::{ScrollAxes, track_scroll_input};
-use crate::components::scrollbar::{ScrollbarState, vertical_scrollbar_with_direction};
+use crate::components::scroll_container::{ScrollAxes, ScrollContainerState};
 use crate::components::virtualizer::reveal_measured_row;
 use crate::icons::{Icon, IconName};
 use crate::styling::{h_flex, keyboard_focus_ring, keyed_focus_handle, v_flex};
@@ -789,7 +788,7 @@ impl Menu {
                 .use_keyed_state(
                     ElementId::Name(format!("{id}-menu-scrollbar").into()),
                     cx,
-                    |_, _| (ScrollHandle::new(), Rc::new(ScrollbarState::default())),
+                    |_, _| (ScrollHandle::new(), ScrollContainerState::default()),
                 )
                 .read(cx)
                 .clone();
@@ -815,18 +814,8 @@ impl Menu {
             list = list.track_scroll(scroll);
         }
 
-        if let Some((height, scroll, scrollbar)) = &scrolling {
-            let inline_padding = if legacy_style {
-                Pixels::ZERO
-            } else {
-                spacing::X1
-            };
-            list = list
-                .max_h(*height)
-                .when(rtl, |list| list.pl(inline_padding + scrollbar.gutter()))
-                .when(!rtl, |list| list.pr(inline_padding + scrollbar.gutter()))
-                .overflow_y_scroll()
-                .track_scroll(scroll);
+        if let Some((height, _, _)) = &scrolling {
+            list = list.max_h(*height);
         }
 
         let mut first_row = true;
@@ -926,14 +915,8 @@ impl Menu {
         }
 
         if let Some((_, scroll, scrollbar)) = scrolling {
-            let (list, capture) = track_scroll_input(list, &scroll, ScrollAxes::Vertical);
-            v_flex()
-                .relative()
-                .child(list)
-                .child(capture)
-                .child(vertical_scrollbar_with_direction(
-                    scroll, scrollbar, &theme, direction,
-                ))
+            scrollbar
+                .wrap_with_direction(list, &scroll, ScrollAxes::Vertical, direction, &theme)
                 .into_any_element()
         } else {
             list.into_any_element()
@@ -1059,6 +1042,7 @@ fn render_menu_item(
     };
     let mut row = h_flex()
         .id(self::item_id(menu_id, &item_id))
+        .debug_selector(|| format!("menu-row-{item_id}"))
         .when(!closing, |row| {
             row.role(gpui::Role::MenuItem)
                 .when_some(label.clone(), |row, label| row.aria_label(label))
@@ -2604,6 +2588,72 @@ fn menu_row_target(key: &str, current: Option<usize>, len: usize, wrap: bool) ->
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn inline_menu_overflow_preserves_row_width(cx: &mut gpui::TestAppContext) {
+        struct Example;
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .w(px(180.))
+                    .children([("short", 1), ("long", 12)].map(|(name, count)| {
+                        Menu::new(name).max_height(px(96.)).items(
+                            (0..count)
+                                .map(|index| MenuItem::new(format!("{name}-{index}"), "Action")),
+                        )
+                    }))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Example);
+        cx.run_until_parked();
+        let short = cx.debug_bounds("menu-row-short-0").unwrap();
+        let long = cx.debug_bounds("menu-row-long-0").unwrap();
+        assert_eq!(short.size.width, long.size.width);
+        assert_eq!(short.left(), long.left());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn menu_pointer_at_rest_preserves_keyboard_selection(cx: &mut gpui::TestAppContext) {
+        struct Example(Option<SharedString>);
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    DropdownMenu::new("actions")
+                        .trigger(div().w(px(180.)).h(px(32.)).child("Actions"))
+                        .width(px(180.))
+                        .max_height(px(100.))
+                        .items(
+                            "A B C D E F G H I J K L"
+                                .split_whitespace()
+                                .map(|name| MenuItem::new(name, name).disabled(name == "K")),
+                        )
+                        .on_select(cx.processor(|this: &mut Self, id: SharedString, _, _| {
+                            this.0 = Some(id)
+                        })),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (example, cx) = cx.add_window_view(|_, _| Example(None));
+        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let pointer = cx.debug_bounds("menu-row-B").unwrap().center();
+        cx.simulate_mouse_move(pointer, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-row-L").unwrap().bottom() <= px(150.));
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(example.read(cx).0.as_deref(), Some("J")));
+    }
 
     #[test]
     fn keyboard_indices_include_legacy_group_separators() {
