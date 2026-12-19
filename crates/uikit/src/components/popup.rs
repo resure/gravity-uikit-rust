@@ -861,7 +861,7 @@ impl Element for Popup {
         let frame = shared.borrow_mut().motion.update(
             self.open,
             animate,
-            Instant::now(),
+            cx.background_executor().now(),
             TRANSITION_DURATION,
             OverlayEasing::EaseOut,
         );

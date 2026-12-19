@@ -80,8 +80,6 @@
 //!   [`Select::match_popup_width`] set the width explicitly.
 //! * The web `Select` can be used with `children` (`<Select.Option>`); here options and groups are
 //!   builder values.
-//! * The web `Select` keeps a `filter`/`onFilterChange` controlled pair; the port owns the filter
-//!   in keyed state (call [`Select::on_filter_change`] to observe it).
 
 use std::cell::Cell;
 use std::fmt;
@@ -792,6 +790,7 @@ pub struct Select {
     has_counter: bool,
     disabled: bool,
     filterable: bool,
+    filter: Option<SharedString>,
     filter_placeholder: Option<SharedString>,
     error_message: Option<SharedString>,
     error_placement: SelectErrorPlacement,
@@ -830,6 +829,7 @@ impl Select {
             has_counter: false,
             disabled: false,
             filterable: false,
+            filter: None,
             filter_placeholder: None,
             error_message: None,
             error_placement: SelectErrorPlacement::Outside,
@@ -960,6 +960,11 @@ impl Select {
         self
     }
 
+    pub fn filter(mut self, filter: impl Into<SharedString>) -> Self {
+        self.filter = Some(filter.into());
+        self
+    }
+
     /// The placeholder of the filter field.
     pub fn filter_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.filter_placeholder = Some(placeholder.into());
@@ -1069,7 +1074,7 @@ impl Select {
         self
     }
 
-    /// Called whenever the filter string changes (the component owns the filter).
+    /// Called when the user edits the filter or an uncontrolled filter resets.
     pub fn on_filter_change(
         mut self,
         handler: impl Fn(&str, &mut Window, &mut App) + 'static,
@@ -1537,6 +1542,7 @@ impl RenderOnce for Select {
             has_counter,
             disabled,
             filterable,
+            filter: controlled_filter,
             filter_placeholder,
             error_message,
             error_placement,
@@ -1616,6 +1622,21 @@ impl RenderOnce for Select {
                     state.close(Some(mobile));
                 }
             });
+        }
+        let filter_owned = controlled_filter.is_none();
+        if let Some(query) = controlled_filter.as_ref()
+            && state.read(cx).open
+        {
+            let input = state.read(cx).input.clone();
+            if input.read(cx).value() != query.as_ref() {
+                input.update(cx, |input, cx| input.set_value(query.to_string(), cx));
+            }
+            if state.read(cx).filter != query.as_ref() {
+                state.update(cx, |state, _| {
+                    state.filter = query.to_string();
+                    state.reveal_highlighted = true;
+                });
+            }
         }
         let (open, closing, filter, input, trigger_bounds, value) = {
             let state = state.read(cx);
@@ -1732,18 +1753,23 @@ impl RenderOnce for Select {
             })
         };
         let finish_close = {
+            let on_filter_change = on_filter_change.clone();
             let state = state.downgrade();
             let input = input.clone();
-            move |event, _: &mut Window, cx: &mut App| {
+            move |event, window: &mut Window, cx: &mut App| {
                 if event == OverlayTransition::Closed
                     && let Some(state) = state.upgrade()
                     && state.read(cx).closing_on_mobile == Some(mobile)
                 {
+                    let reset = filter_owned && !state.read(cx).filter.is_empty();
                     state.update(cx, |state, cx| {
                         state.close(None);
                         cx.notify();
                     });
                     input.update(cx, |input, cx| input.set_value("", cx));
+                    if reset && let Some(handler) = &on_filter_change {
+                        handler("", window, cx);
+                    }
                 }
             }
         };
@@ -2540,8 +2566,10 @@ impl RenderOnce for Select {
                             )
                             .on_change(move |value, window, cx| {
                                 state.update(cx, |state, cx| {
-                                    state.filter = value.to_string();
-                                    state.reveal_highlighted = true;
+                                    if filter_owned {
+                                        state.filter = value.to_string();
+                                        state.reveal_highlighted = true;
+                                    }
                                     cx.notify();
                                 });
                                 if let Some(handler) = on_filter_change.as_ref() {
@@ -2903,6 +2931,86 @@ impl RenderOnce for Select {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn select_filter_owner_controls_edits_and_reopening(cx: &mut gpui::TestAppContext) {
+        struct Example {
+            query: Option<&'static str>,
+            edits: Vec<String>,
+        }
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Select::new("search")
+                        .filterable(true)
+                        .when_some(self.query, |select, query| select.filter(query))
+                        .options([
+                            SelectOption::new("a", "Alpha"),
+                            SelectOption::new("b", "Beta"),
+                        ])
+                        .on_filter_change(
+                            cx.listener(|this, text: &str, _, _| this.edits.push(text.to_string())),
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        for query in [Some("alp"), None] {
+            let (view, cx) = cx.add_window_view(|_, _| Example {
+                query,
+                edits: Vec::new(),
+            });
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            let keys = |cx: &mut gpui::VisualTestContext, keys: &str| {
+                cx.simulate_keystrokes(keys);
+                cx.run_until_parked();
+            };
+            keys(cx, "down");
+            keys(cx, "b");
+            if query.is_some() {
+                assert!(cx.debug_bounds("select-active-option").is_some());
+                cx.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.query = Some("bet");
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+            }
+            keys(cx, "escape");
+            cx.update(|_, cx| assert_eq!(view.read(cx).edits.len(), 1));
+            cx.executor()
+                .advance_clock(crate::components::popup::TRANSITION_DURATION);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("select-list-search").is_none());
+            cx.update(|_, cx| {
+                let edits = &view.read(cx).edits;
+                if query.is_some() {
+                    assert_eq!(edits, &["alpb"]);
+                } else {
+                    assert_eq!(edits, &["b", ""]);
+                }
+            });
+            keys(cx, "down");
+            assert!(cx.debug_bounds("select-active-option").is_some());
+            assert_eq!(
+                cx.debug_bounds("select-option-b").is_some(),
+                query.is_none()
+            );
+            keys(cx, "a");
+            cx.update(|_, cx| {
+                assert_eq!(
+                    view.read(cx).edits.last().unwrap(),
+                    if query.is_some() { "beta" } else { "a" }
+                )
+            });
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

@@ -232,6 +232,7 @@ fn use_select_options(window: &mut Window, cx: &mut App) -> Select {
     let all = selected.len() == entries.len();
     let all_visible = !selected.is_empty() && visible.iter().all(|entry| selected.contains(entry));
     Select::new("select-all")
+        .filter(query.read(cx).clone())
         .multiple(true)
         .filterable(true)
         .filter_placeholder("")
