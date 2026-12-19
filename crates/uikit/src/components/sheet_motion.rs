@@ -18,6 +18,8 @@ pub(super) struct SheetMotion {
     was_open: bool,
     pub height: Cell<Pixels>,
     drag: Option<Drag>,
+    pub awaiting_direction: Cell<bool>,
+    pub content_drag: Option<Pixels>,
     return_start: Option<Instant>,
     position: Pixels,
     dismiss_immediately: bool,
@@ -61,6 +63,7 @@ impl SheetMotion {
     }
 
     pub fn end_drag(&mut self, now: Instant) -> bool {
+        self.content_drag = None;
         let Some(drag) = self.drag.take() else {
             return false;
         };
@@ -75,6 +78,7 @@ impl SheetMotion {
     }
 
     pub fn cancel_drag(&mut self, now: Instant) {
+        self.content_drag = None;
         self.drag = None;
         self.return_start = Some(now);
     }
@@ -100,6 +104,7 @@ impl SheetMotion {
         let immediate_exit = std::mem::take(&mut self.dismiss_immediately) && !open;
         if self.was_open && !open {
             self.position = self.offset(now, animate);
+            self.content_drag = None;
             self.drag = None;
             self.return_start = None;
         } else if !self.was_open && open && self.position > Pixels::ZERO {

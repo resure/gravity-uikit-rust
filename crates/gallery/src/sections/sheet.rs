@@ -426,6 +426,7 @@ impl Render for SheetDemo {
             )
             .child(
                 Sheet::new("gallery-sheet")
+                    .allow_hide_on_content_scroll(self.example == SheetExample::Scrollable)
                     .open(
                         self.open
                             && matches!(

@@ -24,20 +24,20 @@
 //!
 //! # Deviations from the web component
 //!
-//! * Desktop drag starts at the top bar. Touch gestures, content swipes, the URL hash integration,
+//! * Desktop drag starts at the top bar. The URL hash integration
 //!   and ARIA dialogue attributes are web-only.
 //! * `container`/`disablePortal` have no GPUI equivalent (always a deferred window layer).
 //! * The sheet is always the full window width, like the web `width: 100%`; [`Sheet::max_width`]
 //!   is a desktop extension for apps that want a narrower panel (the Gravity web Sheet has no
 //!   max-width prop).
 
-use std::{fmt, rc::Rc, time::Instant};
+use std::{cell::Cell, fmt, rc::Rc};
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Element, ElementId, Entity, FocusHandle,
     GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString,
-    Window, canvas, div, point, prelude::*, px,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollDelta,
+    ScrollEvent, SharedString, TouchPhase, Window, canvas, div, point, prelude::*, px,
 };
 
 use crate::components::overlay::{
@@ -78,6 +78,7 @@ pub struct Sheet {
     hide_top_bar: bool,
     always_full_height: bool,
     drag_to_close: bool,
+    allow_hide_on_content_scroll: bool,
     disable_transition: bool,
     on_transition: Option<TransitionHandler>,
     dismissible: bool,
@@ -112,6 +113,7 @@ impl Sheet {
             hide_top_bar: false,
             always_full_height: false,
             drag_to_close: true,
+            allow_hide_on_content_scroll: false,
             disable_transition: false,
             on_transition: None,
             dismissible: true,
@@ -183,6 +185,11 @@ impl Sheet {
         self
     }
 
+    pub fn allow_hide_on_content_scroll(mut self, enabled: bool) -> Self {
+        self.allow_hide_on_content_scroll = enabled;
+        self
+    }
+
     /// Skips the slide and veil transitions.
     pub fn disable_transition(mut self, disabled: bool) -> Self {
         self.disable_transition = disabled;
@@ -249,6 +256,7 @@ impl RenderOnce for Sheet {
             hide_top_bar,
             always_full_height,
             drag_to_close,
+            allow_hide_on_content_scroll,
             disable_transition,
             on_transition,
             dismissible,
@@ -280,10 +288,15 @@ impl RenderOnce for Sheet {
         );
         let animate = !hidden_by_ancestor && !disable_transition;
         let reduced_motion = prefers_reduced_motion(cx);
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let drag_enabled = !hide_top_bar && drag_to_close && on_close.is_some();
         let (frame, offset, moving, veil_opacity) = state.update(cx, |state, _| {
-            if !drag_enabled && state.dragging() {
+            let enabled = if state.content_drag.is_some() {
+                allow_hide_on_content_scroll && on_close.is_some()
+            } else {
+                drag_enabled
+            };
+            if !enabled && state.dragging() {
                 state.cancel_drag(now);
             }
             let (frame, offset, moving) = state.frame(open, animate, now);
@@ -392,7 +405,11 @@ impl RenderOnce for Sheet {
                     .active(|style| style.cursor_grabbing())
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         drag_state.update(cx, |state, cx| {
-                            state.begin_drag(event.position.y, Instant::now(), animate);
+                            state.begin_drag(
+                                event.position.y,
+                                cx.background_executor().now(),
+                                animate,
+                            );
                             cx.notify();
                         });
                         window.prevent_default();
@@ -429,6 +446,18 @@ impl RenderOnce for Sheet {
                     ),
             );
         }
+        let swipe_state = state.clone();
+        let first_move = if open
+            && allow_hide_on_content_scroll
+            && let Some(handler) = on_close.clone()
+        {
+            let first = Rc::new(Cell::new(false));
+            panel = panel.child(content_drag_events(state.clone(), handler, first.clone()));
+            Some(first)
+        } else {
+            state.read(cx).awaiting_direction.set(false);
+            None
+        };
         panel = panel.child(
             scrollbar
                 .wrap(
@@ -439,7 +468,25 @@ impl RenderOnce for Sheet {
                 )
                 .flex_auto()
                 .w_full()
-                .on_scroll(|event, window, cx| {
+                .on_scroll(move |event, window, cx| {
+                    if first_move.as_ref().is_some_and(|first| first.take())
+                        && !event.modifiers.modified()
+                        && let ScrollDelta::Pixels(delta) = event.delta
+                        && scroll.offset().y == Pixels::ZERO
+                        && !swipe_state.read(cx).dragging()
+                    {
+                        if delta.x == Pixels::ZERO && delta.y == Pixels::ZERO {
+                            swipe_state.read(cx).awaiting_direction.set(true);
+                        } else if delta.y > delta.x.abs() {
+                            swipe_state.update(cx, |motion, cx| {
+                                let now = cx.background_executor().now();
+                                motion.begin_drag(Pixels::ZERO, now, animate);
+                                motion.content_drag = Some(delta.y);
+                                motion.drag_to(point(Pixels::ZERO, delta.y), now);
+                                cx.notify();
+                            });
+                        }
+                    }
                     if event.delta.pixel_delta(window.line_height()).y != Pixels::ZERO {
                         cx.stop_propagation();
                     }
@@ -480,20 +527,73 @@ impl RenderOnce for Sheet {
     }
 }
 
+fn content_drag_events(
+    state: Entity<SheetMotion>,
+    on_close: CloseHandler,
+    first: Rc<Cell<bool>>,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let pending = state.read(cx).awaiting_direction.take();
+                first.set(
+                    event.touch_phase == TouchPhase::Started
+                        || (pending && event.touch_phase == TouchPhase::Moved),
+                );
+                let Some(distance) = state.read(cx).content_drag else {
+                    return;
+                };
+                let close = state.update(cx, |motion, cx| {
+                    let now = cx.background_executor().now();
+                    cx.notify();
+                    match (event.touch_phase, event.delta) {
+                        (TouchPhase::Ended, _) => motion.end_drag(now),
+                        (TouchPhase::Moved, ScrollDelta::Pixels(delta)) => {
+                            let y = (distance + delta.y).max(Pixels::ZERO);
+                            motion.content_drag = Some(y);
+                            motion.drag_to(point(Pixels::ZERO, y), now);
+                            false
+                        }
+                        _ => {
+                            motion.cancel_drag(now);
+                            false
+                        }
+                    }
+                });
+                if event.touch_phase != TouchPhase::Started {
+                    cx.stop_propagation();
+                }
+                if close {
+                    on_close(window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 fn drag_events(state: Entity<SheetMotion>, on_close: CloseHandler) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, (), window, _| {
             let moving = state.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                if phase != DispatchPhase::Capture || !moving.read(cx).dragging() {
+                if phase != DispatchPhase::Capture
+                    || moving.read(cx).content_drag.is_some()
+                    || !moving.read(cx).dragging()
+                {
                     return;
                 }
                 moving.update(cx, |motion, cx| {
                     if event.dragging() {
-                        motion.drag_to(event.position, Instant::now());
+                        motion.drag_to(event.position, cx.background_executor().now());
                     } else {
-                        motion.cancel_drag(Instant::now());
+                        motion.cancel_drag(cx.background_executor().now());
                     }
                     cx.notify();
                 });
@@ -503,12 +603,13 @@ fn drag_events(state: Entity<SheetMotion>, on_close: CloseHandler) -> impl IntoE
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture
                     || event.button != MouseButton::Left
+                    || released.read(cx).content_drag.is_some()
                     || !released.read(cx).dragging()
                 {
                     return;
                 }
                 let close = released.update(cx, |motion, cx| {
-                    let close = motion.end_drag(Instant::now());
+                    let close = motion.end_drag(cx.background_executor().now());
                     cx.notify();
                     close
                 });
@@ -518,9 +619,12 @@ fn drag_events(state: Entity<SheetMotion>, on_close: CloseHandler) -> impl IntoE
                 }
             });
             window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && state.read(cx).dragging() {
+                if phase == DispatchPhase::Capture
+                    && state.read(cx).content_drag.is_none()
+                    && state.read(cx).dragging()
+                {
                     state.update(cx, |motion, cx| {
-                        motion.cancel_drag(Instant::now());
+                        motion.cancel_drag(cx.background_executor().now());
                         cx.notify();
                     });
                 }
@@ -593,6 +697,74 @@ impl Element for SheetSlide {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn sheet_content_swipe_only_dismisses_when_started_at_the_top(cx: &mut gpui::TestAppContext) {
+        use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
+        use std::cell::Cell;
+
+        struct Page(bool, Rc<Cell<usize>>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let closes = self.1.clone();
+                div().size_full().child(
+                    Sheet::new("swipe")
+                        .open(true)
+                        .disable_transition(true)
+                        .allow_hide_on_content_scroll(self.0)
+                        .on_close(move |_, _| closes.set(closes.get() + 1))
+                        .child(
+                            div()
+                                .debug_selector(|| "swipe-body".into())
+                                .flex_none()
+                                .w_full()
+                                .h(px(800.)),
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
+        for enabled in [false, true] {
+            let closes = Rc::new(Cell::new(0));
+            let (_, cx) = cx.add_window_view(|_, _| Page(enabled, closes.clone()));
+            cx.simulate_resize(gpui::size(px(360.), px(400.)));
+            cx.run_until_parked();
+            let top = cx.debug_bounds("swipe-body").unwrap().top();
+            let mut swipe = |touch_phase, y: f32| {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: point(px(120.), px(220.)),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(y))),
+                    touch_phase,
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                cx.debug_bounds("swipe-body").unwrap().top()
+            };
+            assert_eq!(swipe(Started, -42.), top - px(42.));
+            swipe(Ended, 0.);
+            assert_eq!(swipe(Started, 42.), top);
+            assert_eq!(swipe(Moved, 65.), top);
+            swipe(Ended, 0.);
+            assert_eq!(closes.get(), 0);
+
+            let pulled = if enabled { top + px(65.) } else { top };
+            assert_eq!(swipe(Started, 65.), pulled);
+            assert_eq!(swipe(Cancelled, 0.), top);
+            assert_eq!(closes.get(), 0);
+
+            swipe(Started, 0.);
+            assert_eq!(swipe(Moved, 65.), pulled);
+            assert_eq!(swipe(Cancelled, 0.), top);
+            swipe(Started, 20.);
+            assert_eq!(swipe(Moved, 45.), pulled);
+            assert_eq!(closes.get(), 0);
+            swipe(Ended, 0.);
+            swipe(Ended, 0.);
+            assert_eq!(closes.get(), usize::from(enabled));
+        }
+    }
+
     use super::*;
 
     #[cfg(debug_assertions)]
