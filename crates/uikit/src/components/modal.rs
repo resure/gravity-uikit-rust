@@ -35,13 +35,13 @@
 //! * The desktop fade is ported. GPUI has no whole-element scale transform for the opening surface.
 //! * The modal traps Tab and Shift+Tab and restores focus by default when it closes.
 //! * The web visually-hidden dismiss button is omitted.
-//! * ARIA props and the `container`/`disablePortal` props have no GPUI equivalent.
+//! * The `container`/`disablePortal` props have no GPUI equivalent.
 
 use std::{
     cell::RefCell,
     fmt,
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gpui::{
@@ -77,7 +77,7 @@ struct ModalState {
     motion: FloatingMotion,
     visible: bool,
     engaged: bool,
-    opening_escape: Option<(OverlayScope, CloseHandler)>,
+    opening_escape: Option<(OverlayScope, Option<CloseHandler>)>,
 }
 
 impl ModalState {
@@ -106,7 +106,9 @@ impl ModalStack {
                     && !scope.surface.contains_focused(window, cx)
                     && !scope.area.contains_focus(window, cx)
                 {
-                    handler(ModalCloseReason::EscapeKey, window, cx);
+                    if let Some(handler) = handler {
+                        handler(ModalCloseReason::EscapeKey, window, cx);
+                    }
                     cx.stop_propagation();
                 }
             })
@@ -420,7 +422,7 @@ impl RenderOnce for Modal {
         let frame = state.borrow_mut().motion.update(
             open,
             animated,
-            Instant::now(),
+            cx.background_executor().now(),
             FADE_DURATION,
             OverlayEasing::EaseOut,
         );
@@ -447,11 +449,10 @@ impl RenderOnce for Modal {
             window,
             cx,
         );
-        state.borrow_mut().opening_escape = if open && !engaged && close_on_escape {
-            on_close.clone().map(|handler| (focus.clone(), handler))
-        } else {
-            None
-        };
+        state.borrow_mut().opening_escape = (visible && !engaged).then(|| {
+            let dismiss = on_close.clone().filter(|_| open && close_on_escape);
+            (focus.clone(), dismiss)
+        });
         if became_visible {
             ModalStack::push(&state, window, cx);
         }
@@ -696,6 +697,100 @@ impl RenderOnce for Modal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn modal_escape_during_opening_does_not_reach_the_launcher(cx: &mut gpui::TestAppContext) {
+        struct Page {
+            launcher: FocusHandle,
+            open: bool,
+            dismissible: bool,
+            escaped: usize,
+            transitions: Vec<OverlayTransition>,
+        }
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let close = cx.weak_entity();
+                let transition = cx.weak_entity();
+                div()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("launcher")
+                            .track_focus(&self.launcher)
+                            .on_key_down(cx.listener(|page, event, _, _| {
+                                if is_escape(event) {
+                                    page.escaped += 1;
+                                }
+                            })),
+                    )
+                    .child(
+                        Modal::new("animated")
+                            .open(self.open)
+                            .width(px(240.))
+                            .height(px(120.))
+                            .close_on_escape(self.dismissible)
+                            .on_transition(move |phase, _, cx| {
+                                let _ =
+                                    transition.update(cx, |page, _| page.transitions.push(phase));
+                            })
+                            .on_close(move |_, cx| {
+                                let _ = close.update(cx, |page, cx| {
+                                    page.open = false;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        for dismissible in [true, false] {
+            let (page, cx) = cx.add_window_view(|_, cx| Page {
+                launcher: cx.focus_handle(),
+                open: false,
+                dismissible,
+                escaped: 0,
+                transitions: Vec::new(),
+            });
+            cx.update(|window, cx| {
+                page.update(cx, |page, cx| {
+                    window.focus(&page.launcher, cx);
+                    page.open = true;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let frame = |cx: &mut gpui::VisualTestContext, ms| {
+                cx.executor().advance_clock(Duration::from_millis(ms));
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+            };
+            frame(cx, 0);
+            frame(cx, 50);
+            cx.simulate_keystrokes("escape escape");
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let page = page.read(cx);
+                assert!(page.launcher.is_focused(window));
+                assert_eq!(page.open, !dismissible);
+                assert_eq!(page.escaped, 0);
+            });
+            frame(cx, 160);
+            cx.update(|window, cx| {
+                let page = page.read(cx);
+                assert_eq!(page.launcher.is_focused(window), dismissible);
+                use OverlayTransition::*;
+                if dismissible {
+                    assert_eq!(page.transitions, [Opening, Closing, Closed]);
+                } else {
+                    assert_eq!(page.transitions, [Opening, Opened]);
+                }
+            });
+            if dismissible {
+                cx.simulate_keystrokes("escape");
+                cx.update(|_, cx| assert_eq!(page.read(cx).escaped, 1));
+            }
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
