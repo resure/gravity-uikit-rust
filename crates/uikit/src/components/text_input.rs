@@ -510,14 +510,14 @@ fn grapheme_boundaries(text: &str) -> Vec<usize> {
         .collect()
 }
 
-fn previous_boundary(text: &str, offset: usize) -> usize {
+pub(crate) fn previous_boundary(text: &str, offset: usize) -> usize {
     GraphemeCursor::new(offset.min(text.len()), text.len(), true)
         .prev_boundary(text, 0)
         .expect("complete text")
         .unwrap_or(0)
 }
 
-fn next_boundary(text: &str, offset: usize) -> usize {
+pub(crate) fn next_boundary(text: &str, offset: usize) -> usize {
     GraphemeCursor::new(offset.min(text.len()), text.len(), true)
         .next_boundary(text, 0)
         .expect("complete text")
@@ -529,7 +529,7 @@ fn is_word_char(c: char) -> bool {
 }
 
 /// The byte offset at which the word before `offset` starts (separators are skipped first).
-fn previous_word_boundary(text: &str, offset: usize) -> usize {
+pub(crate) fn previous_word_boundary(text: &str, offset: usize) -> usize {
     let mut offset = offset.min(text.len());
     while offset > 0 {
         let previous = previous_boundary(text, offset);
@@ -549,7 +549,7 @@ fn previous_word_boundary(text: &str, offset: usize) -> usize {
 }
 
 /// The byte offset at which the word after `offset` ends (separators are skipped first).
-fn next_word_boundary(text: &str, offset: usize) -> usize {
+pub(crate) fn next_word_boundary(text: &str, offset: usize) -> usize {
     let mut offset = offset.min(text.len());
     while offset < text.len() {
         let next = next_boundary(text, offset);

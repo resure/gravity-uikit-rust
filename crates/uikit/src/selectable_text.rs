@@ -17,7 +17,10 @@ use gpui::{
 const SELECTION_DRAG_THRESHOLD: f64 = 3.0;
 
 use crate::{
-    components::text_input::{DirectionalCluster, shaped_clusters, word_range_at},
+    components::text_input::{
+        DirectionalCluster, next_boundary, next_word_boundary, previous_boundary,
+        previous_word_boundary, shaped_clusters, word_range_at,
+    },
     styling::{keyboard_focus_visible, pointer_focus},
     theme::{ActiveTheme, direction},
 };
@@ -628,8 +631,7 @@ impl SelectionPaint {
     }
 
     fn paint_with_links(&self, links: Option<&LinkFocus>, window: &mut Window, cx: &mut App) {
-        let copy_focus = self.state.borrow().focus.clone();
-        if let Some(active) = self
+        let copy_focus = if let Some(active) = self
             .state
             .borrow()
             .active
@@ -640,7 +642,10 @@ impl SelectionPaint {
             self.geometry.visit_bands(&selected_range(active), |band| {
                 window.paint_quad(fill(band, color));
             });
-        }
+            active.selected.then(|| self.state.borrow().focus.clone())
+        } else {
+            None
+        };
         for hitbox in self.hitboxes.iter() {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }
@@ -801,6 +806,10 @@ impl SelectionPaint {
             }
         });
 
+        let Some(copy_focus) = copy_focus else {
+            return;
+        };
+        let rtl = direction(cx).is_rtl();
         let (owner, state, text) = (
             self.owner.clone(),
             self.state.clone(),
@@ -836,6 +845,27 @@ impl SelectionPaint {
                 (true, "a") => {
                     active.anchor = 0;
                     active.end = text.len();
+                    window.refresh();
+                }
+                (_, key @ ("left" | "right")) if stroke.modifiers.shift => {
+                    let forward = (key == "right") != rtl;
+                    let modifiers = stroke.modifiers;
+                    let word = modifiers
+                        == Modifiers {
+                            alt: true,
+                            ..Modifiers::shift()
+                        }
+                        || (!cfg!(target_os = "macos") && modifiers == Modifiers::control_shift());
+                    if !word && modifiers != Modifiers::shift() {
+                        return;
+                    }
+                    let boundary = match (word, forward) {
+                        (false, false) => previous_boundary,
+                        (false, true) => next_boundary,
+                        (true, false) => previous_word_boundary,
+                        (true, true) => next_word_boundary,
+                    };
+                    active.end = boundary(&text, active.end);
                     window.refresh();
                 }
                 (_, "escape") if !stroke.modifiers.modified() => {
@@ -1096,6 +1126,46 @@ fn visible_nowrap_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn adjust_selected_text_with_arrow_keys(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+        struct Page;
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(crate::Text::new("alpha 👩‍💻 beta"))
+                    .child(crate::Text::new("other paragraph"))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        let position = point(px(8.), px(8.));
+        cx.simulate_event(MouseDownEvent {
+            position,
+            click_count: 2,
+            button: MouseButton::Left,
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+        for (keys, expected) in [
+            ("shift-right shift-right", "alpha 👩‍💻"),
+            ("shift-left", "alpha "),
+            ("shift-alt-right", "alpha 👩‍💻 beta"),
+            ("shift-alt-left", "alpha 👩‍💻 "),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            });
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), Some(expected), "{keys}");
+        }
+    }
 
     #[gpui::test]
     fn copy_after_scroll_preserves_the_selected_word(cx: &mut gpui::TestAppContext) {
