@@ -546,14 +546,14 @@ impl RenderOnce for Drawer {
         let panel_background = theme.color.base_background;
         let shadow = theme.shadows.float.clone();
 
+        let viewport = container.map_or_else(|| window.viewport_size(), |bounds| bounds.size);
+        let extent = if placement.is_horizontal() {
+            viewport.width
+        } else {
+            viewport.height
+        };
+        let space = (extent - gutter).max(Pixels::ZERO);
         if let Some(state) = resize_state {
-            let viewport = container.map_or_else(|| window.viewport_size(), |bounds| bounds.size);
-            let space = if placement.is_horizontal() {
-                viewport.width
-            } else {
-                viewport.height
-            };
-            let space = (space - gutter).max(Pixels::ZERO);
             let max = max_size.clamp(Pixels::ZERO, space);
             let min = min_size.clamp(px(0.0), max);
             let current = state.read(cx);
@@ -664,15 +664,7 @@ impl RenderOnce for Drawer {
             resizer = Some(rail);
         }
 
-        if let Some(bounds) = container {
-            let extent = if placement.is_horizontal() {
-                bounds.size.width
-            } else {
-                bounds.size.height
-            };
-            content_size = content_size.min((extent - gutter).max(px(0.0)));
-        }
-        let panel_size = content_size + gutter;
+        let panel_size = content_size.min(space) + gutter;
         let fade_panel = progress < 1.0 && prefers_reduced_motion(cx);
         let shift = if fade_panel { 0.0 } else { progress - 1.0 };
         let mut panel = div()
@@ -701,13 +693,12 @@ impl RenderOnce for Drawer {
 
         panel = if auto_size {
             let shift = gpui::relative(shift);
-            let available = container.map_or_else(|| window.viewport_size(), |bounds| bounds.size);
             let panel = panel
                 .relative()
                 .min_w_0()
                 .min_h_0()
-                .max_w(available.width)
-                .max_h(available.height);
+                .max_w(viewport.width)
+                .max_h(viewport.height);
             match edge {
                 DrawerPlacement::Left => panel.left(shift).h_full(),
                 DrawerPlacement::Right => panel.right(shift).h_full(),
@@ -942,6 +933,62 @@ impl Element for ContainedDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn fixed_drawers_fit_the_window_and_recover_their_size(cx: &mut gpui::TestAppContext) {
+        struct Page(DrawerPlacement);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Drawer::new("fixed")
+                    .open(true)
+                    .placement(self.0)
+                    .disable_transition(true)
+                    .size(px(400.))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .debug_selector(|| "fixed-panel".into()),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        for placement in [
+            DrawerPlacement::Left,
+            DrawerPlacement::Right,
+            DrawerPlacement::Top,
+            DrawerPlacement::Bottom,
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| Page(placement));
+            for (width, height) in [(640., 500.), (320., 240.), (640., 500.)] {
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                cx.run_until_parked();
+                let panel = cx.debug_bounds("fixed-panel").unwrap();
+                assert!(
+                    panel.left() >= px(0.)
+                        && panel.top() >= px(0.)
+                        && panel.right() <= px(width)
+                        && panel.bottom() <= px(height),
+                    "{panel:?}"
+                );
+                let extent = if placement.is_horizontal() {
+                    panel.size.width
+                } else {
+                    panel.size.height
+                };
+                assert_eq!(
+                    extent,
+                    px(if placement.is_horizontal() {
+                        width
+                    } else {
+                        height
+                    })
+                    .min(px(400.))
+                );
+            }
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

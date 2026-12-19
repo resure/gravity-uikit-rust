@@ -203,7 +203,7 @@ impl DrawerStory {
         )
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> Div {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let story = self.story;
         let option = match story {
             Story::DisableTransition => "Disable animation",
@@ -219,7 +219,12 @@ impl DrawerStory {
             .items_center()
             .flex_wrap()
             .gap(spacing::X2)
-            .p(spacing::X5)
+            .py(spacing::X5)
+            .px(if window.viewport_size().width < px(360.) {
+                spacing::X2
+            } else {
+                spacing::X5
+            })
             .border_b_1()
             .border_color(line)
             .child(
@@ -284,23 +289,23 @@ impl DrawerStory {
         content.flex_shrink_0()
     }
 
-    fn disable_transition(&self, cx: &mut Context<Self>) -> Div {
+    fn disable_transition(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let drawer = self
             .drawer(cx)
             .disable_transition(self.checked)
             .child(self.content(cx));
-        v_flex().child(self.header(cx)).child(drawer)
+        v_flex().child(self.header(window, cx)).child(drawer)
     }
 
-    fn hide_veil(&self, cx: &mut Context<Self>) -> Div {
+    fn hide_veil(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let drawer = self
             .drawer(cx)
             .hide_veil(self.checked)
             .child(self.content(cx));
-        v_flex().child(self.header(cx)).child(drawer)
+        v_flex().child(self.header(window, cx)).child(drawer)
     }
 
-    fn resizable(&self, cx: &mut Context<Self>) -> Div {
+    fn resizable(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let resize = cx.weak_entity();
         let drawer = self
             .drawer(cx)
@@ -313,10 +318,10 @@ impl DrawerStory {
                 });
             })
             .child(self.content(cx));
-        v_flex().child(self.header(cx)).child(drawer)
+        v_flex().child(self.header(window, cx)).child(drawer)
     }
 
-    fn disable_portal(&self, cx: &mut Context<Self>) -> Div {
+    fn disable_portal(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut drawer = self.drawer(cx).scrollable(true).child(self.content(cx));
         if matches!(
             self.placement,
@@ -330,7 +335,7 @@ impl DrawerStory {
             drawer = drawer.container(bounds);
         }
         let brand = cx.theme().color.line_brand;
-        let root = v_flex().child(self.header(cx));
+        let root = v_flex().child(self.header(window, cx));
         let container = self.container.clone();
         root.child(
             div()
@@ -372,10 +377,10 @@ impl Render for DrawerStory {
             Story::Default => self.default_drawer(),
             Story::ContentOverflow => self.content_overflow(),
             Story::InitialAutoFocus => self.auto_focus(self.drawer(cx), window, cx),
-            Story::DisableTransition => self.disable_transition(cx),
-            Story::DisablePortal => self.disable_portal(cx),
-            Story::HideVeil => self.hide_veil(cx),
-            Story::Resizable => self.resizable(cx),
+            Story::DisableTransition => self.disable_transition(window, cx),
+            Story::DisablePortal => self.disable_portal(window, cx),
+            Story::HideVeil => self.hide_veil(window, cx),
+            Story::Resizable => self.resizable(window, cx),
         }
     }
 }
