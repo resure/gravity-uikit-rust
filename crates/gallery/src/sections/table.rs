@@ -22,14 +22,6 @@ struct TableDemo {
 }
 
 impl TableDemo {
-    fn caption(text: &'static str, theme: &Theme) -> impl IntoElement {
-        div()
-            .text_variant(TextVariant::Caption2, theme)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(theme.color.text_hint)
-            .child(text)
-    }
-
     fn badge(text: &str, theme: &Theme) -> impl IntoElement {
         div()
             .px(px(6.0))
@@ -60,6 +52,17 @@ impl TableDemo {
 impl Render for TableDemo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+
+        let rtl = gravity_uikit::theme::direction(cx).is_rtl();
+        let row = || h_flex().when(rtl, Styled::flex_row_reverse).items_start();
+        let caption = |text: &'static str| {
+            div()
+                .when(rtl, Styled::text_right)
+                .text_variant(TextVariant::Caption2, &theme)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.color.text_hint)
+                .child(text)
+        };
 
         let environments = [
             ("api", "production", "12%", "256 MB", "42d"),
@@ -98,14 +101,14 @@ impl Render for TableDemo {
                 });
             });
 
-        let mut size_tables = h_flex().items_start().gap(px(32.0));
+        let mut size_tables = row().gap(px(32.0));
         for size in TableSize::ALL {
             size_tables = size_tables.child(
                 v_flex()
                     .w(px(200.0))
                     .flex_shrink_0()
                     .gap(px(8.0))
-                    .child(Self::caption(size.name(), &theme))
+                    .child(caption(size.name()))
                     .child(
                         Table::new(format!("table-size-{}", size.name()))
                             .size(size)
@@ -182,40 +185,35 @@ impl Render for TableDemo {
                     "Updating",
                 ]),
             ]);
-        let text_overflow = h_flex()
-            .flex_shrink_0()
-            .items_start()
-            .gap(px(24.0))
-            .children(
-                [("Truncated text", false), ("Wrapped text", true)].map(|(label, wrap)| {
-                    v_flex()
-                        .w(px(288.0))
-                        .flex_shrink_0()
-                        .gap(px(8.0))
-                        .child(Self::caption(label, &theme))
-                        .child(
-                            Table::new(format!("table-text-overflow-{wrap}"))
-                                .fit_columns(true)
-                                .word_wrap(wrap)
-                                .columns([
-                                    TableColumn::new("Deployment identifier").width(px(128.0)),
-                                    TableColumn::new("Description").width(px(160.0)),
-                                ])
-                                .row(TableRow::new("forwarder").cells([
-                                    "eventforwarderproductionuseast1",
-                                    "Replicates events to the analytics pipeline.",
-                                ])),
-                        )
-                }),
-            );
-        let variants = h_flex()
-            .items_start()
+        let text_overflow = row().flex_shrink_0().gap(px(24.0)).children(
+            [("Truncated text", false), ("Wrapped text", true)].map(|(label, wrap)| {
+                v_flex()
+                    .w(px(288.0))
+                    .flex_shrink_0()
+                    .gap(px(8.0))
+                    .child(caption(label))
+                    .child(
+                        Table::new(format!("table-text-overflow-{wrap}"))
+                            .fit_columns(true)
+                            .word_wrap(wrap)
+                            .columns([
+                                TableColumn::new("Deployment identifier").width(px(128.0)),
+                                TableColumn::new("Description").width(px(160.0)),
+                            ])
+                            .row(TableRow::new("forwarder").cells([
+                                "eventforwarderproductionuseast1",
+                                "Replicates events to the analytics pipeline.",
+                            ])),
+                    )
+            }),
+        );
+        let variants = row()
             .flex_shrink_0()
             .gap(px(64.0))
             .child(
                 v_flex()
                     .gap(px(8.0))
-                    .child(Self::caption("Sizes s / m / l", &theme))
+                    .child(caption("Sizes s / m / l"))
                     .child(size_tables),
             )
             .child(
@@ -223,7 +221,7 @@ impl Render for TableDemo {
                     .w(px(360.0))
                     .flex_shrink_0()
                     .gap(px(8.0))
-                    .child(Self::caption("Cell alignment", &theme))
+                    .child(caption("Cell alignment"))
                     .child(aligned),
             )
             .child(
@@ -231,7 +229,7 @@ impl Render for TableDemo {
                     .w(px(200.0))
                     .flex_shrink_0()
                     .gap(px(8.0))
-                    .child(Self::caption("Empty state", &theme))
+                    .child(caption("Empty state"))
                     .child(empty),
             );
 
@@ -240,9 +238,8 @@ impl Render for TableDemo {
             .child(
                 v_flex()
                     .gap(px(8.0))
-                    .child(Self::caption(
+                    .child(caption(
                         "Selectable + striped + hover (custom element cells, disabled row)",
-                        &theme,
                     ))
                     .child(table_frame("service-table-viewport", services)),
             )
@@ -251,11 +248,12 @@ impl Render for TableDemo {
             .child(
                 v_flex()
                     .gap(px(8.0))
-                    .child(Self::caption("Sticky columns", &theme))
+                    .child(caption("Sticky columns"))
                     .child(sticky),
             )
             .child(
                 div()
+                    .when(rtl, Styled::text_right)
                     .text_variant(TextVariant::Body1, &theme)
                     .text_color(theme.color.text_secondary)
                     .child(format!(
