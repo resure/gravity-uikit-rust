@@ -300,6 +300,7 @@ impl DialogPreview {
 struct DialogStories {
     showcase: bool,
     active: Option<DialogPreview>,
+    closing: Option<DialogPreview>,
     select_open: bool,
     selection: Vec<gpui::SharedString>,
     pending: Option<Task<()>>,
@@ -326,6 +327,7 @@ impl DialogStories {
         Self {
             showcase,
             active: None,
+            closing: None,
             select_open: false,
             selection: Vec::new(),
             pending: None,
@@ -336,7 +338,10 @@ impl DialogStories {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.active = None;
+        self.closing = self
+            .active
+            .take()
+            .filter(|preview| *preview != DialogPreview::Custom);
         self.select_open = false;
         self.pending = None;
         self.error = false;
@@ -586,6 +591,7 @@ impl Render for DialogStories {
                 let button = Button::new(preview.label())
                     .label(preview.label())
                     .on_click(cx.listener(move |story, _, _, cx| {
+                        story.closing = None;
                         story.active = Some(preview);
                         cx.notify();
                     }));
@@ -598,12 +604,29 @@ impl Render for DialogStories {
         let acknowledge = cx.entity();
         div()
             .child(triggers.when(!self.showcase, |layout| layout.w(px(130.0))))
-            .children(previews.iter().copied().map(|preview| {
-                if self.showcase {
+            .children(previews.iter().copied().filter_map(|preview| {
+                if preview == DialogPreview::Custom {
+                    return Some(self.showcase_dialog(preview, window, cx));
+                }
+                if self.active != Some(preview) && self.closing != Some(preview) {
+                    return None;
+                }
+                let dialog = if self.showcase {
                     self.showcase_dialog(preview, window, cx)
                 } else {
                     self.default_dialog(preview, window, cx)
-                }
+                };
+                let story = cx.weak_entity();
+                Some(dialog.on_transition(move |event, _, cx| {
+                    if event == OverlayTransition::Closed {
+                        let _ = story.update(cx, |story, cx| {
+                            if story.closing == Some(preview) {
+                                story.closing = None;
+                                cx.notify();
+                            }
+                        });
+                    }
+                }))
             }))
             .child(
                 Dialog::new("dialog-apply-result")
@@ -651,4 +674,73 @@ fn dialog_preview_preserves_margins_on_resize(cx: &mut gpui::TestAppContext) {
     );
     cx.run_until_parked();
     cx.update(|_, cx| assert!(!demo.read(cx).open));
+}
+
+#[cfg(test)]
+#[gpui::test]
+#[ignore]
+fn dialog_preview_redraw(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    for showcase in [false, true] {
+        let (story, cx) = cx.add_window_view(|_, cx| DialogStories::new(showcase, cx));
+        cx.run_until_parked();
+        let mut samples = Vec::new();
+        for _ in 0..100 {
+            let start = std::time::Instant::now();
+            cx.update(|_, cx| story.update(cx, |_, cx| cx.notify()));
+            cx.run_until_parked();
+            samples.push(start.elapsed());
+        }
+        samples.sort();
+        eprintln!(
+            "Dialog showcase={showcase} median {:?}, p95 {:?}",
+            samples[50], samples[94]
+        );
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn dialog_story_releases_previews_after_the_exit_transition(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    for showcase in [false, true] {
+        let (page, cx) = cx.add_window_view(|_, cx| DialogStories::new(showcase, cx));
+        let frame = |cx: &mut gpui::VisualTestContext, ms| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        };
+        let previews: &[DialogPreview] = if showcase {
+            &[DialogPreview::Regular, DialogPreview::Instant]
+        } else {
+            &DialogStories::DEFAULT
+        };
+        for &preview in previews {
+            cx.update(|_, cx| {
+                page.update(cx, |story, cx| {
+                    story.active = Some(preview);
+                    cx.notify();
+                })
+            });
+            frame(cx, 0);
+            frame(cx, 180);
+            cx.simulate_keystrokes("escape");
+            frame(cx, 0);
+            cx.update(|_, cx| {
+                let story = page.read(cx);
+                assert!(story.active.is_none(), "{}", preview.label());
+                assert_eq!(
+                    story.closing.is_some(),
+                    preview != DialogPreview::Instant,
+                    "{}",
+                    preview.label()
+                );
+            });
+            frame(cx, 180);
+            cx.update(|_, cx| assert!(page.read(cx).closing.is_none(), "{}", preview.label()));
+        }
+    }
 }
