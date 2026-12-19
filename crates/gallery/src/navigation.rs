@@ -962,11 +962,25 @@ impl Gallery {
                     focus.focus(window, cx);
                 }
             }
-            ("left", TreeRow::Group(group)) => {
-                self.open_groups.remove(group);
-            }
-            ("right", TreeRow::Group(group)) => {
-                self.open_groups.insert(group);
+            ("left" | "right", TreeRow::Group(group)) => {
+                let expand = key.key == "right";
+                let changed = if expand {
+                    self.open_groups.insert(group)
+                } else {
+                    self.open_groups.remove(group)
+                };
+                if !changed {
+                    for section in sections::all()
+                        .iter()
+                        .filter(|item| item.group == group && !item.examples().is_empty())
+                    {
+                        if expand {
+                            self.open_examples.insert(section.id);
+                        } else {
+                            self.open_examples.remove(section.id);
+                        }
+                    }
+                }
             }
             (
                 "right",
@@ -1359,6 +1373,11 @@ impl Gallery {
                 })
             })
             .id("gallery-navigation")
+            .when(!results_visible, |entries| {
+                entries
+                    .role(gpui::Role::Tree)
+                    .aria_label("Component navigation")
+            })
             .when(results_visible, |entries| {
                 entries.role(gpui::Role::ListBox).aria_label(if recent {
                     "Recently opened"
@@ -1524,6 +1543,10 @@ impl Gallery {
             entries = entries.child(keyboard_focus_ring(
                 tree_row()
                     .id(group_id)
+                    .role(gpui::Role::TreeItem)
+                    .aria_label(group)
+                    .aria_level(1)
+                    .aria_expanded(open)
                     .when(focused && self.focused_row != focused_row, |row| {
                         row.child(reveal_tree_row(scroll))
                     })
@@ -1581,6 +1604,11 @@ impl Gallery {
                 entries = entries.child(keyboard_focus_ring(
                     tree_row()
                         .id(id)
+                        .role(gpui::Role::TreeItem)
+                        .aria_label(item.title)
+                        .aria_level(2)
+                        .aria_selected(active)
+                        .when(has_examples, |row| row.aria_expanded(examples_open))
                         .when(reveal, |row| row.child(reveal_tree_row(scroll)))
                         .track_focus(&focus.clone().tab_stop(true))
                         .pl(if has_examples { px(8.0) } else { px(22.0) })
@@ -1669,6 +1697,10 @@ impl Gallery {
                     entries = entries.child(keyboard_focus_ring(
                         tree_row()
                             .id(id)
+                            .role(gpui::Role::TreeItem)
+                            .aria_label(example.title)
+                            .aria_level(3)
+                            .aria_selected(active)
                             .when(reveal, |row| row.child(reveal_tree_row(scroll)))
                             .track_focus(&focus.clone().tab_stop(true))
                             .when(active, |row| row.debug_selector(|| "selected-story".into()))
@@ -1829,6 +1861,45 @@ mod tests {
         cx.simulate_resize(gpui::size(px(890.0), px(500.0)));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(gallery.read(cx).sidebar_scroll.offset().y, px(0.0)));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn tree_group_arrows_toggle_descendants_without_changing_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gravity_uikit::init);
+        cx.update(gravity_uikit::text_input::init);
+        let (gallery, cx) =
+            cx.add_window_view(|window, cx| Gallery::new(crate::Options::default(), window, cx));
+        cx.simulate_resize(gpui::size(px(1024.), px(600.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&gallery.read(cx).sidebar_focus.clone(), cx));
+        cx.simulate_keystrokes("left left down");
+        for (key, open, children) in [
+            ("right", true, false),
+            ("right", true, true),
+            ("left", false, true),
+            ("left", false, false),
+            ("right", true, false),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let page = gallery.read(cx);
+                assert!(matches!(page.focused_row, Some(TreeRow::Group("Inputs"))));
+                assert_eq!(page.selected, "overview");
+                assert_eq!(page.open_groups.contains("Inputs"), open);
+                assert_eq!(page.open_examples.contains("button"), children);
+                assert_eq!(page.open_examples.contains("text_input"), children);
+                assert!(!page.open_examples.contains("colors"));
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains(r#""role": "Tree""#));
+                assert!(tree.contains(r#""role": "TreeItem""#));
+                assert_eq!(tree.contains(r#""label": "Pin""#), open && children);
+            });
+        }
     }
 
     #[cfg(debug_assertions)]
