@@ -27,40 +27,56 @@ const STORY_TEXT: &str = "Clipboard text from `<ClipboardButton/>`";
 
 pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoElement {
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
-    let row = indicator_story_row(rtl);
-    let button = |key: &str| {
-        ClipboardButton::new(format!("clipboard-story-{key}"), STORY_TEXT).automatic_feedback()
-    };
     match id {
-        "default" => row.child(button("default")),
-        "size" => row.children(
-            [
-                ("xs", ButtonSize::Xs),
-                ("s", ButtonSize::S),
-                ("m", ButtonSize::M),
-                ("l", ButtonSize::L),
-                ("xl", ButtonSize::Xl),
-            ]
-            .map(|(name, size)| {
-                indicator_story_item(format!("Size {name}"), button(name).size(size), rtl)
-            }),
-        ),
-        "with-custom-icon-position" => {
-            let labeled = |key| button(key).size(ButtonSize::Xs).label("Copy");
-            row.child(indicator_story_item("start", labeled("start"), rtl))
-                .child(indicator_story_item(
-                    "end",
-                    labeled("end").icon_position(ClipboardIconPosition::End),
-                    rtl,
-                ))
-                .child(indicator_story_item(
-                    "custom",
-                    labeled("custom").icon(Icon::new(IconName::Gear).size_16()),
-                    rtl,
-                ))
-        }
+        "default" => default_button(rtl),
+        "size" => button_sizes(rtl),
+        "with-custom-icon-position" => icon_positions(rtl),
         _ => unreachable!(),
     }
+}
+
+fn default_button(rtl: bool) -> gpui::Div {
+    indicator_story_row(rtl)
+        .child(ClipboardButton::new("clipboard-story-default", STORY_TEXT).automatic_feedback())
+}
+
+fn button_sizes(rtl: bool) -> gpui::Div {
+    indicator_story_row(rtl).children(
+        [
+            ("xs", ButtonSize::Xs),
+            ("s", ButtonSize::S),
+            ("m", ButtonSize::M),
+            ("l", ButtonSize::L),
+            ("xl", ButtonSize::Xl),
+        ]
+        .map(|(name, size)| {
+            let button = ClipboardButton::new(format!("clipboard-story-{name}"), STORY_TEXT)
+                .automatic_feedback()
+                .size(size);
+            indicator_story_item(format!("Size {name}"), button, rtl)
+        }),
+    )
+}
+
+fn icon_positions(rtl: bool) -> gpui::Div {
+    let labeled = |key: &str| {
+        ClipboardButton::new(format!("clipboard-story-{key}"), STORY_TEXT)
+            .automatic_feedback()
+            .size(ButtonSize::Xs)
+            .label("Copy")
+    };
+    indicator_story_row(rtl)
+        .child(indicator_story_item("start", labeled("start"), rtl))
+        .child(indicator_story_item(
+            "end",
+            labeled("end").icon_position(ClipboardIconPosition::End),
+            rtl,
+        ))
+        .child(indicator_story_item(
+            "custom",
+            labeled("custom").icon(Icon::new(IconName::Gear).size_16()),
+            rtl,
+        ))
 }
 
 const DEMO_TEXT: &str = "Clipboard text from Gravity UI";

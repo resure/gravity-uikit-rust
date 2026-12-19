@@ -274,6 +274,7 @@ impl RenderOnce for ClipboardButton {
 
         let icon = icon.unwrap_or_else(|| Self::icon_for(status).into());
         let mut button = Button::new(id.clone())
+            .accessibility_label(tooltip_initial.clone())
             .view(view)
             .size(size)
             .disabled(disabled)
@@ -351,6 +352,54 @@ mod tests {
             ClipboardButton::icon_for(CopyToClipboardStatus::Error),
             IconName::CopyXmark
         );
+    }
+
+    #[gpui::test]
+    fn keyboard_copy_restarts_feedback_and_keeps_the_action_name(cx: &mut gpui::TestAppContext) {
+        struct Toolbar;
+        impl gpui::Render for Toolbar {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .child(
+                        ClipboardButton::new("copy-link", "example.org")
+                            .tooltip_text("Copy link")
+                            .tooltip_success_text("Link copied")
+                            .automatic_feedback(),
+                    )
+                    .child(ClipboardButton::new("copy", "other").has_tooltip(false))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Toolbar);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        assert!(tree(cx).contains(r#""label": "Copy""#));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(800));
+            let feedback = tree(cx);
+            assert!(feedback.contains(r#""label": "Link copied""#), "{feedback}");
+            assert!(feedback.contains(r#""label": "Copy link""#));
+            assert_eq!(
+                cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                    .as_deref(),
+                Some("example.org")
+            );
+        }
+        cx.executor().advance_clock(Duration::from_millis(401));
+        assert!(!tree(cx).contains(r#""role": "Tooltip""#));
     }
 
     #[test]

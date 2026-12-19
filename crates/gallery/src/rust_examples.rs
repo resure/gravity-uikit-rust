@@ -241,7 +241,14 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("button", _) => example_file!("button", Some("impl Render for ButtonDemo"), "render"),
         ("card", _) => example_file!("card", function),
         ("checkbox", _) => example_file!("checkbox", indicator_function),
-        ("clipboard_button", _) => example_file!("clipboard_button", function),
+        ("clipboard_button", Some("default")) => {
+            example_file!("clipboard_button", "default_button")
+        }
+        ("clipboard_button", Some("size")) => example_file!("clipboard_button", "button_sizes"),
+        ("clipboard_button", Some("with-custom-icon-position")) => {
+            example_file!("clipboard_button", "icon_positions")
+        }
+        ("clipboard_button", None) => example_file!("clipboard_button", "section"),
         ("clipboard_icon", _) => example_file!("clipboard_icon", "example"),
         ("col", _) => example_file!("layout_stories", "col"),
         ("collapse_children", _) => example_file!("collapse_children", "example"),
@@ -530,6 +537,35 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn clipboard_stories_show_the_active_button_configuration() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("clipboard_button") {
+            let snippet = source("clipboard_button", Some(story.id)).unwrap();
+            assert!(lines.insert(snippet.line), "{}", story.id);
+            assert!(snippet.entry.contains("ClipboardButton::new("));
+            assert!(snippet.entry.contains(".automatic_feedback()"));
+            assert!(!snippet.entry.contains("match id"));
+            match story.id {
+                "default" => assert!(!snippet.entry.contains(".size(")),
+                "size" => {
+                    for size in ["Xs", "S", "M", "L", "Xl"] {
+                        assert!(snippet.entry.contains(&format!("ButtonSize::{size}")));
+                    }
+                }
+                "with-custom-icon-position" => {
+                    assert!(
+                        snippet
+                            .entry
+                            .contains(".icon_position(ClipboardIconPosition::End)")
+                    );
+                    assert!(snippet.entry.contains("IconName::Gear"));
+                }
+                _ => panic!("missing clipboard example {}", story.id),
+            }
+        }
     }
 
     #[test]
