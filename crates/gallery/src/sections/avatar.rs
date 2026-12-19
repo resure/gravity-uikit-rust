@@ -80,126 +80,151 @@ pub(super) fn showcase(
 }
 
 pub fn example(id: &'static str, _: &mut Window, cx: &mut App) -> impl IntoElement {
-    let theme = cx.theme();
     let rtl = direction(cx).is_rtl();
     let wrap = v_flex().w_full().gap(spacing::X9).when_else(
         rtl,
         |row| row.items_end(),
         |row| row.items_start(),
     );
+    let avatar = match id {
+        "image" => image_avatar(),
+        "image-src-set" => density_avatar(),
+        "image-fallback" => fallback_avatar(),
+        "icon" => icon_avatar(),
+        "text" => text_avatar(),
+        "text-initials" => initials_avatar(),
+        "with-border" => bordered_avatar(cx),
+        "avatar-showcase" => return avatar_showcase(wrap, rtl, cx),
+        _ => unreachable!(),
+    };
+    wrap.child(avatar)
+}
+
+fn image_avatar() -> Avatar {
+    Avatar::img_url(STORY_IMAGE).accessible_image("image", "Sample avatar")
+}
+
+fn density_avatar() -> Avatar {
+    Avatar::img_url(STORY_IMAGE_1X)
+        .source_set([(2.0, STORY_IMAGE)])
+        .size(AvatarSize::Xl)
+        .accessible_image("image-src-set", "Sample avatar")
+}
+
+fn fallback_avatar() -> Avatar {
+    Avatar::img_url("random_link")
+        .fallback_image(STORY_IMAGE)
+        .accessible_image("image-fallback", "Fallback demonstration")
+}
+
+fn icon_avatar() -> Avatar {
+    Avatar::icon(IconName::FaceRobot)
+        .theme(AvatarTheme::Brand)
+        .accessible_image("icon", "Icon")
+}
+
+fn text_avatar() -> Avatar {
+    Avatar::text("UI")
+        .theme(AvatarTheme::Brand)
+        .accessible_image("text", "UI")
+}
+
+fn initials_avatar() -> Avatar {
+    Avatar::text("Charles Darwin")
+        .theme(AvatarTheme::Brand)
+        .accessible_image("text-initials", "CD")
+}
+
+fn bordered_avatar(cx: &App) -> Avatar {
+    Avatar::img_url(STORY_IMAGE)
+        .border_color(cx.theme().color.line_misc)
+        .accessible_image("with-border", "Image with border")
+}
+
+fn avatar_showcase(wrap: Div, rtl: bool, cx: &App) -> Div {
+    let theme = cx.theme();
     let image = || Avatar::img_url(STORY_IMAGE);
     let icon = || Avatar::icon(IconName::FaceRobot);
     let text = || Avatar::text("Charles Darwin");
     let border = theme.color.line_misc;
-
-    let (avatar, label) = match id {
-        "image" => (image(), "Sample avatar"),
-        "image-src-set" => (
-            Avatar::img_url(STORY_IMAGE_1X)
-                .source_set([(2.0, STORY_IMAGE)])
-                .size(AvatarSize::Xl),
-            "Sample avatar",
+    let colored_icon = icon()
+        .background_color(theme.color.base_brand)
+        .text_color(theme.color.text_brand_contrast);
+    let colored_text = text()
+        .background_color(theme.color.base_generic_medium)
+        .text_color(theme.color.text_primary);
+    let examples = [
+        ("Image", image()),
+        ("Icon", colored_icon),
+        ("Text", colored_text.clone()),
+        ("Square", colored_text.shape(AvatarShape::Square)),
+    ];
+    let variants = [
+        (
+            "normal / filled icon",
+            AvatarTheme::Normal,
+            AvatarView::Filled,
         ),
-        "image-fallback" => (
-            Avatar::img_url("random_link").fallback_image(STORY_IMAGE),
-            "Fallback demonstration",
+        (
+            "brand / filled icon",
+            AvatarTheme::Brand,
+            AvatarView::Filled,
         ),
-        "icon" => (icon().theme(AvatarTheme::Brand), "Icon"),
-        "text" => (Avatar::text("UI").theme(AvatarTheme::Brand), "UI"),
-        "text-initials" => (text().theme(AvatarTheme::Brand), "CD"),
-        "with-border" => (image().border_color(border), "Image with border"),
-        "avatar-showcase" => {
-            let colored_icon = icon()
-                .background_color(theme.color.base_brand)
-                .text_color(theme.color.text_brand_contrast);
-            let colored_text = text()
-                .background_color(theme.color.base_generic_medium)
-                .text_color(theme.color.text_primary);
-            let examples = [
-                ("Image", image()),
-                ("Icon", colored_icon),
-                ("Text", colored_text.clone()),
-                ("Square", colored_text.shape(AvatarShape::Square)),
-            ];
-            let variants = [
+        (
+            "normal / outlined icon",
+            AvatarTheme::Normal,
+            AvatarView::Outlined,
+        ),
+        (
+            "brand / outlined icon",
+            AvatarTheme::Brand,
+            AvatarView::Outlined,
+        ),
+    ];
+    wrap.children(examples.map(|(caption, avatar)| {
+        let items = [false, true].into_iter().flat_map(|bordered| {
+            let avatar = avatar.clone();
+            AvatarSize::ALL.map(move |size| {
+                let mut avatar = avatar.clone().size(size);
+                if bordered {
+                    avatar = avatar.border_color(border);
+                }
+                let suffix = if bordered { " and border" } else { "" };
+                let label: gpui::SharedString = format!(
+                    "{caption} avatar with {} size{suffix}",
+                    size.name().to_uppercase()
+                )
+                .into();
                 (
-                    "normal / filled icon",
-                    AvatarTheme::Normal,
-                    AvatarView::Filled,
-                ),
-                (
-                    "brand / filled icon",
-                    AvatarTheme::Brand,
-                    AvatarView::Filled,
-                ),
-                (
-                    "normal / outlined icon",
-                    AvatarTheme::Normal,
-                    AvatarView::Outlined,
-                ),
-                (
-                    "brand / outlined icon",
-                    AvatarTheme::Brand,
-                    AvatarView::Outlined,
-                ),
-            ];
-            return wrap
-                .children(examples.map(|(caption, avatar)| {
-                    let items = [false, true].into_iter().flat_map(|bordered| {
-                        let avatar = avatar.clone();
-                        AvatarSize::ALL.map(move |size| {
-                            let mut avatar = avatar.clone().size(size);
-                            if bordered {
-                                avatar = avatar.border_color(border);
-                            }
-                            let suffix = if bordered { " and border" } else { "" };
-                            let label: gpui::SharedString = format!(
-                                "{caption} avatar with {} size{suffix}",
-                                size.name().to_uppercase()
-                            )
-                            .into();
-                            (
-                                size.name(),
-                                avatar
-                                    .accessible_image(gpui::ElementId::Name(label.clone()), label),
-                            )
-                        })
-                    });
-                    showcase(caption, items, rtl)
-                }))
-                .children(
-                    [("Theme / view icon", icon()), ("Theme / view text", text())].map(
-                        |(caption, avatar)| {
-                            showcase(
-                                caption,
-                                variants.map(|(label, theme, view)| {
-                                    (
-                                        label,
-                                        avatar
-                                            .clone()
-                                            .theme(theme)
-                                            .view(view)
-                                            .size(AvatarSize::L)
-                                            .accessible_image(
-                                                gpui::ElementId::Name(
-                                                    format!("{caption}-{label}").into(),
-                                                ),
-                                                format!(
-                                                    "{caption}, {}",
-                                                    label.trim_end_matches(" icon")
-                                                ),
-                                            ),
-                                    )
-                                }),
-                                rtl,
-                            )
-                        },
-                    ),
-                );
-        }
-        _ => unreachable!(),
-    };
-    wrap.child(avatar.accessible_image(id, label))
+                    size.name(),
+                    avatar.accessible_image(gpui::ElementId::Name(label.clone()), label),
+                )
+            })
+        });
+        showcase(caption, items, rtl)
+    }))
+    .children(
+        [("Theme / view icon", icon()), ("Theme / view text", text())].map(|(caption, avatar)| {
+            showcase(
+                caption,
+                variants.map(|(label, theme, view)| {
+                    (
+                        label,
+                        avatar
+                            .clone()
+                            .theme(theme)
+                            .view(view)
+                            .size(AvatarSize::L)
+                            .accessible_image(
+                                gpui::ElementId::Name(format!("{caption}-{label}").into()),
+                                format!("{caption}, {}", label.trim_end_matches(" icon")),
+                            ),
+                    )
+                }),
+                rtl,
+            )
+        }),
+    )
 }
 
 pub(super) const PORTRAIT_DATA_URL: &str = concat!(

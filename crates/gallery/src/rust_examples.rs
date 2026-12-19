@@ -218,7 +218,21 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("alert", _) => example_file!("alert", function),
         ("arrow_toggle", _) => example_file!("arrow_toggle", function),
         ("async_action", _) => render_example!("async_action", AsyncActionDemo),
-        ("avatar", _) => example_file!("avatar", function),
+        ("avatar", Some(story)) => {
+            let function = match story {
+                "image" => "image_avatar",
+                "image-src-set" => "density_avatar",
+                "image-fallback" => "fallback_avatar",
+                "icon" => "icon_avatar",
+                "text" => "text_avatar",
+                "text-initials" => "initials_avatar",
+                "with-border" => "bordered_avatar",
+                "avatar-showcase" => "avatar_showcase",
+                _ => return None,
+            };
+            example_file!("avatar", function)
+        }
+        ("avatar", None) => example_file!("avatar", "section"),
         ("avatar_stack", Some(_)) => example_file!("avatar_stack", "example"),
         ("avatar_stack", None) => render_example!("avatar_stack", AvatarStackDemo),
         ("branding_example", _) => render_example!("branding_example", BrandingExample),
@@ -569,6 +583,28 @@ mod tests {
             assert!(snippet.entry.contains(setting), "{story} missing {setting}");
         }
         assert_eq!(entries.len(), sections::examples("sheet").len());
+    }
+
+    #[test]
+    fn avatar_stories_show_their_own_configuration() {
+        let mut lines = std::collections::HashSet::new();
+        for story in sections::examples("avatar") {
+            let snippet = source("avatar", Some(story.id)).unwrap();
+            assert!(lines.insert(snippet.line), "{}", story.id);
+            let setting = match story.id {
+                "image" => "Avatar::img_url(STORY_IMAGE)",
+                "image-src-set" => ".source_set([(2.0, STORY_IMAGE)])",
+                "image-fallback" => ".fallback_image(STORY_IMAGE)",
+                "icon" => "IconName::FaceRobot",
+                "text" => r#"Avatar::text("UI")"#,
+                "text-initials" => r#"Avatar::text("Charles Darwin")"#,
+                "with-border" => ".border_color(",
+                "avatar-showcase" => "AvatarSize::ALL",
+                _ => panic!("missing avatar example {}", story.id),
+            };
+            assert!(snippet.entry.contains(setting), "{}", story.id);
+            assert!(snippet.entry.contains(".accessible_image("));
+        }
     }
 
     #[test]
