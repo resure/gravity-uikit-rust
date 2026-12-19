@@ -818,6 +818,7 @@ impl Menu {
         let mut first_row = true;
         let mut previous_group = false;
         let mut row_focus = inline_rows.iter();
+        let mut keys = level.into_iter().flat_map(|level| level.rows.iter());
         let mut render_row = |item: MenuItem| {
             let focus = if focusable && !item.disabled {
                 row_focus
@@ -826,8 +827,17 @@ impl Menu {
             } else {
                 None
             };
+            let bounds = if item.disabled {
+                None
+            } else {
+                keys.next().map(|key| {
+                    debug_assert_eq!(key.id, item.id);
+                    key.bounds.clone()
+                })
+            };
             render_menu_item(
                 item,
+                bounds,
                 size,
                 &selected,
                 &highlighted,
@@ -955,6 +965,7 @@ impl RenderOnce for Menu {
 #[allow(clippy::too_many_arguments)]
 fn render_menu_item(
     item: MenuItem,
+    bounds: Option<MenuBounds>,
     size: MenuSize,
     selected: &Option<SharedString>,
     highlighted: &Option<SharedString>,
@@ -1220,38 +1231,29 @@ fn render_menu_item(
         row = row.cursor_default();
     }
 
-    if let Some(level) = level {
-        let row_id = item_id.clone();
-        let bounds = level
-            .rows
-            .iter()
-            .find(|row| row.id == row_id)
-            .map(|row| row.bounds.clone());
-        if let Some(bounds) = bounds {
-            row = row.relative().child(
-                canvas(
-                    move |frame, window, _| {
-                        bounds.set(
-                            frame
-                                .intersects(&window.content_mask().bounds)
-                                .then_some(frame),
-                        );
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
-            if enabled {
-                let level = level.pointer.clone();
-                row = row.on_hover(move |hovered, window, cx| {
-                    level.hover(&row_id, has_submenu, *hovered, window, cx);
-                    if let Some(handler) = &on_highlight {
-                        handler(hovered.then(|| row_id.clone()), window, cx);
-                    }
-                });
+    if let (Some(level), Some(bounds)) = (level, bounds) {
+        let row_id = item_id;
+        row = row.relative().child(
+            canvas(
+                move |frame, window, _| {
+                    bounds.set(
+                        frame
+                            .intersects(&window.content_mask().bounds)
+                            .then_some(frame),
+                    );
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+        let level = level.pointer.clone();
+        row = row.on_hover(move |hovered, window, cx| {
+            level.hover(&row_id, has_submenu, *hovered, window, cx);
+            if let Some(handler) = &on_highlight {
+                handler(hovered.then(|| row_id.clone()), window, cx);
             }
-        }
+        });
     }
 
     row.a11y_disabled(disabled).into_any_element()
@@ -1706,6 +1708,18 @@ struct MenuLevel {
     branch: Option<SharedString>,
     pointer_highlighted: bool,
     scroll: ScrollHandle,
+}
+
+#[derive(IntoElement)]
+struct DropdownList {
+    menu: Menu,
+    level: MenuLevel,
+}
+
+impl RenderOnce for DropdownList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.menu.render_menu(Some(&self.level), None, window, cx)
+    }
 }
 
 struct MenuKeyLevel {
@@ -2321,7 +2335,10 @@ impl RenderOnce for DropdownMenu {
             current.width = current.width.map(|width| width.min(max_panel_size.width));
             let limit = current.max_height.unwrap_or(max_panel_size.height);
             current.max_height = Some(limit.min(max_panel_size.height));
-            let list = current.render_menu(Some(&level), None, window, cx);
+            let list = DropdownList {
+                menu: current,
+                level,
+            };
             if let Some(layer) = incoming.take() {
                 let active_path = path[..depth].to_vec();
                 let progress = overlay_progress(
@@ -2336,7 +2353,7 @@ impl RenderOnce for DropdownMenu {
                 panels.push(SubmenuPanel {
                     path: active_path,
                     layer,
-                    scroll: level.scroll.clone(),
+                    scroll: list.level.scroll.clone(),
                     progress,
                     element: v_flex()
                         .id(ElementId::Name(format!("{id}-submenu-{depth}").into()))
@@ -2350,7 +2367,7 @@ impl RenderOnce for DropdownMenu {
                         .into_any_element(),
                 });
             } else {
-                root = Some(list);
+                root = Some(list.into_any_element());
             }
             let Some((_, child, layer)) = next else {
                 break;
@@ -2804,6 +2821,78 @@ mod tests {
         let long = cx.debug_bounds("menu-row-long-0").unwrap();
         assert_eq!(short.size.width, long.size.width);
         assert_eq!(short.left(), long.left());
+    }
+
+    #[gpui::test]
+    fn closed_dropdown_defers_custom_row_content(cx: &mut gpui::TestAppContext) {
+        struct Page(Rc<Cell<usize>>);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let builds = self.0.clone();
+                DropdownMenu::new("actions")
+                    .trigger_button(MenuTrigger::new("more"))
+                    .item(
+                        MenuItem::new("copy", "Copy").content_with_highlight(move |_| {
+                            builds.set(builds.get() + 1);
+                            div().child("Copy")
+                        }),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let builds = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Page(builds.clone()));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        assert_eq!(builds.get(), 0);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(builds.get() > 0);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.executor().advance_clock(TRANSITION_DURATION);
+        builds.set(0);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(builds.get(), 0);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    #[ignore]
+    fn benchmark_menu_render(cx: &mut gpui::TestAppContext) {
+        struct Page(usize, bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                DropdownMenu::new("actions")
+                    .trigger_button(MenuTrigger::new("more"))
+                    .width(px(220.))
+                    .max_height(px(200.))
+                    .open(self.1)
+                    .items((0..self.0).map(|index| {
+                        MenuItem::new(format!("id-{index}"), format!("Item {index}"))
+                            .disabled(index % 10 == 0)
+                    }))
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        for (count, open) in [(100, true), (1000, true), (1000, false)] {
+            let (_, cx) = cx.add_window_view(|_, _| Page(count, open));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("menu-row-id-1").is_some(), open);
+            let mut times = Vec::new();
+            for _ in 0..15 {
+                let now = std::time::Instant::now();
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                times.push(now.elapsed());
+            }
+            times.sort();
+            eprintln!("{count} rows open={open} median {:?}", times[7]);
+        }
     }
 
     #[gpui::test]
