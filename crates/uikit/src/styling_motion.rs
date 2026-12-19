@@ -1,6 +1,26 @@
 use std::time::{Duration, Instant};
 
-use gpui::{Bounds, Hsla, Pixels, Rgba, point, size};
+use gpui::{Bounds, Hsla, ParentElement, Pixels, Rgba, Styled, Window, canvas, point, size};
+
+pub(crate) fn request_visible_frame(bounds: Bounds<Pixels>, window: &mut Window) {
+    if bounds.size.width > Pixels::ZERO
+        && bounds.size.height > Pixels::ZERO
+        && bounds.intersects(&window.content_mask().bounds)
+    {
+        window.request_animation_frame();
+    }
+}
+
+pub(crate) fn animate_visible<T: ParentElement>(element: T) -> T {
+    element.child(
+        canvas(
+            |bounds, window, _| request_visible_frame(bounds, window),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
 
 pub(crate) fn scale_from_center(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     let width = bounds.size.width * scale;
@@ -142,6 +162,52 @@ pub(crate) fn mix_color(from: Hsla, to: Hsla, progress: f32) -> Hsla {
 mod tests {
     use super::*;
     use crate::components::overlay::OverlayEasing;
+
+    #[gpui::test]
+    fn clipped_controls_only_request_frames_when_visible(cx: &mut gpui::TestAppContext) {
+        use gpui::{Window, div, prelude::*, px};
+        struct Page(gpui::ScrollHandle, bool);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .id("page")
+                    .h(px(80.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(
+                        div()
+                            .pl(px(40.))
+                            .h(px(400.))
+                            .flex()
+                            .items_start()
+                            .child(crate::Checkbox::new("check").checked(self.1))
+                            .child(crate::Radio::new("radio").checked(self.1))
+                            .child(
+                                crate::Button::new("button")
+                                    .label("Toggle")
+                                    .selected(self.1),
+                            ),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let (page, cx) = cx.add_window_view(|_, _| Page(scroll.clone(), false));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        for (offset, visible) in [(-180., false), (0., true)] {
+            scroll.set_offset(point(px(0.), px(offset)));
+            cx.update(|_, cx| {
+                page.update(cx, |page, cx| {
+                    page.1 = !page.1;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let frames = cx.update(|window, cx| window.simulate_next_frame(cx));
+            assert_eq!(frames > 0, visible, "{frames} callbacks at {offset}");
+        }
+    }
 
     #[test]
     fn label_color_timing_matches_gravity_at_quarter_frames() {

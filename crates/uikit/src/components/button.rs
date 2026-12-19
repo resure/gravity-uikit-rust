@@ -1225,9 +1225,6 @@ impl RenderOnce for Button {
                     background_moving || text_moving || motion.release.is_some(),
                 )
             });
-        if animating {
-            window.request_animation_frame();
-        }
         let border_style = if overrides.dotted_border_width.is_some() {
             ButtonBorderStyle::Dotted
         } else {
@@ -1289,6 +1286,7 @@ impl RenderOnce for Button {
         });
         let mut root = div()
             .id(element_id)
+            .when(animating, crate::styling::animate_visible)
             .role(if href.is_some() {
                 gpui::Role::Link
             } else {

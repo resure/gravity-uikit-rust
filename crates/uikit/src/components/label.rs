@@ -683,45 +683,45 @@ impl RenderOnce for Label {
         });
 
         let transparent = Hsla::transparent_black();
-        let (background, addon_background) =
-            state.as_ref().map_or((background, transparent), |state| {
-                let animate = !prefers_reduced_motion(cx);
-                state.update(cx, |state, _| {
-                    let now = Instant::now();
-                    let duration = Duration::from_millis(150);
-                    let highlight_root = is_interactive
-                        && if state.addon_hovered {
-                            !addon_highlight
+        let (background, addon_background, moving) =
+            state
+                .as_ref()
+                .map_or((background, transparent, false), |state| {
+                    let animate = !prefers_reduced_motion(cx);
+                    state.update(cx, |state, _| {
+                        let now = Instant::now();
+                        let duration = Duration::from_millis(150);
+                        let highlight_root = is_interactive
+                            && if state.addon_hovered {
+                                !addon_highlight
+                            } else {
+                                state.hovered
+                            };
+                        let root_color = if highlight_root {
+                            background_hover
                         } else {
-                            state.hovered
+                            background
                         };
-                    let root_color = if highlight_root {
-                        background_hover
-                    } else {
-                        background
-                    };
-                    let addon_color = if state.addon_hovered && addon_highlight {
-                        background_hover
-                    } else {
-                        transparent
-                    };
-                    let ease = |progress| OverlayEasing::EaseInOut.at(progress);
-                    let (root_color, root_moving) = state
-                        .background
-                        .color_eased(root_color, now, duration, animate, ease);
-                    let (addon_color, addon_moving) =
-                        state
-                            .addon
-                            .color_eased(addon_color, now, duration, animate, ease);
-                    if root_moving || addon_moving {
-                        window.request_animation_frame();
-                    }
-                    (root_color, addon_color)
-                })
-            });
+                        let addon_color = if state.addon_hovered && addon_highlight {
+                            background_hover
+                        } else {
+                            transparent
+                        };
+                        let ease = |progress| OverlayEasing::EaseInOut.at(progress);
+                        let (root_color, root_moving) = state
+                            .background
+                            .color_eased(root_color, now, duration, animate, ease);
+                        let (addon_color, addon_moving) =
+                            state
+                                .addon
+                                .color_eased(addon_color, now, duration, animate, ease);
+                        (root_color, addon_color, root_moving || addon_moving)
+                    })
+                });
 
         let mut root = div()
             .id(ElementId::Name(id.clone()))
+            .when(moving, crate::styling::animate_visible)
             .relative()
             .flex()
             .items_center()
@@ -908,9 +908,7 @@ impl RenderOnce for Label {
                     state.addon_scale(focus.is_focused(window), Instant::now())
                 });
                 scale = pressed_scale;
-                if moving {
-                    window.request_animation_frame();
-                }
+                addon = addon.when(moving, crate::styling::animate_visible);
                 addon = keyboard_focus_ring_scaled(
                     addon
                         .block_mouse_except_scroll()

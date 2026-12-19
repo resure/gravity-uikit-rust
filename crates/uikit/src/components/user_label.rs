@@ -287,7 +287,7 @@ impl RenderOnce for UserLabel {
             |_, _| LabelMotion::default(),
         );
         let animate = !prefers_reduced_motion(cx);
-        let (background, border, close_color) = motion.update(cx, |motion, _| {
+        let (background, border, close_color, moving) = motion.update(cx, |motion, _| {
             let now = Instant::now();
             let duration = Duration::from_millis(100);
             let ease = |progress| OverlayEasing::EaseInOut.at(progress);
@@ -317,10 +317,12 @@ impl RenderOnce for UserLabel {
                 motion
                     .close
                     .color_eased(close.into(), now, duration, animate, ease);
-            if background_moving || border_moving || close_moving {
-                window.request_animation_frame();
-            }
-            (background, border, close)
+            (
+                background,
+                border,
+                close,
+                background_moving || border_moving || close_moving,
+            )
         });
 
         // The avatar: the custom one, the envelope for `email`, initials derived from the text
@@ -347,6 +349,7 @@ impl RenderOnce for UserLabel {
 
         let mut root = div()
             .id(ElementId::Name(id))
+            .when(moving, crate::styling::animate_visible)
             .relative()
             .flex()
             .when(rtl, |root| root.flex_row_reverse())

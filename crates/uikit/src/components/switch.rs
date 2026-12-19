@@ -344,21 +344,9 @@ impl RenderOnce for Switch {
             .h(track_height)
             .rounded(size.radius())
             .bg(track_color);
-        if moving {
-            track = track.child(
-                canvas(
-                    |bounds, window, _| {
-                        if bounds.intersects(&window.content_mask().bounds) {
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
-        track = track.child(thumb);
+        track = track
+            .when(moving, crate::styling::animate_visible)
+            .child(thumb);
         if enabled {
             track = keyboard_focus_ring(
                 track,

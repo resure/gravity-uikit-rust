@@ -541,11 +541,8 @@ impl RenderOnce for Progress {
                 canvas(
                     move |bounds, window, _| {
                         measure.set(bounds);
-                        if moving
-                            && bounds.size.width > Pixels::ZERO
-                            && bounds.intersects(&window.content_mask().bounds)
-                        {
-                            window.request_animation_frame();
+                        if moving {
+                            crate::styling::request_visible_frame(bounds, window);
                         }
                     },
                     |_, _, _, _| {},

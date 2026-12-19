@@ -364,9 +364,6 @@ impl RenderOnce for Checkbox {
             };
             motion.sample(target, selected, Instant::now())
         });
-        if moving {
-            window.request_animation_frame();
-        }
 
         let group_name: SharedString = format!("checkbox-{id}").into();
         let theme = cx.theme();
@@ -374,6 +371,7 @@ impl RenderOnce for Checkbox {
         // The indicator (`.g-checkbox__indicator`): a 4px-radius box that is transparent with a
         // 1px `line-generic-accent` border, or brand-filled when checked/indeterminate.
         let mut indicator = div()
+            .when(moving, crate::styling::animate_visible)
             .flex()
             .flex_row()
             .flex_shrink_0()

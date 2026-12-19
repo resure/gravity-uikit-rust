@@ -16,7 +16,9 @@ pub(crate) use focus::{
     ClickHandler, FocusReveal, keyboard_focus_ring_scaled, on_activation, pointer_focus,
 };
 pub use focus::{keyboard_focus_ring, keyboard_focus_visible};
-pub(crate) use motion::{ColorMotion, Tween, mix_color, scale_from_center};
+pub(crate) use motion::{
+    ColorMotion, Tween, animate_visible, mix_color, request_visible_frame, scale_from_center,
+};
 
 /// A vertical flex container.
 pub fn v_flex() -> Div {

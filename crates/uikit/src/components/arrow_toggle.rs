@@ -41,12 +41,16 @@ pub(crate) fn animated_expand_chevron(
             window,
             cx,
         );
-    chevron(size, angle)
+    chevron(size, angle, false)
 }
 
-fn chevron(size: Pixels, angle: f32) -> Canvas<()> {
+fn chevron(size: Pixels, angle: f32, moving: bool) -> Canvas<()> {
     canvas(
-        |_, _, _| (),
+        move |bounds, window, _| {
+            if moving {
+                crate::styling::request_visible_frame(bounds, window);
+            }
+        },
         move |bounds: Bounds<Pixels>, (), window, cx| {
             let center = bounds.center().scale(window.scale_factor());
             let transform = TransformationMatrix::unit()
@@ -246,25 +250,21 @@ impl Default for ArrowToggle {
 
 impl RenderOnce for ArrowToggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let angle = if let Some(id) = self.id {
+        let (angle, moving) = if let Some(id) = self.id {
             let now = Instant::now();
             let motion = window.use_keyed_state(
                 ElementId::Name(format!("{id}-arrow-toggle").into()),
                 cx,
                 |_, _| ChevronMotion::settled(self.direction, now),
             );
-            let (angle, moving) = motion.update(cx, |motion, _| {
+            motion.update(cx, |motion, _| {
                 motion.retarget(self.direction, now, self.duration);
                 motion.sample(now)
-            });
-            if moving {
-                window.request_animation_frame();
-            }
-            angle
+            })
         } else {
-            self.direction.angle()
+            (self.direction.angle(), false)
         };
-        chevron(self.size, angle)
+        chevron(self.size, angle, moving)
     }
 }
 

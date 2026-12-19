@@ -1848,9 +1848,6 @@ impl RenderOnce for Select {
                 state.trigger_motion.is_transitioning(),
             )
         });
-        if moving {
-            window.request_animation_frame();
-        }
 
         let control_metrics = size.control_variant().metrics(&theme);
         let text_end_padding = (size.padding_inline() - px(1.0)) * scale;
@@ -2373,6 +2370,9 @@ impl RenderOnce for Select {
         control = control.child(
             canvas(
                 move |bounds, window, cx| {
+                    if moving {
+                        crate::styling::request_visible_frame(bounds, window);
+                    }
                     if trigger_bounds.replace(bounds) != bounds && open {
                         window.defer(cx, |window, _| window.refresh());
                     }

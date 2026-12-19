@@ -458,9 +458,6 @@ impl RenderOnce for SegmentedRadioGroup {
                     reveal,
                 )
             });
-            if moving {
-                window.request_animation_frame();
-            }
 
             let corners = CornerRadii {
                 top_left: if left { radius } else { px(0.0) },
@@ -512,6 +509,9 @@ impl RenderOnce for SegmentedRadioGroup {
                 .child(
                     canvas(
                         move |bounds, window, _| {
+                            if moving {
+                                crate::styling::request_visible_frame(bounds, window);
+                            }
                             if reveal {
                                 window.request_autoscroll(bounds);
                             }

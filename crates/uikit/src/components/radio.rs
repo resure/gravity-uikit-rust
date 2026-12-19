@@ -294,12 +294,10 @@ impl RenderOnce for Radio {
                     || motion.scale.is_transitioning(),
             )
         });
-        if moving {
-            window.request_animation_frame();
-        }
 
         let theme = cx.theme();
         let mut indicator = div()
+            .when(moving, crate::styling::animate_visible)
             .flex()
             .flex_row()
             .flex_shrink_0()
