@@ -606,15 +606,20 @@ impl ModalStories {
 
 impl Render for ModalStories {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut content = v_flex().items_center().gap(spacing::X3);
+        let mut content = v_flex().max_w_full().items_center().gap(spacing::X3);
         for preview in Self::ALL {
             content = content.child(
                 Button::new(preview.label())
+                    .max_width_full()
                     .label(preview.label())
+                    .tooltip(move |window, cx| {
+                        gravity_uikit::Tooltip::new(preview.label()).build(window, cx)
+                    })
                     .on_click(cx.listener(move |story, _, _, cx| story.open(preview, cx))),
             );
         }
         div()
+            .max_w_full()
             .child(content)
             .children(Self::ALL.map(|preview| self.modal(preview, window, cx)))
             .child(self.toaster.clone())
@@ -653,6 +658,38 @@ fn settle_modal(cx: &mut gpui::VisualTestContext) {
             .advance_clock(std::time::Duration::from_millis(200));
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn modal_triggers_fit_and_open_in_narrow_previews(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (page, cx) = cx.add_window_view(|_, cx| ModalStories::new(cx));
+    cx.simulate_resize(gpui::size(px(170.), px(530.)));
+    settle_modal(cx);
+    for (preview, selector) in ModalStories::ALL.into_iter().zip([
+        "button-Show small modal",
+        "button-Show large modal",
+        "button-Show modal with toast",
+        "button-Show modal with popup",
+        "button-Show modal with modal",
+        "button-Show modal with dynamic content",
+        "button-Show modal without transition",
+    ]) {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(170.),
+            "{selector} {bounds:?}"
+        );
+        cx.simulate_click(bounds.center(), Default::default());
+        settle_modal(cx);
+        assert!(
+            cx.read(|cx| page.read(cx).active == Some(preview)),
+            "{selector}"
+        );
+        cx.simulate_keystrokes("escape");
+        settle_modal(cx);
     }
 }
 

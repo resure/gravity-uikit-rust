@@ -702,7 +702,7 @@ impl Gallery {
                         .w_full()
                         .items_center()
                         .justify_center()
-                        .child(preview),
+                        .child(preview.min_w_0().max_w_full()),
                 )
         } else {
             story.child(preview)
@@ -1358,4 +1358,27 @@ fn compact_story_selection_focuses_preview_for_scrolling(cx: &mut gpui::TestAppC
         assert!(gallery.content_focus.is_focused(window));
         assert_eq!(gallery.content_scroll.offset(), offset);
     });
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn centered_modal_preview_respects_narrow_window(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let options = Options {
+        bare: true,
+        section: Some("modal".into()),
+        example: Some("default".into()),
+        ..Options::default()
+    };
+    let (_, cx) = cx.add_window_view(|window, cx| Gallery::new(options, window, cx));
+    cx.simulate_resize(gpui::size(px(180.), px(430.)));
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds("button-Show modal with dynamic content")
+        .unwrap();
+    assert!(
+        bounds.left() >= px(0.) && bounds.right() <= px(180.),
+        "{bounds:?}"
+    );
 }
