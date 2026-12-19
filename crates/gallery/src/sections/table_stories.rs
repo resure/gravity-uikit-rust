@@ -123,8 +123,8 @@ impl Column {
         match (self, empty) {
             (Self::Name, false) => 122.3,
             (Self::Region, false) => 171.4,
-            (Self::City, false) => 119.2,
-            (Self::Phone, false) => 125.1,
+            (Self::City, false) => 121.0,
+            (Self::Phone, false) => 127.0,
             (Self::Name, true) => 36.7,
             (Self::Region, true) => 43.4,
             (Self::City, true) => 25.5,

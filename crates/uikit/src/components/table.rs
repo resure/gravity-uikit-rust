@@ -31,7 +31,7 @@ use gpui::{
 use crate::components::{ScrollAxes, ScrollContainer, TableColumnSticky};
 use crate::styling::{h_flex, keyed_focus_handle, v_flex};
 use crate::theme::{ActiveTheme, Theme, direction, spacing};
-use crate::typography::{Text, TextWordBreak, collapse_html_whitespace};
+use crate::typography::{Text, TextWordBreak};
 
 mod sticky;
 use sticky::{StickyCells, StickyColors};
@@ -491,22 +491,25 @@ fn cell_container(
     }
 }
 
-fn cell_text(content: SharedString, align: TableCellAlign, word_wrap: bool) -> Div {
-    let text = div().w_full().min_w_0().text_align(align.text_align());
-    if word_wrap {
-        text.child(
-            Text::new(content)
-                .inherit_typography()
-                .inherit_color()
-                .word_break(TextWordBreak::BreakWord),
-        )
-    } else {
-        // GPUI skips width-dependent remeasurement when nowrap is active.
-        text.overflow_hidden()
-            .whitespace_normal()
-            .text_ellipsis()
-            .child(collapse_html_whitespace(content))
-    }
+fn cell_text(
+    content: SharedString,
+    align: TableCellAlign,
+    word_wrap: bool,
+    selectable: bool,
+) -> Div {
+    let text = Text::new(content)
+        .inherit_typography()
+        .inherit_color()
+        .selectable(selectable);
+    div()
+        .w_full()
+        .min_w_0()
+        .text_align(align.text_align())
+        .child(if word_wrap {
+            text.word_break(TextWordBreak::BreakWord)
+        } else {
+            text.ellipsis()
+        })
 }
 
 fn row_cells<R: ParentElement>(
@@ -607,7 +610,7 @@ impl RenderOnce for Table {
             let cells = columns.iter().enumerate().map(|(column_index, column)| {
                 let align = column.align.physical(rtl);
                 let content = header_cells.remove(&column_index).unwrap_or_else(|| {
-                    cell_text(column.title.clone(), align, word_wrap).into_any_element()
+                    cell_text(column.title.clone(), align, word_wrap, true).into_any_element()
                 });
                 let cell = cell_container(
                     &theme,
@@ -767,7 +770,12 @@ impl RenderOnce for Table {
                 if let Some(content) = content {
                     match content {
                         TableCell::Text(text) => {
-                            cell = cell.child(cell_text(text, align, word_wrap))
+                            cell = cell.child(cell_text(
+                                text,
+                                align,
+                                word_wrap,
+                                !clickable && !row.interactive && !disabled,
+                            ))
                         }
                         TableCell::Element(element) => {
                             cell = cell.child(element);
@@ -825,6 +833,37 @@ impl RenderOnce for Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn only_wrapping_cells_grow_for_multiple_words(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                v_flex().w(px(70.)).children(
+                    [
+                        ("short", "City", false),
+                        ("clipped", "Campitello di Fassa", false),
+                        ("wrapped", "Campitello di Fassa", true),
+                    ]
+                    .map(|(id, content, wrap)| {
+                        div().debug_selector(move || id.into()).child(
+                            Table::new(id)
+                                .word_wrap(wrap)
+                                .column(TableColumn::new("City").width(px(70.)))
+                                .row(TableRow::new("1").cells([content])),
+                        )
+                    }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.run_until_parked();
+        let mut height = |id| cx.debug_bounds(id).unwrap().size.height;
+        assert_eq!(height("short"), height("clipped"));
+        assert!(height("wrapped") > height("clipped"));
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
