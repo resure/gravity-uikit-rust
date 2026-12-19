@@ -606,7 +606,12 @@ impl RenderOnce for Dialog {
                         row.child(div().flex_shrink_0().child(element))
                     })
                     .when_some(element, |row, element| {
-                        row.child(div().min_w_0().child(element))
+                        row.child(
+                            div()
+                                .debug_selector(|| "dialog-caption".into())
+                                .min_w_0()
+                                .child(element),
+                        )
                     })
                     .when_some(header_after, |row, element| {
                         row.child(div().flex_shrink_0().child(element))
@@ -680,6 +685,10 @@ impl RenderOnce for Dialog {
         if has_footer {
             let has_apply = apply.is_some();
             let mut buttons = h_flex()
+                .debug_selector(|| "dialog-actions".into())
+                .when(!mobile, |buttons| {
+                    buttons.min_w_0().max_w_full().flex_wrap().justify_end()
+                })
                 .gap(px(8.0))
                 .flex_shrink_0()
                 .when(rtl && !mobile, |buttons| buttons.flex_row_reverse())
@@ -728,7 +737,13 @@ impl RenderOnce for Dialog {
                 }
             });
             buttons = if let Some(render) = render_buttons {
-                buttons.child(render(apply, cancel))
+                buttons.child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .when(mobile, |wrapper| wrapper.w_full())
+                        .child(render(apply, cancel)),
+                )
             } else {
                 buttons.children(cancel).children(apply)
             };
@@ -741,6 +756,7 @@ impl RenderOnce for Dialog {
                     .when(mobile, |footer| footer.flex_col().py(px(12.0)))
                     .when(!mobile, |footer| {
                         footer
+                            .flex_wrap()
                             .items_center()
                             .justify_end()
                             .gap(px(8.0))
@@ -800,6 +816,43 @@ impl RenderOnce for Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn desktop_dialog_actions_wrap_at_narrow_widths(cx: &mut gpui::TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Dialog::new("responsive")
+                    .open(true)
+                    .mobile(false)
+                    .disable_transition(true)
+                    .full_width(true)
+                    .caption("Save changes before closing?")
+                    .cancel_button("Discard changes", |_, _| {})
+                    .apply_button("Save all changes", |_, _| {})
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        for width in [640., 310., 640.] {
+            cx.simulate_resize(gpui::size(px(width), px(480.)));
+            cx.run_until_parked();
+            let actions = cx.debug_bounds("dialog-actions").unwrap();
+            let caption = cx.debug_bounds("dialog-caption").unwrap();
+            assert!(caption.right() <= px(width - 78.), "{caption:?}");
+            assert!(caption.bottom() < actions.top());
+            assert_eq!(caption.size.height > px(28.), width < 400., "{caption:?}");
+            assert!(
+                actions.left() >= px(52.) && actions.right() <= px(width - 52.),
+                "{actions:?}"
+            );
+            assert_eq!(
+                actions.size.height,
+                px(if width < 400. { 80. } else { 36. })
+            );
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

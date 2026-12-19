@@ -92,8 +92,16 @@ impl DialogDemo {
     }
 }
 
+fn preview_width(window: &Window, cx: &App) -> gpui::Pixels {
+    (window.viewport_size().width - cx.theme().modal.margin * 2.).max(px(1.))
+}
+
+fn sample_width(window: &Window, cx: &App) -> gpui::Pixels {
+    (preview_width(window, cx) - px(64.)).clamp(px(0.), px(302.))
+}
+
 impl Render for DialogDemo {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let example = self.example;
         let close = cx.entity();
         let cancel = cx.entity();
@@ -119,7 +127,7 @@ impl Render for DialogDemo {
         dialog = match example {
             Example::EmptyBody => dialog.body(div()),
             Example::RightToLeft => dialog
-                .width(px(366.0))
+                .width(px(366.).min(preview_width(window, cx)))
                 .header_before(Icon::new(IconName::Gear).size(px(16.0)))
                 .header_after(Icon::new(IconName::CircleInfo).size(px(16.0)))
                 .body(div().min_h(px(82.0)).child(Text::new("Dialog content")))
@@ -146,7 +154,8 @@ impl Render for DialogDemo {
                 }))),
             _ => dialog.body(
                 div()
-                    .min_w(px(302.0))
+                    .debug_selector(|| "dialog-sample".into())
+                    .min_w(sample_width(window, cx))
                     .min_h(px(82.0))
                     .p(px(10.0))
                     .flex()
@@ -170,6 +179,8 @@ impl Render for DialogDemo {
             let help = cx.entity();
             dialog = dialog.render_buttons(move |apply, cancel| {
                 h_flex()
+                    .flex_wrap()
+                    .justify_end()
                     .gap(px(8.0))
                     .children(cancel)
                     .child(
@@ -369,7 +380,7 @@ impl DialogStories {
         };
         let theme = cx.theme();
         let content = v_flex()
-            .min_w(px(302.0))
+            .min_w(sample_width(window, cx))
             .min_h(px(82.0))
             .p(px(10.0))
             .items_center()
@@ -381,15 +392,13 @@ impl DialogStories {
             .bg(theme.color.base_generic);
         dialog = match preview {
             DialogPreview::EmptyBody => dialog.body(div()),
-            DialogPreview::Large => dialog
-                .width((window.viewport_size().width - px(40.0)).max(px(1.0)))
-                .body(
-                    content.children(
-                        include_str!("../../../../assets/gravity/dialog-story-paragraphs.txt")
-                            .lines()
-                            .map(|line| div().p(px(10.0)).child(Text::new(line))),
-                    ),
+            DialogPreview::Large => dialog.width(preview_width(window, cx)).body(
+                content.children(
+                    include_str!("../../../../assets/gravity/dialog-story-paragraphs.txt")
+                        .lines()
+                        .map(|line| div().p(px(10.0)).child(Text::new(line))),
                 ),
+            ),
             _ => dialog.body(content.child(Text::new("Content"))),
         };
         if preview != DialogPreview::NoFooter {
@@ -455,7 +464,7 @@ impl DialogStories {
         };
         if preview == DialogPreview::Regular {
             return dialog
-                .width((window.viewport_size().width - px(40.0)).max(px(1.0)))
+                .width(preview_width(window, cx))
                 .caption("Episode VII THE FORCE AWAKENS")
                 .header_before(Text::new("🔥"))
                 .header_after(Text::new("🔥"))
@@ -488,7 +497,7 @@ impl DialogStories {
             "dialog-showcase-initial-select"
         };
         dialog
-            .width(px(384.0))
+            .width(px(384.).min(preview_width(window, cx)))
             .keep_mounted(true)
             .on_transition(move |event, _, cx| {
                 if event == OverlayTransition::Opened {
@@ -547,6 +556,8 @@ impl DialogStories {
             )
             .render_buttons(move |apply, cancel| {
                 h_flex()
+                    .flex_wrap()
+                    .justify_end()
                     .gap(spacing::X2)
                     .children(cancel)
                     .child(
@@ -616,4 +627,28 @@ impl Render for DialogStories {
                     }),
             )
     }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn dialog_preview_preserves_margins_on_resize(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (demo, cx) = cx.add_window_view(|_, _| DialogDemo::new());
+    for width in [800., 320., 800., 320.] {
+        cx.simulate_resize(gpui::size(px(width), px(550.)));
+        cx.run_until_parked();
+        let body = cx.debug_bounds("dialog-sample").unwrap();
+        assert_eq!(body.size.width, px((width - 104.).min(302.)));
+        assert!((body.center().x - px(width / 2.)).abs() <= px(1.));
+    }
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let body = cx.debug_bounds("dialog-sample").unwrap();
+    cx.simulate_click(
+        gpui::point(body.right() - px(30.), body.bottom() + px(46.)),
+        Default::default(),
+    );
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(!demo.read(cx).open));
 }
