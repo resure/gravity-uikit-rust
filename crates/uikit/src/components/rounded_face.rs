@@ -54,10 +54,15 @@ impl RoundedFace {
                     if width >= px(0.5) {
                         let left = layout.left > Pixels::ZERO;
                         let right = layout.right > Pixels::ZERO;
+                        let inset =
+                            border_inset(border_width, border_style, scale).min(width / 2.0);
                         if let Ok(path) =
-                            border_path(bounds, corners, left, right, width, border_style).build()
+                            border_path(bounds, corners, left, right, width, inset, border_style)
+                                .build()
                         {
-                            window.paint_path(path, color);
+                            let clip =
+                                (inset < width / 2.0).then_some(gpui::ContentMask { bounds });
+                            window.with_content_mask(clip, |window| window.paint_path(path, color));
                         }
                     }
                 }
@@ -112,26 +117,55 @@ impl FocusOutline {
     }
 }
 
+fn border_inset(width: Pixels, style: ButtonBorderStyle, scale: f32) -> Pixels {
+    let half = width / 2.0;
+    // Snap whole CSS pixel dotted borders before the press transform changes their scale.
+    if style == ButtonBorderStyle::Dotted && width >= px(2.0) && width.floor() == width {
+        half.floor() * scale
+    } else {
+        half * scale
+    }
+}
+
 fn border_path(
     bounds: Bounds<Pixels>,
     corners: CornerRadii,
     left: bool,
     right: bool,
     width: Pixels,
+    inset: Pixels,
     style: ButtonBorderStyle,
 ) -> PathBuilder {
-    let half = width / 2.0;
-    let left_inset = if left { half } else { Pixels::ZERO };
-    let right_inset = if right { half } else { Pixels::ZERO };
+    let left_inset = if left { inset } else { Pixels::ZERO };
+    let right_inset = if right { inset } else { Pixels::ZERO };
     let bounds = Bounds::new(
-        point(bounds.left() + left_inset, bounds.top() + half),
+        point(bounds.left() + left_inset, bounds.top() + inset),
         size(
             bounds.size.width - left_inset - right_inset,
-            bounds.size.height - width,
+            bounds.size.height - inset * 2.0,
         ),
     );
-    let corners = offset_corners(corners, 1.0, -half);
+    let corners = offset_corners(corners, 1.0, -inset);
     stroke_path(bounds, corners, left, right, width, style)
+}
+
+fn border_perimeter(
+    bounds: Bounds<Pixels>,
+    corners: CornerRadii,
+    left: bool,
+    right: bool,
+) -> Pixels {
+    let radius_sum =
+        corners.top_left + corners.top_right + corners.bottom_left + corners.bottom_right;
+    let vertical_edges = u8::from(left) + u8::from(right);
+    bounds.size.width * 2.0 + bounds.size.height * f32::from(vertical_edges)
+        - radius_sum * (2.0 - std::f32::consts::FRAC_PI_2)
+}
+
+fn dot_count(perimeter: Pixels, width: Pixels) -> f32 {
+    (f32::from(perimeter) / f32::from(width * 2.0))
+        .round()
+        .max(1.0)
 }
 
 fn stroke_path(
@@ -149,15 +183,8 @@ fn stroke_path(
     };
     let mut path = match style {
         ButtonBorderStyle::Dotted => {
-            let radius_sum =
-                corners.top_left + corners.top_right + corners.bottom_left + corners.bottom_right;
-            let vertical_edges = u8::from(left) + u8::from(right);
-            let perimeter = bounds.size.width * 2.0
-                + bounds.size.height * f32::from(vertical_edges)
-                - radius_sum * (2.0 - std::f32::consts::FRAC_PI_2);
-            let dots = (f32::from(perimeter) / f32::from(width * 2.0))
-                .round()
-                .max(1.0);
+            let perimeter = border_perimeter(bounds, corners, left, right);
+            let dots = dot_count(perimeter, width);
             let dash = px(0.05);
             PathBuilder::stroke(width)
                 .with_style(PathStyle::Stroke(stroke))
@@ -301,6 +328,37 @@ fn corner_arcs(
 mod tests {
     use super::*;
     use gpui::{Point, size};
+
+    #[test]
+    fn custom_button_keeps_its_dot_count_when_pressed() {
+        for scale in [1.0, 0.96] {
+            let width = px(5.0);
+            let inset = border_inset(width, ButtonBorderStyle::Dotted, scale);
+            let bounds = Bounds::new(Point::default(), size(px(196.0) * scale, px(60.0) * scale))
+                .dilate(-inset);
+            let corners = CornerRadii {
+                top_left: px(40.0),
+                top_right: px(20.0),
+                bottom_left: px(20.0),
+                bottom_right: px(40.0),
+            };
+            let perimeter =
+                border_perimeter(bounds, offset_corners(corners, scale, -inset), true, true);
+            assert_eq!(dot_count(perimeter, width * scale), 45.0);
+        }
+        assert_eq!(
+            border_inset(px(1.0), ButtonBorderStyle::Dotted, 1.0),
+            px(0.5)
+        );
+        assert_eq!(
+            border_inset(px(5.0), ButtonBorderStyle::Solid, 1.0),
+            px(2.5)
+        );
+        assert_eq!(
+            border_inset(px(4.0), ButtonBorderStyle::Dotted, 0.96),
+            px(1.92)
+        );
+    }
 
     #[test]
     fn asymmetric_corners_only_shrink_when_their_combined_radii_exceed_an_edge() {
