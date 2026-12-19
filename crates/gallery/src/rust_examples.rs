@@ -438,7 +438,20 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("popup", None) => render_example!("popup", PopupDemo),
         ("portal", Some(_)) => example_file!("portal", "example"),
         ("portal", None) => render_example!("portal", PortalDemo),
-        ("progress", _) => example_file!("progress", function),
+        ("progress", Some(id)) => example_file!(
+            "progress",
+            match id {
+                "default" => "default_bar",
+                "theme" => "themed_bars",
+                "custom" => "custom",
+                "stack" => "stacked_bars",
+                "size" => "sized_bars",
+                "animation" => "animation_bar",
+                "color-stops" => "color_stops",
+                _ => return None,
+            }
+        ),
+        ("progress", None) => example_file!("progress", "section"),
         ("radio", _) => example_file!("radio", indicator_function),
         ("radio_group", _) => example_file!("radio_group", indicator_function),
         ("row", _) => example_file!("layout_stories", "row"),
@@ -772,6 +785,28 @@ mod tests {
             assert!(entry.contains("Popup::new(") && entry.contains(setting));
             assert!(!entry.contains("match id"));
         }
+    }
+
+    #[test]
+    fn progress_examples_show_the_selected_bar_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (id, setting) in [
+            ("default", "progress-story-default"),
+            ("theme", "ProgressTheme::ALL"),
+            ("custom", ".track_color("),
+            ("stack", ".stack("),
+            ("size", ".size("),
+            ("animation", "value == 100"),
+            ("color-stops", ".color_stops("),
+        ] {
+            let entry = source("progress", Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            assert!(
+                entry.contains("Progress::new(") && entry.contains(setting),
+                "{id}"
+            );
+        }
+        assert_eq!(entries.len(), sections::examples("progress").len());
     }
 
     #[test]

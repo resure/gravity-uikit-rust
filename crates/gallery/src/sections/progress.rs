@@ -160,43 +160,50 @@ fn content_stack() -> Progress {
     ])
 }
 
+fn default_bar() -> Progress {
+    Progress::new("progress-story-default")
+}
+
+fn stacked_bars(window: &mut Window, cx: &mut App) -> [Progress; 3] {
+    let palette = story_palette(window, cx).color;
+    [
+        base_stack(),
+        Progress::new("progress-stack-custom")
+            .stack(
+                [
+                    palette.base_danger_medium,
+                    palette.base_positive_medium,
+                    palette.base_danger_light,
+                ]
+                .map(|color| ProgressStackItem::new(100.0 / 3.0).color(color)),
+            )
+            .text("Progress with custom colors"),
+        content_stack(),
+    ]
+}
+
+fn sized_bars() -> [Progress; 3] {
+    [
+        (ProgressSize::M, ProgressTheme::Success, 80.0),
+        (ProgressSize::S, ProgressTheme::Warning, 60.0),
+        (ProgressSize::Xs, ProgressTheme::Danger, 70.0),
+    ]
+    .map(|(size, theme, value)| {
+        Progress::new(format!("progress-story-size-{}", size.name()))
+            .value(value)
+            .size(size)
+            .theme(theme)
+    })
+}
+
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let story = v_flex().w_full().gap(px(18.0));
     match id {
-        "default" => story.child(Progress::new("progress-story-default")),
+        "default" => story.child(default_bar()),
         "theme" => story.children(themed_bars()),
         "custom" => story.child(custom(&story_palette(window, cx), cx.theme())),
-        "stack" => {
-            let palette = story_palette(window, cx).color;
-            story
-                .child(base_stack())
-                .child(
-                    Progress::new("progress-stack-custom")
-                        .stack(
-                            [
-                                palette.base_danger_medium,
-                                palette.base_positive_medium,
-                                palette.base_danger_light,
-                            ]
-                            .map(|color| ProgressStackItem::new(100.0 / 3.0).color(color)),
-                        )
-                        .text("Progress with custom colors"),
-                )
-                .child(content_stack())
-        }
-        "size" => story.children(
-            [
-                (ProgressSize::M, ProgressTheme::Success, 80.0),
-                (ProgressSize::S, ProgressTheme::Warning, 60.0),
-                (ProgressSize::Xs, ProgressTheme::Danger, 70.0),
-            ]
-            .map(|(size, theme, value)| {
-                Progress::new(format!("progress-story-size-{}", size.name()))
-                    .value(value)
-                    .size(size)
-                    .theme(theme)
-            }),
-        ),
+        "stack" => story.children(stacked_bars(window, cx)),
+        "size" => story.children(sized_bars()),
         "animation" => {
             story.child(
                 window.use_keyed_state("progress-story-animation", cx, |_, _| AnimationDemo {
