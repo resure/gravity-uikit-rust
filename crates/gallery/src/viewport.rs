@@ -29,13 +29,10 @@ pub(crate) fn horizontal_preview(id: &'static str, content: impl IntoElement) ->
 
 impl RenderOnce for HorizontalPreview {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (scroll, scrollbar, focus) = window
-            .use_keyed_state(self.id, cx, |_, cx| {
-                (
-                    ScrollHandle::new(),
-                    ScrollContainerState::default(),
-                    cx.focus_handle(),
-                )
+        let (focus, reveal) = focus_reveal(format!("{}-preview-focus", self.id), window, cx);
+        let (scroll, scrollbar) = window
+            .use_keyed_state(self.id, cx, |_, _| {
+                (ScrollHandle::new(), ScrollContainerState::default())
             })
             .read(cx)
             .clone();
@@ -61,6 +58,7 @@ impl RenderOnce for HorizontalPreview {
             let key_focus = focus.clone();
             keyboard_focus_ring(
                 region
+                    .child(reveal)
                     .track_focus(&focus)
                     .on_key_down(move |event, window, cx| {
                         if key_focus.is_focused(window) {
@@ -374,6 +372,38 @@ pub(super) fn scroll_pane(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn preview_tab_reveals_overflowing_region(cx: &mut gpui::TestAppContext) {
+        struct Story(ScrollHandle);
+
+        impl Render for Story {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("story")
+                    .w(px(180.0))
+                    .h(px(100.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(div().h(px(300.0)))
+                    .child(horizontal_preview(
+                        "wide",
+                        div().flex_none().w(px(500.0)).h(px(60.0)),
+                    ))
+                    .child(focus_scroll_marker(&self.0, Axis::Vertical))
+            }
+        }
+
+        cx.update(gravity_uikit::init);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Story(scroll.clone()));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(0.0));
+        cx.update(|window, _| window.focus_next());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(-260.0));
+    }
 
     #[test]
     fn focus_reveal_moves_to_the_nearest_edge() {
