@@ -129,7 +129,7 @@ impl DrawerStory {
                 }),
             )))
             .child(drawer.initial_focus(focus).child(
-                v_flex()
+                v_flex().flex_shrink_0()
                     .px(spacing::X4)
                     .py(spacing::X6)
                     .gap(spacing::X4)
@@ -162,7 +162,18 @@ impl DrawerStory {
                 Story::Default | Story::ContentOverflow => "Drawer",
             })
             .open(self.open)
+            .scrollable(true)
             .placement(self.placement)
+            .when(
+                matches!(
+                    self.placement,
+                    DrawerPlacement::Top | DrawerPlacement::Bottom
+                ),
+                |drawer| match self.story {
+                    Story::HideVeil => drawer.auto_size(),
+                    _ => drawer.size(px(300.)),
+                },
+            )
             .on_close(move |_, cx| {
                 let _ = close.update(cx, |story, cx| {
                     story.open = false;
@@ -286,7 +297,9 @@ impl DrawerStory {
                     })),
             );
         }
-        content.flex_shrink_0()
+        content
+            .flex_shrink_0()
+            .debug_selector(|| "drawer-story-content".into())
     }
 
     fn disable_transition(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -322,13 +335,7 @@ impl DrawerStory {
     }
 
     fn disable_portal(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut drawer = self.drawer(cx).scrollable(true).child(self.content(cx));
-        if matches!(
-            self.placement,
-            DrawerPlacement::Top | DrawerPlacement::Bottom
-        ) {
-            drawer = drawer.size(px(300.));
-        }
+        let mut drawer = self.drawer(cx).child(self.content(cx));
         if self.checked
             && let Some(bounds) = self.container.get()
         {
@@ -689,4 +696,69 @@ fn drawer_fit_toggle_restores_the_resize_width(cx: &mut gpui::TestAppContext) {
         cx.debug_bounds("demo-drawer-panel").unwrap().size.width,
         original.size.width
     );
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn drawer_short_and_growing_previews_keep_actions_reachable(cx: &mut gpui::TestAppContext) {
+    struct Demo(&'static str);
+    impl Render for Demo {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            example(self.0, window, cx)
+        }
+    }
+    cx.update(gravity_uikit::init);
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(350));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    };
+    let (_, inline) = cx.add_window_view(|_, _| Demo("disable-portal"));
+    inline.simulate_resize(gpui::size(px(320.), px(700.)));
+    settle(inline);
+    let first = inline.debug_bounds("drawer-story-content").unwrap();
+    for count in 1..=3 {
+        inline.simulate_keystrokes("end");
+        inline.run_until_parked();
+        let body = inline.debug_bounds("drawer-story-content").unwrap();
+        assert!(body.bottom() <= first.top() + px(434.));
+        inline.simulate_click(
+            gpui::point(body.center().x, body.bottom() - px(22.)),
+            Default::default(),
+        );
+        inline.run_until_parked();
+        assert!(
+            inline
+                .debug_bounds("drawer-story-content")
+                .unwrap()
+                .size
+                .height
+                > body.size.height,
+            "block {count}"
+        );
+    }
+    let (_, cx) = cx.add_window_view(|_, _| Demo("hide-veil"));
+    cx.simulate_resize(gpui::size(px(320.), px(220.)));
+    settle(cx);
+    let before = cx.debug_bounds("drawer-story-content").unwrap();
+    assert!(before.bottom() > px(220.));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(px(160.), px(100.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1000.))),
+        touch_phase: gpui::TouchPhase::Started,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let end = cx.debug_bounds("drawer-story-content").unwrap();
+    assert_eq!(end.bottom(), px(220.));
+    cx.simulate_click(
+        gpui::point(end.center().x, end.bottom() - px(22.)),
+        Default::default(),
+    );
+    settle(cx);
+    assert!(cx.debug_bounds("drawer-story-content").is_none());
 }
