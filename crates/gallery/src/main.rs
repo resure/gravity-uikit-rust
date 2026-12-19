@@ -1312,3 +1312,50 @@ fn search_preserves_preview_until_selection(cx: &mut gpui::TestAppContext) {
     assert_eq!(scroll.offset().y, px(0.0));
     assert_ne!(scroll.max_offset(), max);
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn compact_story_selection_focuses_preview_for_scrolling(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (gallery, cx) =
+        cx.add_window_view(|window, cx| Gallery::new(Options::default(), window, cx));
+    cx.simulate_resize(gpui::size(px(480.), px(420.)));
+    cx.run_until_parked();
+    let search = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    cx.simulate_keystrokes(search);
+    cx.simulate_keystrokes("b a c k g r o u n d s home enter");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let gallery = gallery.read(cx);
+        assert!(!gallery.navigation_open);
+        assert_eq!(gallery.selected, "colors");
+        assert!(gallery.content_scroll.max_offset().y > px(0.));
+        assert!(gallery.content_focus.is_focused(window));
+    });
+    cx.simulate_keystrokes("pagedown");
+    cx.run_until_parked();
+    let offset = cx.read(|cx| gallery.read(cx).content_scroll.offset());
+    assert!(offset.y < px(0.));
+    cx.simulate_keystrokes(search);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let gallery = gallery.read(cx);
+        assert!(gallery.navigation_open);
+        assert!(gallery.search.read(cx).is_focused(window));
+        assert!(gallery.search.read(cx).value().is_empty());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let gallery = gallery.read(cx);
+        assert!(!gallery.navigation_open);
+        assert!(gallery.content_focus.is_focused(window));
+        assert_eq!(gallery.content_scroll.offset(), offset);
+    });
+}

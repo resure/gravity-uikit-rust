@@ -703,6 +703,9 @@ impl Gallery {
         self.recent_sections
             .retain(|(recent, story)| *recent != id || story.is_some() != example.is_some());
         self.recent_sections.insert(0, (id, example));
+        if self.navigation_open && !self.options.bare {
+            window.focus(&self.content_focus, cx);
+        }
         self.navigation_open = false;
         self.open_groups.insert(group);
         if !sections::examples(id).is_empty() {
