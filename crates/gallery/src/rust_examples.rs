@@ -277,7 +277,20 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("button", Some("link")) => example_file!("button", "link_button"),
         ("button", Some("inside-text")) => example_file!("button", "inline_buttons"),
         ("button", _) => example_file!("button", Some("impl Render for ButtonDemo"), "render"),
-        ("card", _) => example_file!("card", function),
+        ("card", Some(id)) => example_file!(
+            "card",
+            match id {
+                "default" => "default_card",
+                "size" => "size_cards",
+                "theme" => "theme_cards",
+                "view" => "view_cards",
+                "action-type" => "action_cards",
+                "selection-type" => "selection_cards",
+                "custom" => "custom_card",
+                _ => return None,
+            }
+        ),
+        ("card", None) => example_file!("card", "section"),
         ("checkbox", _) => example_file!("checkbox", indicator_function),
         ("clipboard_button", Some("default")) => {
             example_file!("clipboard_button", "default_button")
@@ -839,6 +852,25 @@ mod tests {
             );
         }
         assert_eq!(entries.len(), sections::examples("stepper").len());
+    }
+
+    #[test]
+    fn card_stories_show_the_selected_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (id, setting) in [
+            ("default", "Content"),
+            ("size", "CardSize::L"),
+            ("theme", ".theme(theme)"),
+            ("view", "CardView::Raised"),
+            ("action-type", "CardType::Action"),
+            ("selection-type", ".selected("),
+            ("custom", ".rounded_tl("),
+        ] {
+            let entry = source("card", Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            assert!(entry.contains(setting), "{id}");
+        }
+        assert_eq!(entries.len(), sections::examples("card").len());
     }
 
     #[test]

@@ -85,6 +85,7 @@ impl Render for ActionDemo {
             .child(
                 demo_card("card-action", &label)
                     .card_type(CardType::Action)
+                    .accessibility_label(label)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.activations += 1;
                         cx.notify();
@@ -93,6 +94,7 @@ impl Render for ActionDemo {
             .child(
                 demo_card("card-action-disabled", "Disabled")
                     .card_type(CardType::Action)
+                    .accessibility_label("Disabled")
                     .disabled(true),
             )
     }
@@ -106,6 +108,7 @@ impl SelectionDemo {
     fn card(&self, index: usize, label: &str, cx: &mut Context<Self>) -> Card {
         demo_card(format!("card-selection-{index}"), label)
             .card_type(CardType::Selection)
+            .accessibility_label(label.to_owned())
             .selected(self.selected == index)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = index;
@@ -120,6 +123,7 @@ impl Render for SelectionDemo {
         let selected = self.card(1, "Selected", cx);
         let disabled = demo_card("card-selection-2", "Disabled")
             .card_type(CardType::Selection)
+            .accessibility_label("Disabled")
             .disabled(true);
         row().child(default).child(selected).child(disabled)
     }
@@ -176,45 +180,52 @@ fn custom_card(cx: &App) -> Card {
         }])
 }
 
+fn default_card() -> Card {
+    demo_card("card-default", "Content")
+}
+
+fn action_cards() -> [Card; 2] {
+    [
+        demo_card("card-action", "Default")
+            .card_type(CardType::Action)
+            .accessibility_label("Default")
+            .on_click(|_, _, _| println!("onClick")),
+        demo_card("card-action-disabled", "Disabled")
+            .card_type(CardType::Action)
+            .accessibility_label("Disabled")
+            .disabled(true),
+    ]
+}
+
+fn selection_cards() -> [Card; 3] {
+    [
+        ("default", "Default"),
+        ("selected", "Selected"),
+        ("disabled", "Disabled"),
+    ]
+    .map(|(id, label)| {
+        demo_card(format!("card-selection-{id}"), label)
+            .card_type(CardType::Selection)
+            .accessibility_label(label)
+            .selected(id == "selected")
+            .disabled(id == "disabled")
+            .on_click(move |_, _, _| println!("onClick {label}"))
+    })
+}
+
 pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let row = row()
         .w_full()
         .when(direction(cx).is_rtl(), |row| row.flex_row_reverse());
     match id {
-        "default" => row.child(demo_card("card-default", "Content")),
+        "default" => row.child(default_card()),
         "size" => row.children(size_cards()),
         "theme" => row
             .children(theme_cards(CardView::Outlined))
             .children(theme_cards(CardView::Filled)),
         "view" => row.children(view_cards()),
-        "action-type" => row
-            .child(
-                demo_card("card-action", "Default")
-                    .card_type(CardType::Action)
-                    .on_click(|_, _, _| {}),
-            )
-            .child(
-                demo_card("card-action-disabled", "Disabled")
-                    .card_type(CardType::Action)
-                    .disabled(true),
-            ),
-        "selection-type" => row
-            .child(
-                demo_card("card-selection-default", "Default")
-                    .card_type(CardType::Selection)
-                    .on_click(|_, _, _| {}),
-            )
-            .child(
-                demo_card("card-selection-selected", "Selected")
-                    .card_type(CardType::Selection)
-                    .selected(true)
-                    .on_click(|_, _, _| {}),
-            )
-            .child(
-                demo_card("card-selection-disabled", "Disabled")
-                    .card_type(CardType::Selection)
-                    .disabled(true),
-            ),
+        "action-type" => row.children(action_cards()),
+        "selection-type" => row.children(selection_cards()),
         "custom" => row.child(custom_card(cx)),
         _ => unreachable!(),
     }
