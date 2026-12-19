@@ -904,7 +904,8 @@ fn draw_scroll_bar(
                     Pixels::ZERO
                 };
                 if layout_state.gutter.replace(gutter) != gutter {
-                    window.defer(cx, |window, _| window.refresh());
+                    let view = window.current_view();
+                    window.defer(cx, move |_, cx| cx.notify(view));
                 }
             }
             layout_state.geometry.set(geometry);

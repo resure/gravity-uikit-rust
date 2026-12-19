@@ -1244,17 +1244,25 @@ fn gallery_search_redraw(cx: &mut gpui::TestAppContext) {
         "ctrl-k"
     });
     let mut samples = Vec::new();
+    let query = "textinput";
+    let mut by_prefix = vec![Vec::new(); query.len()];
     for i in 0..11 {
         cx.simulate_keystrokes("cmd-a");
-        for key in "textinput".chars() {
+        for (index, key) in query.chars().enumerate() {
             let start = std::time::Instant::now();
             cx.simulate_keystrokes(&key.to_string());
             cx.run_until_parked();
             if i > 0 {
-                samples.push(start.elapsed());
+                let elapsed = start.elapsed();
+                samples.push(elapsed);
+                by_prefix[index].push(elapsed);
             }
         }
         cx.update(|_, cx| assert_eq!(gallery.read(cx).search.read(cx).value(), "textinput"));
+    }
+    for (i, times) in by_prefix.iter_mut().enumerate() {
+        times.sort();
+        eprintln!("search {} median {:?}", &query[..=i], times[5]);
     }
     samples.sort();
     eprintln!("search median {:?}, p95 {:?}", samples[45], samples[85]);

@@ -364,6 +364,60 @@ fn reveal_axis(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels 
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn overlay_overflow_changes_leave_cached_siblings_alone(cx: &mut gpui::TestAppContext) {
+        struct Preview(usize);
+        impl gpui::Render for Preview {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                self.0 += 1;
+                div().size_full()
+            }
+        }
+        struct Page {
+            preview: gpui::Entity<Preview>,
+            height: Pixels,
+            scroll: ScrollHandle,
+        }
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let mut frame = div().w(px(200.)).h(px(100.));
+                div()
+                    .flex()
+                    .size_full()
+                    .child(
+                        div().w(px(180.)).child(
+                            ScrollContainer::new("results")
+                                .height(px(100.))
+                                .with_scroll_handle(self.scroll.clone())
+                                .child(div().flex_none().h(self.height)),
+                        ),
+                    )
+                    .child(self.preview.clone().cached(frame.style().clone()))
+            }
+        }
+        cx.update(crate::init);
+        let scroll = ScrollHandle::new();
+        let (page, cx) = cx.add_window_view(|_, cx| Page {
+            preview: cx.new(|_| Preview(0)),
+            height: px(30.),
+            scroll: scroll.clone(),
+        });
+        cx.run_until_parked();
+        let renders = cx.update(|_, cx| page.read(cx).preview.read(cx).0);
+        assert!(renders > 0);
+        for height in [300., 30.] {
+            cx.update(|_, cx| {
+                page.update(cx, |page, cx| {
+                    page.height = px(height);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(scroll.max_offset().y > Pixels::ZERO, height > 100.);
+            cx.update(|_, cx| assert_eq!(page.read(cx).preview.read(cx).0, renders));
+        }
+    }
+
     struct Nested {
         axes: ScrollAxes,
         outer: ScrollHandle,
