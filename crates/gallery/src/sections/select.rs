@@ -148,7 +148,7 @@ impl Render for SelectDemo {
         let open_fruit = self.open_fruit.clone();
 
         // -- sizes -------------------------------------------------------------------------
-        let mut sizes_row = h_flex().items_end().gap(px(16.0));
+        let mut sizes_row = h_flex().flex_wrap().items_end().gap(px(16.0));
         for size in SelectSize::ALL {
             sizes_row = sizes_row.child(
                 v_flex().gap(px(6.0)).child(caption(size.name())).child(
@@ -229,6 +229,7 @@ impl Render for SelectDemo {
 
         // -- multiple selection ------------------------------------------------------------
         let multiple_row = h_flex()
+            .flex_wrap()
             .items_end()
             .gap(px(20.0))
             .child(
@@ -278,6 +279,7 @@ impl Render for SelectDemo {
 
         // -- open popups -------------------------------------------------------------------
         let option_examples = h_flex()
+            .flex_wrap()
             .items_start()
             .gap(px(40.0))
             .child(
