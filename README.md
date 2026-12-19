@@ -142,6 +142,20 @@ Reference screenshots of the real web components can be captured from the Gravit
 (`cd ../uikit && npm run start`) into `reference/` with `scripts/reference_shots.cjs`, and
 `scripts/reference_styles.cjs` prints the computed CSS of any story for exact comparisons.
 
+### Measuring typing performance
+
+Run the editor and gallery benchmarks serially to compare median and p95 timings.
+
+```bash
+cargo test --workspace --locked typing -- --ignored --nocapture --test-threads=1
+```
+
+`gallery_typing` covers Text Input and Text Area at desktop and compact widths.
+`typing_redraw` exercises a short value and two 10,000-line documents.
+`typing_ime_queries` measures an edit followed by requests for the caret range
+and preceding character. These tests use GPUI’s test window and exclude physical
+keyboard and display latency.
+
 ## Theming
 
 ```rust

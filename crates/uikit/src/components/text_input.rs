@@ -608,6 +608,7 @@ pub(crate) fn word_range_at(text: &str, offset: usize) -> Range<usize> {
 #[derive(Clone, Debug, Default)]
 struct EditBuffer {
     text: String,
+    checkpoints: RefCell<Vec<TextOffset>>,
     /// A sorted UTF-8 byte range. An empty range is a plain caret.
     selection: Range<usize>,
     /// Whether the selection was made backwards (the caret is at `selection.start`).
@@ -622,15 +623,84 @@ fn clip_to_char_boundary(text: &str, offset: usize) -> usize {
     offset
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct TextOffset {
+    byte: usize,
+    utf16: usize,
+}
+
 impl EditBuffer {
     fn new(text: impl Into<String>) -> Self {
         let text = text.into();
         let end = text.len();
         Self {
             text,
+            checkpoints: RefCell::default(),
             selection: end..end,
             reversed: false,
         }
+    }
+
+    fn checkpoint(&self, target: usize, coordinate: impl Fn(TextOffset) -> usize) -> TextOffset {
+        const STRIDE: usize = 512;
+        if target == 0 || self.text.len() < STRIDE {
+            return TextOffset::default();
+        }
+        let mut points = self.checkpoints.borrow_mut();
+        let mut last = points.last().copied().unwrap_or_default();
+        while coordinate(last) < target && last.byte + STRIDE <= self.text.len() {
+            let byte = clip_to_char_boundary(&self.text, last.byte + STRIDE);
+            let chunk = &self.text[last.byte..byte];
+            let units = if chunk.is_ascii() {
+                chunk.len()
+            } else {
+                chunk.encode_utf16().count()
+            };
+            last = TextOffset {
+                byte,
+                utf16: last.utf16 + units,
+            };
+            points.push(last);
+        }
+        let count = points.partition_point(|&point| coordinate(point) <= target);
+        points[..count].last().copied().unwrap_or_default()
+    }
+
+    fn utf16_offset(&self, byte: usize) -> usize {
+        let start = self.checkpoint(byte, |point| point.byte);
+        start.utf16 + utf8_offset_to_utf16(&self.text[start.byte..], byte - start.byte)
+    }
+
+    fn byte_offset(&self, utf16: usize) -> usize {
+        let start = self.checkpoint(utf16, |point| point.utf16);
+        start.byte + utf16_offset_to_utf8(&self.text[start.byte..], utf16 - start.utf16)
+    }
+
+    fn utf16_range(&self, bytes: &Range<usize>) -> Range<usize> {
+        let start = self.utf16_offset(bytes.start);
+        let end = if bytes.start == bytes.end {
+            start
+        } else {
+            self.utf16_offset(bytes.end)
+        };
+        start..end
+    }
+
+    fn byte_range(&self, units: &Range<usize>) -> Range<usize> {
+        let start = self.byte_offset(units.start);
+        let end = if units.start == units.end {
+            start
+        } else {
+            self.byte_offset(units.end)
+        };
+        start..end
+    }
+
+    fn splice_text(&mut self, range: Range<usize>, inserted: &str) {
+        let points = self.checkpoints.get_mut();
+        let count = points.partition_point(|point| point.byte <= range.start);
+        points.truncate(count);
+        self.text.replace_range(range, inserted);
     }
 
     fn cursor(&self) -> usize {
@@ -675,7 +745,7 @@ impl EditBuffer {
             return false;
         }
         let caret = self.selection.start + inserted.len();
-        self.text.replace_range(self.selection.clone(), inserted);
+        self.splice_text(self.selection.clone(), inserted);
         self.move_to(caret);
         true
     }
@@ -837,13 +907,13 @@ struct EditDelta {
 }
 
 impl EditDelta {
-    fn apply(&self, text: &mut String, redo: bool) {
+    fn apply(&self, edit: &mut EditBuffer, redo: bool) {
         let (before, after) = if redo {
             (&self.removed, &self.inserted)
         } else {
             (&self.inserted, &self.removed)
         };
-        text.replace_range(self.start..self.start + before.len(), after);
+        edit.splice_text(self.start..self.start + before.len(), after);
     }
 }
 
@@ -950,7 +1020,7 @@ impl EditHistory {
                 return false;
             };
             for change in &step.changes {
-                change.apply(&mut edit.text, true);
+                change.apply(edit, true);
             }
             step.after.clone().restore(edit);
             self.undo.push_back(step);
@@ -959,7 +1029,7 @@ impl EditHistory {
                 return false;
             };
             for change in step.changes.iter().rev() {
-                change.apply(&mut edit.text, false);
+                change.apply(edit, false);
             }
             step.before.clone().restore(edit);
             self.redo.push(step);
@@ -2895,8 +2965,8 @@ impl EntityInputHandler for TextInputState {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = utf16_range_to_utf8(&self.edit.text, &range_utf16);
-        actual_range.replace(utf8_range_to_utf16(&self.edit.text, &range));
+        let range = self.edit.byte_range(&range_utf16);
+        actual_range.replace(self.edit.utf16_range(&range));
         Some(self.edit.text[range].to_string())
     }
 
@@ -2910,7 +2980,7 @@ impl EntityInputHandler for TextInputState {
             return None;
         }
         Some(UTF16Selection {
-            range: utf8_range_to_utf16(&self.edit.text, &self.edit.selection),
+            range: self.edit.utf16_range(&self.edit.selection),
             reversed: self.edit.reversed,
         })
     }
@@ -2922,7 +2992,7 @@ impl EntityInputHandler for TextInputState {
     ) -> Option<Range<usize>> {
         self.marked_range
             .as_ref()
-            .map(|range| utf8_range_to_utf16(&self.edit.text, range))
+            .map(|range| self.edit.utf16_range(range))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2940,7 +3010,7 @@ impl EntityInputHandler for TextInputState {
             return;
         }
         let range = match range_utf16 {
-            Some(range) => utf16_range_to_utf8(&self.edit.text, &range),
+            Some(range) => self.edit.byte_range(&range),
             None => self
                 .marked_range
                 .clone()
@@ -2967,7 +3037,7 @@ impl EntityInputHandler for TextInputState {
             return;
         }
         let range = match range_utf16 {
-            Some(range) => utf16_range_to_utf8(&self.edit.text, &range),
+            Some(range) => self.edit.byte_range(&range),
             None => self
                 .marked_range
                 .clone()
@@ -3009,7 +3079,7 @@ impl EntityInputHandler for TextInputState {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
-        let range = utf16_range_to_utf8(&self.edit.text, &range_utf16);
+        let range = self.edit.byte_range(&range_utf16);
         let display = self.display_range(&range);
         let affinity = (display.is_empty() && self.edit.cursor() == range.start)
             .then_some(self.caret_affinity)
@@ -3057,10 +3127,7 @@ impl EntityInputHandler for TextInputState {
         );
         let local = point(position.x - origin.x, position.y - origin.y);
         let (display, _) = layout.caret_for_point(local);
-        Some(utf8_offset_to_utf16(
-            &self.edit.text,
-            self.content_offset(display),
-        ))
+        Some(self.edit.utf16_offset(self.content_offset(display)))
     }
 }
 
@@ -3084,11 +3151,6 @@ fn utf16_range_to_utf8(text: &str, range: &Range<usize>) -> Range<usize> {
 /// Convert a UTF-8 byte offset into a UTF-16 offset.
 fn utf8_offset_to_utf16(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())].encode_utf16().count()
-}
-
-/// Convert a UTF-8 byte range into a UTF-16 range.
-fn utf8_range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
-    utf8_offset_to_utf16(text, range.start)..utf8_offset_to_utf16(text, range.end)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5420,6 +5482,46 @@ mod tests {
 
     #[gpui::test]
     #[ignore]
+    fn typing_ime_queries(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (input, cx) = cx.add_window_view(|_, cx| TextInputState::new(cx, ""));
+        for (name, line) in [
+            ("ascii", "A sample line of editable text.\n"),
+            ("mixed", "A sample line of café text 🦀.\n"),
+        ] {
+            let text = line.repeat(10_000);
+            let len = text.encode_utf16().count();
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value(text, cx);
+                    let mut timings = Vec::new();
+                    for i in 1..=110 {
+                        let start = Instant::now();
+                        state.replace_text_in_range(None, "x", window, cx);
+                        let caret = state.selected_text_range(true, window, cx).unwrap().range;
+                        let mut actual = None;
+                        let before = state.text_for_range(
+                            caret.start - 1..caret.end,
+                            &mut actual,
+                            window,
+                            cx,
+                        );
+                        if i > 10 {
+                            timings.push(start.elapsed());
+                        }
+                        assert_eq!(caret, len + i..len + i);
+                        assert_eq!(before.as_deref(), Some("x"));
+                        assert_eq!(actual, Some(len + i - 1..len + i));
+                    }
+                    timings.sort_unstable();
+                    eprintln!("IME {name} median {:?}, p95 {:?}", timings[49], timings[94]);
+                })
+            });
+        }
+    }
+
+    #[gpui::test]
+    #[ignore]
     fn typing_redraw(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             crate::init(cx);
@@ -6301,6 +6403,43 @@ mod tests {
     }
 
     #[test]
+    fn ime_offsets_follow_edits_across_multibyte_boundaries_and_history() {
+        let original = format!("{}🦀{}", "a".repeat(511), "é日𝄞e\u{301}\n".repeat(140));
+        let mut edit = buffer(&original);
+        let mut history = EditHistory::default();
+        let check = |edit: &EditBuffer| {
+            let text = &edit.text;
+            let units = text.encode_utf16().count();
+            assert_eq!(edit.byte_offset(usize::MAX), text.len());
+            assert_eq!(edit.utf16_offset(usize::MAX), units);
+            for offset in (0..=units).rev() {
+                assert_eq!(edit.byte_offset(offset), utf16_offset_to_utf8(text, offset));
+            }
+            for (byte, _) in text.char_indices() {
+                let unit = utf8_offset_to_utf16(text, byte);
+                assert_eq!(edit.utf16_range(&(byte..byte)), unit..unit);
+                assert_eq!(edit.byte_range(&(unit..unit)), byte..byte);
+            }
+        };
+        check(&edit);
+        record_edit(
+            &mut history,
+            &mut edit,
+            511..515,
+            "水",
+            EditKind::Composition,
+        );
+        check(&edit);
+        assert!(history.restore(&mut edit, false));
+        assert_eq!(edit.text, original);
+        check(&edit);
+        assert!(history.restore(&mut edit, true));
+        check(&edit);
+        record_edit(&mut history, &mut edit, 0..514, "", EditKind::Typing);
+        check(&edit);
+    }
+
+    #[test]
     fn utf16_conversions() {
         let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
         let text = format!("a{family}b");
@@ -6309,7 +6448,10 @@ mod tests {
         assert_eq!(utf16_offset_to_utf8(&text, 9), 1 + family.len());
         assert_eq!(utf16_offset_to_utf8(&text, 10), text.len());
         assert_eq!(utf8_offset_to_utf16(&text, 1), 1);
-        assert_eq!(utf8_range_to_utf16(&text, &(1..1 + family.len())), 1..9);
+        assert_eq!(
+            EditBuffer::new(&text).utf16_range(&(1..1 + family.len())),
+            1..9
+        );
         assert_eq!(utf16_range_to_utf8(&text, &(1..9)), 1..1 + family.len());
     }
 

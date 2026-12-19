@@ -1043,44 +1043,49 @@ fn full_screen_resize_keeps_preview_visible_and_shortcut_reversible(cx: &mut gpu
 fn gallery_typing(cx: &mut gpui::TestAppContext) {
     cx.update(gravity_uikit::init);
     cx.update(gravity_uikit::text_input::init);
-    let (gallery, cx) = cx.add_window_view(|window, cx| {
-        let mut gallery = Gallery::new(Options::default(), window, cx);
-        gallery.selected = "text_input";
-        gallery.selected_example = Some("default");
-        gallery.open_groups.insert("Inputs");
-        gallery
-    });
-    for (width, x) in [(1280.0, 420.0), (540.0, 120.0)] {
-        cx.simulate_resize(gpui::size(px(width), px(860.0)));
-        cx.run_until_parked();
-        let in_field = |window: &mut Window, cx: &mut App| {
-            !gallery.read(cx).search.read(cx).is_focused(window)
-                && window
-                    .context_stack()
-                    .iter()
-                    .any(|context| context.contains("TextInput"))
-        };
-        cx.simulate_click(gpui::point(px(x), px(74.0)), gpui::Modifiers::default());
-        assert!(cx.update(in_field));
-        cx.simulate_keystrokes("cmd-a");
-        let mut samples = Vec::new();
-        for i in 0..110 {
-            let start = std::time::Instant::now();
-            cx.simulate_keystrokes("x");
+    for (section, field_context, key) in [
+        ("text_input", "TextInput", "x"),
+        ("text_area", "TextArea", "y"),
+    ] {
+        let (gallery, cx) = cx.add_window_view(|window, cx| {
+            let mut gallery = Gallery::new(Options::default(), window, cx);
+            gallery.selected = section;
+            gallery.selected_example = Some("default");
+            gallery.open_groups.insert("Inputs");
+            gallery
+        });
+        for (width, x) in [(1280.0, 420.0), (540.0, 120.0)] {
+            cx.simulate_resize(gpui::size(px(width), px(860.0)));
             cx.run_until_parked();
-            if i >= 10 {
-                samples.push(start.elapsed());
+            let in_field = |window: &mut Window, cx: &mut App| {
+                !gallery.read(cx).search.read(cx).is_focused(window)
+                    && window
+                        .context_stack()
+                        .iter()
+                        .any(|context| context.contains(field_context))
+            };
+            cx.simulate_click(gpui::point(px(x), px(74.0)), gpui::Modifiers::default());
+            assert!(cx.update(in_field));
+            cx.simulate_keystrokes("cmd-a");
+            let mut samples = Vec::new();
+            for i in 0..110 {
+                let start = std::time::Instant::now();
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                if i >= 10 {
+                    samples.push(start.elapsed());
+                }
             }
+            assert!(cx.update(in_field));
+            cx.simulate_keystrokes("cmd-a cmd-c");
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied, Some(key.repeat(110)));
+            samples.sort();
+            eprintln!(
+                "gallery typing {section} {width} median {:?}, p95 {:?}",
+                samples[50], samples[94]
+            );
         }
-        assert!(cx.update(in_field));
-        cx.simulate_keystrokes("cmd-a cmd-c");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
-        assert_eq!(copied, Some("x".repeat(110)));
-        samples.sort();
-        eprintln!(
-            "gallery typing {width} median {:?}, p95 {:?}",
-            samples[50], samples[94]
-        );
     }
 }
 
