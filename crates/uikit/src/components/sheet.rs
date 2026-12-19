@@ -24,8 +24,7 @@
 //!
 //! # Deviations from the web component
 //!
-//! * Desktop drag starts at the top bar. The URL hash integration
-//!   and ARIA dialogue attributes are web-only.
+//! * The URL hash integration is web-only.
 //! * `container`/`disablePortal` have no GPUI equivalent (always a deferred window layer).
 //! * The sheet is always the full window width, like the web `width: 100%`; [`Sheet::max_width`]
 //!   is a desktop extension for apps that want a narrower panel (the Gravity web Sheet has no
@@ -72,6 +71,7 @@ pub struct Sheet {
     keep_mounted: bool,
     on_close: Option<CloseHandler>,
     title: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     content_padding: Pixels,
     max_height_coefficient: f32,
     max_width: Option<Pixels>,
@@ -107,6 +107,7 @@ impl Sheet {
             keep_mounted: false,
             on_close: None,
             title: None,
+            accessibility_label: None,
             content_padding: px(10.0),
             max_height_coefficient: SHEET_MAX_HEIGHT_COEFFICIENT,
             max_width: None,
@@ -139,6 +140,11 @@ impl Sheet {
     /// close itself — update [`Sheet::open`] and re-render.
     pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -250,6 +256,7 @@ impl RenderOnce for Sheet {
             keep_mounted,
             on_close,
             title,
+            accessibility_label,
             content_padding,
             max_height_coefficient,
             max_width,
@@ -350,7 +357,16 @@ impl RenderOnce for Sheet {
             .bg(theme.color.base_float)
             .when(reduced_motion, |panel| panel.opacity(veil_opacity))
             .occlude()
-            .when(open, |panel| panel.track_focus(&focus.surface))
+            .when(open, |panel| {
+                panel
+                    .track_focus(&focus.surface)
+                    .role(gpui::Role::Dialog)
+                    .when_some(
+                        accessibility_label.or_else(|| title.clone()),
+                        |panel, label| panel.aria_label(label),
+                    )
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
+            })
             .when(!open, |panel| {
                 panel
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
@@ -697,6 +713,97 @@ impl Element for SheetSlide {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn stacked_sheets_restore_each_launcher_and_expose_dialog_names(cx: &mut gpui::TestAppContext) {
+        struct Page {
+            depth: usize,
+            launcher: FocusHandle,
+            more: FocusHandle,
+        }
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let close = |level| {
+                    let page = cx.weak_entity();
+                    move |_: &mut Window, cx: &mut App| {
+                        let _ = page.update(cx, |page, cx| {
+                            page.depth = level;
+                            cx.notify();
+                        });
+                    }
+                };
+                div()
+                    .size_full()
+                    .child(
+                        crate::Button::new("launch")
+                            .label("Open")
+                            .with_focus_handle(self.launcher.clone()),
+                    )
+                    .child(
+                        Sheet::new("first")
+                            .open(self.depth >= 1)
+                            .disable_transition(true)
+                            .title("Filters")
+                            .initial_focus(self.more.clone())
+                            .return_focus(self.launcher.clone())
+                            .on_close(close(0))
+                            .child(
+                                crate::Button::new("more")
+                                    .label("More")
+                                    .with_focus_handle(self.more.clone()),
+                            ),
+                    )
+                    .child(
+                        Sheet::new("second")
+                            .open(self.depth == 2)
+                            .keep_mounted(true)
+                            .disable_transition(true)
+                            .title("Options")
+                            .accessibility_label("Advanced filters")
+                            .return_focus(self.more.clone())
+                            .on_close(close(1)),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, cx| Page {
+            depth: 1,
+            launcher: cx.focus_handle(),
+            more: cx.focus_handle(),
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| {
+                assert!(page.more.is_focused(window));
+                page.depth = 2;
+                cx.notify();
+            })
+        });
+        for depth in [2, 1, 0] {
+            if depth < 2 {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let page = page.read(cx);
+                assert_eq!(page.depth, depth);
+                assert_eq!(page.more.is_focused(window), depth == 1);
+                assert_eq!(page.launcher.is_focused(window), depth == 0);
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert_eq!(tree.matches(r#""role": "Dialog""#).count(), depth, "{tree}");
+                assert_eq!(tree.contains(r#""label": "Filters""#), depth >= 1, "{tree}");
+                assert_eq!(
+                    tree.contains(r#""label": "Advanced filters""#),
+                    depth == 2,
+                    "{tree}"
+                );
+            });
+        }
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn sheet_content_swipe_only_dismisses_when_started_at_the_top(cx: &mut gpui::TestAppContext) {
@@ -764,8 +871,6 @@ mod tests {
             assert_eq!(closes.get(), usize::from(enabled));
         }
     }
-
-    use super::*;
 
     #[cfg(debug_assertions)]
     #[gpui::test]

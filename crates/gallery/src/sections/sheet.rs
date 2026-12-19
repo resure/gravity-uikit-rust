@@ -115,7 +115,7 @@ impl SheetStory {
         let sheet = if self.show_title {
             sheet.title("Sheet title")
         } else {
-            sheet
+            sheet.accessibility_label("Sheet content options")
         };
         sheet
             .child(
@@ -264,6 +264,7 @@ impl Render for SheetStory {
             "multiple-sheets" => root
                 .child(
                     sheet
+                        .accessibility_label("Gravity UI illustration")
                         .child(
                             img(sheet_logo())
                                 .size((viewport.width - px(20.0)).max(px(0.0)))
@@ -285,6 +286,7 @@ impl Render for SheetStory {
                 )
                 .child(
                     Sheet::new("sheet-story-more")
+                        .accessibility_label("Additional details")
                         .open(self.more_open)
                         .return_focus(self.more_opener.clone())
                         .on_close(move |_, cx| {
@@ -311,11 +313,14 @@ impl Render for SheetStory {
                 let margin = px(10.0);
                 let body = viewport.height * SHEET_MAX_HEIGHT_COEFFICIENT - SHEET_TOP_BAR_HEIGHT;
                 root.child(
-                    sheet.content_padding(margin - spacing::X1).child(
-                        div()
-                            .pt(margin + px(1.0))
-                            .child(menu_rows("sheet-story-menu", body - margin - px(1.0))),
-                    ),
+                    sheet
+                        .accessibility_label("Menu")
+                        .content_padding(margin - spacing::X1)
+                        .child(
+                            div()
+                                .pt(margin + px(1.0))
+                                .child(menu_rows("sheet-story-menu", body - margin - px(1.0))),
+                        ),
                 )
             }
             _ => unreachable!(),
@@ -489,6 +494,7 @@ impl Render for SheetDemo {
             )
             .child(
                 Sheet::new("gallery-sheet-stack")
+                    .accessibility_label("Gravity UI illustration")
                     .open(self.open && self.example == SheetExample::Stacked)
                     .on_close(close.clone())
                     .child(
@@ -517,6 +523,7 @@ impl Render for SheetDemo {
                     )
                     .child(
                         Sheet::new("gallery-sheet-more")
+                            .accessibility_label("Additional details")
                             .open(self.more_open)
                             .on_close(move |_, cx| {
                                 let _ = close_more.update(cx, |this, cx| {
@@ -541,6 +548,7 @@ impl Render for SheetDemo {
             )
             .child(
                 Sheet::new("gallery-sheet-menu")
+                    .accessibility_label("Menu")
                     .open(self.open && self.example == SheetExample::Menu)
                     .content_padding(px(10.0) - spacing::X1)
                     .on_close(close)
