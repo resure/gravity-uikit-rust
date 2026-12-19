@@ -59,6 +59,7 @@ type PinChangeHandler = Rc<dyn Fn(&Vec<String>, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct PinInput {
     id: SharedString,
+    accessibility_label: SharedString,
     value: Option<Vec<String>>,
     default_value: Vec<String>,
     auto_focus: bool,
@@ -93,6 +94,7 @@ impl PinInput {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            accessibility_label: "PIN code".into(),
             value: None,
             default_value: Vec::new(),
             auto_focus: false,
@@ -110,6 +112,11 @@ impl PinInput {
             on_change: None,
             on_complete: None,
         }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = label.into();
+        self
     }
 
     /// The cells (Gravity `value?: string[]`).
@@ -316,6 +323,13 @@ impl PinEditing {
             input_type: PinInputType::Numeric,
             on_change: None,
             on_complete: None,
+        }
+    }
+
+    fn focus_cell(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.disabled {
+            window.focus(&self.handle, cx);
+            self.move_to(index, cx);
         }
     }
 
@@ -557,6 +571,7 @@ fn pin_cell(
     index: usize,
     state: &Entity<PinEditing>,
     active: bool,
+    accessibility_label: Option<&SharedString>,
     placeholder: Option<&SharedString>,
     invalid: bool,
     size: TextInputSize,
@@ -607,6 +622,39 @@ fn pin_cell(
     let radius = size.radius(theme);
     let mut cell = div()
         .id(id)
+        .when_some(accessibility_label, |cell, name| {
+            let count = pin.cells.len();
+            cell.role(if pin.masked {
+                gpui::Role::PasswordInput
+            } else {
+                gpui::Role::TextInput
+            })
+            .aria_label(format!("{} of {count}, {name}", index + 1))
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(count)
+            .when(!value.is_empty(), |cell| cell.aria_value(label.clone()))
+            .when(placeholder_visible, |cell| {
+                cell.when_some(placeholder.cloned(), |cell, text| {
+                    cell.aria_placeholder(text)
+                })
+            })
+            .when(active, |cell| cell.aria_active_descendant())
+            .when(!disabled, |cell| {
+                let state = state.clone();
+                cell.on_a11y_action(gpui::accesskit::Action::Focus, move |_, window, cx| {
+                    state.update(cx, |pin, cx| pin.focus_cell(index, window, cx));
+                })
+            })
+            .a11y_synthetic_children(move |tree| {
+                if invalid {
+                    tree.parent_node()
+                        .set_invalid(gpui::accesskit::Invalid::True);
+                }
+                if disabled {
+                    tree.parent_node().set_disabled();
+                }
+            })
+        })
         .relative()
         .flex()
         .items_center()
@@ -631,12 +679,7 @@ fn pin_cell(
             .cursor(CursorStyle::IBeam)
             .hover(move |style| style.border_color(hover))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                state.update(cx, |pin, cx| {
-                    if !pin.disabled {
-                        window.focus(&pin.handle, cx);
-                        pin.move_to(index, cx);
-                    }
-                });
+                state.update(cx, |pin, cx| pin.focus_cell(index, window, cx));
             });
     }
     if active {
@@ -756,6 +799,7 @@ impl RenderOnce for PinInput {
                 index,
                 &state,
                 focused && index == pin.active,
+                window.is_a11y_active().then_some(&self.accessibility_label),
                 self.placeholder.as_ref(),
                 self.invalid,
                 self.size,
@@ -771,7 +815,15 @@ impl RenderOnce for PinInput {
                     .child(cell)
             });
         }
-        let mut root = v_flex().id(ElementId::Name(self.id)).child(cells);
+        let error = self.error_message.filter(|_| self.invalid);
+        let mut root = v_flex()
+            .id(ElementId::Name(self.id))
+            .role(gpui::Role::Group)
+            .aria_label(self.accessibility_label)
+            .when_some(error.clone().or_else(|| self.hint.clone()), |root, text| {
+                root.aria_description(text)
+            })
+            .child(cells);
         if self.responsive {
             root = root.w_full();
         }
@@ -782,7 +834,6 @@ impl RenderOnce for PinInput {
                 rtl,
             );
         }
-        let error = self.error_message.filter(|_| self.invalid);
         if error.is_some() || self.hint.is_some() {
             let mut additional = h_flex()
                 .when(rtl, |row| row.flex_row_reverse().text_right())
@@ -817,6 +868,75 @@ impl RenderOnce for PinInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn pin_accessibility_follows_paste_and_keyboard_focus(cx: &mut gpui::TestAppContext) {
+        #[derive(Default)]
+        struct Code {
+            changes: Vec<Vec<String>>,
+            completions: usize,
+        }
+        impl gpui::Render for Code {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                PinInput::new("test-pin")
+                    .accessibility_label("Verification code")
+                    .mask(true)
+                    .placeholder("–")
+                    .error("Incorrect PIN")
+                    .on_change(cx.listener(|this, value: &Vec<String>, _, _| {
+                        this.changes.push(value.clone())
+                    }))
+                    .on_complete(cx.listener(|this, _, _, _| this.completions += 1))
+            }
+        }
+        cx.update(crate::init);
+        let (code, cx) = cx.add_window_view(|_, _| Code::default());
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        let focus = |cx: &mut gpui::VisualTestContext, index: usize, filled: usize| {
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            assert!(tree.contains(r#""tab_stop_count": 1"#));
+            assert_eq!(tree.matches(r#""role": "PasswordInput""#).count(), 4);
+            assert_eq!(tree.matches(r#""value":"#).count(), filled);
+            assert_eq!(tree.matches(r#""value": "•""#).count(), filled);
+            assert!(tree.contains("Incorrect PIN"));
+            let (_, focus) = tree
+                .split_once(r#""active_descendant_focus": ""#)
+                .expect("focused cell");
+            let (node, _) = focus.split_once('"').unwrap();
+            let (_, active) = tree.split_once(&format!(r#""{node}": {{"#)).unwrap();
+            assert!(
+                active
+                    .split_once('}')
+                    .unwrap()
+                    .0
+                    .contains(&format!("{index} of 4, Verification code")),
+                "{tree}"
+            );
+        };
+        focus(cx, 1, 0);
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("123".into())));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        });
+        focus(cx, 4, 3);
+        cx.simulate_keystrokes("4 left");
+        focus(cx, 3, 4);
+        cx.simulate_keystrokes("backspace backspace");
+        focus(cx, 2, 2);
+        cx.update(|_, cx| {
+            let code = code.read(cx);
+            assert_eq!(code.completions, 1);
+            assert_eq!(code.changes.last().unwrap(), &["1", "", "", "4"]);
+        });
+    }
 
     #[test]
     fn normalizes_cells_without_shifting_holes_and_keeps_first_character() {
