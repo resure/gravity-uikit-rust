@@ -102,6 +102,11 @@ enum Owner {
     Anonymous(Bounds<Pixels>, SharedString),
 }
 
+fn unscrolled_bounds(mut bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    bounds.origin -= window.pixel_snap_point(window.element_offset());
+    bounds
+}
+
 impl Owner {
     fn matches_element(&self, id: Option<&GlobalElementId>, bounds: Bounds<Pixels>) -> bool {
         match (self, id) {
@@ -592,7 +597,7 @@ impl SelectionPaint {
         let owner = if let Some(id) = id {
             Owner::Named(id.iter().cloned().collect(), geometry.text.clone())
         } else {
-            Owner::Anonymous(bounds, geometry.text.clone())
+            Owner::Anonymous(unscrolled_bounds(bounds, window), geometry.text.clone())
         };
         let state = window_selection(window, cx);
         {
@@ -1000,11 +1005,11 @@ impl Element for SelectableText {
                         .is_some_and(|last| last.y + height < clip.top())));
         let owns_selection = || {
             existing_window_selection(window, cx).is_some_and(|selection| {
-                selection
-                    .borrow()
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.owner.matches_element(id, bounds))
+                selection.borrow().active.as_ref().is_some_and(|active| {
+                    active
+                        .owner
+                        .matches_element(id, unscrolled_bounds(bounds, window))
+                })
             })
         };
         if fully_clipped && !owns_selection() {
@@ -1091,6 +1096,50 @@ fn visible_nowrap_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn copy_after_scroll_preserves_the_selected_word(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+        struct Page(gpui::ScrollHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .id("page")
+                    .w(px(200.))
+                    .h(px(80.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(div().h(px(400.)).child(crate::Text::new("alpha beta")))
+            }
+        }
+        cx.update(crate::init);
+        let scroll = gpui::ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Page(scroll.clone()));
+        let position = point(px(8.), px(8.));
+        cx.simulate_event(MouseDownEvent {
+            position,
+            click_count: 2,
+            button: MouseButton::Left,
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+        for y in [0., -3.25, -120., 0.] {
+            scroll.set_offset(point(px(0.), px(y)));
+            cx.update(|window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string("empty".into()));
+                window.refresh();
+            });
+            cx.run_until_parked();
+            assert_eq!(scroll.offset().y, px(y));
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            });
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), Some("alpha"), "scroll offset {y}");
+        }
+    }
 
     #[test]
     fn nowrap_selection_includes_the_lines_crossing_the_clip_edges() {
