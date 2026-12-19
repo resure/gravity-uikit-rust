@@ -652,7 +652,7 @@ impl Button {
         self
     }
 
-    pub(crate) fn max_width_full(mut self) -> Self {
+    pub fn max_width_full(mut self) -> Self {
         self.max_width = Some(relative(1.0));
         self
     }
@@ -1299,6 +1299,7 @@ impl RenderOnce for Button {
         });
         let mut root = div()
             .id(element_id)
+            .debug_selector(|| format!("button-{id}"))
             .when(animating, crate::styling::animate_visible)
             .role(if href.is_some() {
                 gpui::Role::Link

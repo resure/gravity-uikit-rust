@@ -284,6 +284,8 @@ impl Render for Promotion {
         let colors = &cx.theme().color;
         let rtl = gravity_uikit::theme::direction(cx).is_rtl();
         h_flex()
+            .w_full()
+            .flex_wrap()
             .items_start()
             .gap(px(16.0))
             .when(rtl, gpui::Styled::flex_row_reverse)
@@ -294,7 +296,11 @@ impl Render for Promotion {
             )
             .child(
                 v_flex()
-                    .min_w(px(320.0))
+                    .debug_selector(|| "promotion-text".into())
+                    .flex_grow_1()
+                    .flex_basis(px(200.))
+                    .min_w_0()
+                    .max_w_full()
                     .when(rtl, gpui::Styled::text_right)
                     .child(
                         div()
@@ -306,18 +312,18 @@ impl Render for Promotion {
                     )
                     .child(
                         div()
-                            .text_color(colors.private_black_700)
+                            .text_color(colors.text_primary)
                             .child("Try to view alerts in mobile app."),
                     )
                     .child(
                         div()
-                            .text_color(colors.private_black_700)
+                            .text_color(colors.text_primary)
                             .child("You may set up push-notifications to prevent missing."),
                     )
                     .child(
                         div()
                             .mt(px(16.0))
-                            .text_color(colors.private_black_300)
+                            .text_color(colors.text_secondary)
                             .child("Point the camera at the QR-code."),
                     ),
             )
@@ -340,7 +346,7 @@ impl Render for ToasterStory {
             .when_else(rtl, |col| col.items_end().pr(px(20.0)), |col| col.items_start().pl(px(20.0)))
             .gap(px(13.0))
             .children(ToastTheme::ALL.map(|theme| {
-                theme_trigger(theme, cx).on_click(cx.listener(move |demo, _, _, cx| {
+                theme_trigger(theme, cx).max_width_full().on_click(cx.listener(move |demo, _, _, cx| {
                     demo.push(create_theme_toast(theme), cx);
                 }))
             }))
@@ -348,6 +354,7 @@ impl Render for ToasterStory {
                 Button::new("toast-create-custom")
                     .label("Create custom toast")
                     .size(ButtonSize::L)
+                    .max_width_full()
                     .view(ButtonView::Outlined)
                     .on_click(cx.listener(move |demo, _, _, cx| {
                         let contents = cx.new(|_| Promotion);
@@ -367,6 +374,7 @@ impl Render for ToasterStory {
                 Button::new("toast-create-long")
                     .label("Create toast with long content")
                     .size(ButtonSize::L)
+                    .max_width_full()
                     .view(ButtonView::Outlined)
                     .on_click(cx.listener(|demo, _, _, cx| {
                         let title = "Lorem ipsum dolor sit amet consectetur adipisicing elit.";
@@ -382,6 +390,7 @@ impl Render for ToasterStory {
                 Button::new("toast-create-updating")
                     .label("Create dynamically updating toast")
                     .size(ButtonSize::L)
+                    .max_width_full()
                     .on_click(cx.listener(|demo, _, window, cx| {
                         let id = demo.push(Toast::normal("Updating Toast").description(DYNAMIC_CONTENT[0]), cx);
                         let host = demo.host.downgrade();
@@ -406,6 +415,7 @@ impl Render for ToasterStory {
                 Button::new("toast-story-override")
                     .label("Override last toast")
                     .size(ButtonSize::L)
+                    .max_width_full()
                     .disabled(self.last.is_none())
                     .on_click(cx.listener(|demo, _, _, cx| {
                         if let Some(id) = &demo.last {
@@ -424,15 +434,17 @@ impl Render for ToasterStory {
                 Button::new("toast-story-singleton")
                     .label("Add toast via Toaster API")
                     .size(ButtonSize::L)
+                    .max_width_full()
                     .on_click(|_, _, cx| {
                         Toaster::push(cx, Toast::normal("Singleton Toast")
-                            .description("I am separate toast, which can be added outside of react!"));
+                            .description("This toast was added through the global Toaster API."));
                     }),
             )
             .child(
                 Button::new("toast-story-clear")
                     .label("Remove all toasts")
                     .size(ButtonSize::L)
+                    .max_width_full()
                     .view(ButtonView::OutlinedDanger)
                     .on_click(cx.listener(|demo, _, _, cx| {
                         demo.host.update(cx, ToasterHost::clear);
@@ -446,25 +458,73 @@ impl Render for ToasterStory {
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
     match id {
-        "default" => div().child(window.use_keyed_state("toaster-default-example", cx, |_, cx| {
-            let host = Toaster::host(cx);
-            host.update(cx, ToasterHost::clear);
-            ToasterStory { host, last: None }
-        })),
-        "toast-playground" => div().child(window.use_keyed_state("toast-playground-example", cx, |_, cx| {
-            let mut host = ToasterHost::new(cx);
-            host.push(
-                Toast::danger("deleniti illo antepono benevolentia adiuvo")
-                    .description("Aegrus dens suscipit. Vos mollitia ventito nostrum esse utilis ustilo quia.")
-                    .actions([
-                        ToastAction::new("cibus", |_, _| {}).view(ButtonView::Outlined).remove_after_click(false),
-                        ToastAction::new("currus", |_, _| {}).view(ButtonView::Flat).remove_after_click(false),
-                    ])
-                    .no_auto_hide(),
-                cx,
-            );
-            host
-        })),
+        "default" => div().child(
+            window.use_keyed_state("toaster-default-example", cx, |_, cx| {
+                let host = Toaster::host(cx);
+                host.update(cx, ToasterHost::clear);
+                ToasterStory { host, last: None }
+            }),
+        ),
+        "toast-playground" => {
+            div().child(
+                window.use_keyed_state("toast-playground-example", cx, |_, cx| playground(cx)),
+            )
+        }
         _ => unreachable!(),
+    }
+}
+
+fn playground(cx: &mut Context<ToasterHost>) -> ToasterHost {
+    let mut host = ToasterHost::new(cx);
+    host.push(
+        Toast::danger("deleniti illo antepono benevolentia adiuvo")
+            .description(
+                "Aegrus dens suscipit. Vos mollitia ventito nostrum esse utilis ustilo quia.",
+            )
+            .actions([
+                ToastAction::new("cibus", |_, _| {})
+                    .view(ButtonView::Outlined)
+                    .remove_after_click(false),
+                ToastAction::new("currus", |_, _| {})
+                    .view(ButtonView::Flat)
+                    .remove_after_click(false),
+            ])
+            .no_auto_hide(),
+        cx,
+    );
+    host
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn custom_toast_fits_narrow_and_wide_windows(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    let (_, cx) = cx.add_window_view(|_, cx| ToasterStory {
+        host: Toaster::host(cx),
+        last: None,
+    });
+    cx.simulate_resize(gpui::size(px(220.), px(740.)));
+    cx.run_until_parked();
+    let button = cx.debug_bounds("button-toast-create-updating").unwrap();
+    assert!(button.right() <= px(220.), "{button:?}");
+    let custom = cx.debug_bounds("button-toast-create-custom").unwrap();
+    cx.simulate_click(custom.center(), Default::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(650));
+    for width in [220., 700.] {
+        cx.simulate_resize(gpui::size(px(width), px(740.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let text = cx.debug_bounds("promotion-text").unwrap();
+        let toast = cx.debug_bounds("toast-surface-0").unwrap();
+        assert!(
+            text.left() >= toast.left() && text.right() <= toast.right(),
+            "{text:?} {toast:?}"
+        );
+        if width < 450. {
+            assert!(text.top() >= toast.top() + px(86.));
+        } else {
+            assert!(text.top() < toast.top() + px(86.));
+        }
     }
 }
