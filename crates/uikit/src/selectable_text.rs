@@ -1137,6 +1137,46 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn copy_all_uses_source_text_behind_ellipsis(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+        const CONTENT: &str = "Read the full guide to space travel 👩‍🚀 and beyond";
+        struct Page(bool);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let text = crate::Text::new(CONTENT);
+                div().w(px(90.)).child(if self.0 {
+                    text.line_clamp(2)
+                } else {
+                    text.ellipsis()
+                })
+            }
+        }
+        cx.update(crate::init);
+        for clamp in [false, true] {
+            let (_, cx) = cx.add_window_view(|_, _| Page(clamp));
+            let position = point(px(8.), px(8.));
+            cx.simulate_event(MouseDownEvent {
+                position,
+                click_count: 2,
+                button: MouseButton::Left,
+                ..Default::default()
+            });
+            cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+            let shortcuts = if cfg!(target_os = "macos") {
+                [("cmd-c", "Read"), ("cmd-a cmd-c", CONTENT)]
+            } else {
+                [("ctrl-c", "Read"), ("ctrl-a ctrl-c", CONTENT)]
+            };
+            for (keys, expected) in shortcuts {
+                cx.simulate_keystrokes(keys);
+                let copied =
+                    cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+                assert_eq!(copied.as_deref(), Some(expected));
+            }
+        }
+    }
+
+    #[gpui::test]
     fn adjust_selected_text_with_arrow_keys(cx: &mut gpui::TestAppContext) {
         use gpui::prelude::*;
         struct Page;

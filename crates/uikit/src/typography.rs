@@ -647,12 +647,7 @@ struct ClipboardSource {
 }
 
 impl ClipboardSource {
-    fn new(mut text: SharedString, lines: Vec<Range<usize>>) -> Self {
-        if let Some(end) = lines.last().map(|line| line.end)
-            && end < text.len()
-        {
-            text = text[..end].to_owned().into();
-        }
+    fn new(text: SharedString, lines: Vec<Range<usize>>) -> Self {
         Self { text, lines }
     }
 }

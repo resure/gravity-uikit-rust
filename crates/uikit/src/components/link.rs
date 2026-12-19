@@ -175,6 +175,16 @@ impl ParentElement for Link {
     }
 }
 
+fn plain_text(child: &mut AnyElement) -> Option<SharedString> {
+    if let Some(text) = child.downcast_mut::<SharedString>() {
+        Some(text.clone())
+    } else {
+        child
+            .downcast_mut::<&'static str>()
+            .map(|text| (*text).into())
+    }
+}
+
 impl RenderOnce for Link {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
@@ -207,25 +217,29 @@ impl RenderOnce for Link {
         let theme = cx.theme();
         let (rest, hover) = view.colors(theme, visitable && visited);
         let mut name: Option<SharedString> = None;
-        let children = children.into_iter().enumerate().map(|(index, mut child)| {
-            let text = if let Some(text) = child.downcast_mut::<SharedString>() {
-                Some(text.clone())
-            } else {
-                child
-                    .downcast_mut::<&'static str>()
-                    .map(|text| (*text).into())
+        let mut parts = children.into_iter().enumerate().peekable();
+        let children = std::iter::from_fn(|| {
+            let (index, mut child) = parts.next()?;
+            let Some(mut text) = plain_text(&mut child) else {
+                return Some(child);
             };
-            if let Some(text) = text {
-                if accessibility_label.is_none() {
-                    name = Some(match name.take() {
-                        Some(prefix) => format!("{prefix}{text}").into(),
-                        None => text.clone(),
-                    });
-                }
-                selectable_plain_text(("link-text", index), text).into_any_element()
-            } else {
-                child
+            let mut joined = None;
+            while let Some(next) = parts.peek_mut().and_then(|(_, part)| plain_text(part)) {
+                joined
+                    .get_or_insert_with(|| text.to_string())
+                    .push_str(&next);
+                parts.next();
             }
+            if let Some(joined) = joined {
+                text = joined.into();
+            }
+            if accessibility_label.is_none() {
+                name = Some(match name.take() {
+                    Some(prefix) => format!("{prefix}{text}").into(),
+                    None => text.clone(),
+                });
+            }
+            Some(selectable_plain_text(("link-text", index), text).into_any_element())
         });
 
         let mut root = div()
@@ -339,25 +353,31 @@ mod tests {
         }
         assert_eq!(*clicks.borrow(), [0, 1, 2]);
         let start = point(px(2.), px(8.));
-        let end = point(px(27.), px(8.));
         cx.simulate_click(start, Default::default());
         assert_eq!(*clicks.borrow(), [0, 1, 2, 0]);
-        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
-        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
-        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
-        assert_eq!(*clicks.borrow(), [0, 1, 2, 0]);
-        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-            "cmd-c"
-        } else {
-            "ctrl-c"
-        });
-        let copied = cx
-            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
-            .unwrap();
-        assert!(
-            !copied.is_empty() && "Read ".starts_with(&copied),
-            "{copied}"
-        );
+        for x in [27., 120.] {
+            let end = point(px(x), px(8.));
+            cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            assert_eq!(*clicks.borrow(), [0, 1, 2, 0]);
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            });
+            let copied = cx
+                .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .unwrap();
+            if x == 27. {
+                assert!(
+                    !copied.is_empty() && "Read ".starts_with(&copied),
+                    "{copied}"
+                );
+            } else {
+                assert_eq!(copied, "Read docs");
+            }
+        }
     }
 
     #[test]
