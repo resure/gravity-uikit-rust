@@ -42,6 +42,7 @@ fn custom_button() -> Disclosure {
     Disclosure::new("gallery-disclosure-custom-button")
         .summary_button(
             Button::new("gallery-disclosure-summary-button")
+                .max_width_full()
                 .start_icon(Icon::new(IconName::Check).size(px(14.0)))
                 .label("Custom summary")
                 .end_icon(Icon::new(IconName::Check).size(px(14.0))),
@@ -51,8 +52,11 @@ fn custom_button() -> Disclosure {
 }
 
 fn empty_custom_button() -> Disclosure {
-    Disclosure::new("gallery-disclosure-custom-empty")
-        .summary_button(Button::new("gallery-disclosure-summary-empty").label("Without content"))
+    Disclosure::new("gallery-disclosure-custom-empty").summary_button(
+        Button::new("gallery-disclosure-summary-empty")
+            .max_width_full()
+            .label("Without content"),
+    )
 }
 
 fn label_summary() -> Disclosure {
@@ -62,6 +66,26 @@ fn label_summary() -> Disclosure {
         .child("Default content")
 }
 
+fn sizes() -> [Disclosure; 3] {
+    [
+        ("gallery-disclosure-size-m", "m", DisclosureSize::M),
+        ("gallery-disclosure-size-l", "l", DisclosureSize::L),
+        ("gallery-disclosure-size-xl", "xl", DisclosureSize::Xl),
+    ]
+    .map(|(key, label, size)| default_summary(key, label).size(size))
+}
+
+fn arrow_positions() -> [Disclosure; 2] {
+    [
+        (
+            "gallery-disclosure-arrow-start",
+            DisclosureArrowPosition::Start,
+        ),
+        ("gallery-disclosure-arrow-end", DisclosureArrowPosition::End),
+    ]
+    .map(|(key, position)| default_summary(key, "Default content").arrow_position(position))
+}
+
 pub fn example(id: &'static str, _: &mut Window, _: &mut App) -> gpui::Div {
     let story = v_flex().w_full().gap(px(10.0));
     match id {
@@ -69,26 +93,8 @@ pub fn example(id: &'static str, _: &mut Window, _: &mut App) -> gpui::Div {
             "gallery-disclosure-collapsed",
             "Default content",
         )),
-        "size" => story.children(
-            [
-                ("gallery-disclosure-size-m", "m", DisclosureSize::M),
-                ("gallery-disclosure-size-l", "l", DisclosureSize::L),
-                ("gallery-disclosure-size-xl", "xl", DisclosureSize::Xl),
-            ]
-            .map(|(key, label, size)| default_summary(key, label).size(size)),
-        ),
-        "arrow-position" => story.children(
-            [
-                (
-                    "gallery-disclosure-arrow-start",
-                    DisclosureArrowPosition::Start,
-                ),
-                ("gallery-disclosure-arrow-end", DisclosureArrowPosition::End),
-            ]
-            .map(|(key, position)| {
-                default_summary(key, "Default content").arrow_position(position)
-            }),
-        ),
+        "size" => story.children(sizes()),
+        "arrow-position" => story.children(arrow_positions()),
         "custom" => story
             .child(custom_button())
             .child(empty_custom_button())
@@ -253,6 +259,7 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     Disclosure::new("gallery-disclosure-custom-button")
                         .summary_button(
                             Button::new("gallery-disclosure-summary-button")
+                                .max_width_full()
                                 .start_icon(IconName::Check)
                                 .label("Custom summary")
                                 .end_icon(IconName::Check),
@@ -263,7 +270,9 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 )
                 .child(
                     Disclosure::new("gallery-disclosure-custom-empty").summary_button(
-                        Button::new("gallery-disclosure-summary-empty").label("Without content"),
+                        Button::new("gallery-disclosure-summary-empty")
+                            .max_width_full()
+                            .label("Without content"),
                     ),
                 )
                 .child(

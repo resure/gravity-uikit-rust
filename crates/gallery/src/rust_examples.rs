@@ -331,7 +331,11 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             example_file!("dialog", Some("impl DialogStories"), "showcase_dialog")
         }
         ("dialog", _) => example_file!("dialog", Some("impl Render for DialogDemo"), "render"),
-        ("disclosure", _) => example_file!("disclosure", function),
+        ("disclosure", Some("default")) => example_file!("disclosure", "default_summary"),
+        ("disclosure", Some("size")) => example_file!("disclosure", "sizes"),
+        ("disclosure", Some("arrow-position")) => example_file!("disclosure", "arrow_positions"),
+        ("disclosure", Some("custom")) => example_file!("disclosure", "custom_button"),
+        ("disclosure", None) => example_file!("disclosure", "section"),
         ("divider", _) => example_file!("divider", function),
         ("drawer", Some(id)) => example_file!(
             "drawer",
@@ -884,6 +888,22 @@ mod tests {
             assert!(entry.contains(setting), "{id}");
         }
         assert_eq!(entries.len(), sections::examples("accordion").len());
+    }
+
+    #[test]
+    fn disclosure_stories_show_the_selected_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (id, setting) in [
+            ("default", ".summary("),
+            ("size", ".size(size)"),
+            ("arrow-position", ".arrow_position(position)"),
+            ("custom", ".summary_button("),
+        ] {
+            let entry = source("disclosure", Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            assert!(entry.contains(setting), "{id}");
+        }
+        assert_eq!(entries.len(), sections::examples("disclosure").len());
     }
 
     #[test]
