@@ -327,13 +327,17 @@ impl RenderOnce for LabelShimmer {
         let color = self.color;
         let radius = self.radius;
         let rtl = self.rtl;
-        let start = animation_start(self.id, window, cx);
+        let start = (!prefers_reduced_motion(cx)).then(|| animation_start(self.id, window, cx));
         canvas(
-            move |bounds, window, cx| visible_phase(bounds, window, cx, Some(start), 2000),
+            move |bounds, window, cx| visible_phase(bounds, window, cx, start, 2000),
             move |bounds, progress, window, _| {
                 let Some(progress) = progress else { return };
                 let width = bounds.size.width;
-                let translated = width * (2.0 * progress - 1.0);
+                let translated = if start.is_some() {
+                    width * (2.0 * progress - 1.0)
+                } else {
+                    px(0.)
+                };
                 let left = translated.max(Pixels::ZERO);
                 let right = (translated + width).min(width);
                 if right <= left {

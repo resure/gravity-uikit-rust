@@ -4,9 +4,6 @@
 //! `rect`/`square`/`circle`/`text` variants, five sizes (`xs`…`xl` = 20/24/28/36/44 px tall with
 //! the matching radii), and `gradient`/`pulse`/`none` animations.
 //!
-//! The default gradient sweeps across the shape in 1.2 seconds. Reduced motion holds the
-//! gradient in place. Gravity's explicit pulse animation still runs at 1.5 seconds.
-//!
 //! # Deviations from the web component
 //!
 //! * Percentage dimensions use fractions of the parent through `width_fraction` and
@@ -271,8 +268,7 @@ impl RenderOnce for Skeleton {
 
         let rtl = crate::theme::direction(cx).is_rtl();
         let reduced_motion = crate::prefers_reduced_motion(cx);
-        let animated = self.animation == SkeletonAnimation::Pulse
-            || (self.animation == SkeletonAnimation::Gradient && !reduced_motion);
+        let animated = !reduced_motion && self.animation != SkeletonAnimation::None;
         let start = if animated {
             let id = ElementId::Name(format!("{}-{}", self.id, self.animation.name()).into());
             Some(animation_start(id, window, cx))

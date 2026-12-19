@@ -114,8 +114,7 @@ impl LoadingStripes {
 
 impl RenderOnce for LoadingStripes {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let start = self
-            .animated
+        let start = (self.animated && !crate::prefers_reduced_motion(cx))
             .then(|| animation_start(self.id.clone(), window, cx));
         let outset = match &self.clip {
             StripeClip::Rounded(rounded) => rounded.layout_border,
@@ -125,7 +124,7 @@ impl RenderOnce for LoadingStripes {
             move |bounds, window, cx| visible_phase(bounds, window, cx, start, 500),
             move |bounds, phase, window, _| {
                 let Some(phase) = phase else { return };
-                let translation = if self.animated {
+                let translation = if start.is_some() {
                     px(-12.0 * (1.0 - phase))
                 } else {
                     Pixels::ZERO
@@ -419,7 +418,8 @@ impl Spinner {
 
 impl RenderOnce for Spinner {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let start = self.animated.then(|| animation_start(self.id, window, cx));
+        let start = (self.animated && !crate::prefers_reduced_motion(cx))
+            .then(|| animation_start(self.id, window, cx));
         canvas(
             move |bounds, window, cx| visible_phase(bounds, window, cx, start, 1000),
             move |bounds, phase, window, _| {
@@ -461,4 +461,50 @@ fn paint_spinner(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mu
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn loading_effects_stop_and_resume_with_motion_preference(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        Label, Loader, MotionPreference, Skeleton, SkeletonAnimation, set_motion_preference,
+    };
+    use gpui::{div, prelude::*};
+    struct Indicators;
+    impl gpui::Render for Indicators {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .child(Loader::new("loader"))
+                .child(Label::new("label").loading(true))
+                .child(
+                    Skeleton::new("pulse")
+                        .animation(SkeletonAnimation::Pulse)
+                        .width(px(80.)),
+                )
+                .child(Spinner::new(px(16.), gpui::black()).animated())
+                .child(
+                    div()
+                        .relative()
+                        .size(px(30.))
+                        .child(LoadingStripes::new(gpui::black()).animated()),
+                )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        set_motion_preference(cx, MotionPreference::Full);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Indicators);
+    let frame = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx))
+    };
+    assert!(frame(cx) > 0);
+    cx.update(|_, cx| set_motion_preference(cx, MotionPreference::Reduced));
+    frame(cx);
+    assert_eq!(frame(cx), 0);
+    cx.update(|_, cx| set_motion_preference(cx, MotionPreference::Full));
+    assert!(frame(cx) > 0);
 }

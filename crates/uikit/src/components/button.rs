@@ -1520,11 +1520,7 @@ impl RenderOnce for Button {
                 .stripe(background_hover)
                 .rounded(corners, layout_border, paint_border)
                 .id(ElementId::Name(format!("{id}-loading").into()));
-            root = if crate::prefers_reduced_motion(cx) {
-                root.child(stripes)
-            } else {
-                root.child(stripes.animated())
-            };
+            root = root.child(stripes.animated());
         }
 
         let content = ButtonContents {

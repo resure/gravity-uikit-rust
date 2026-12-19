@@ -353,20 +353,16 @@ impl Progress {
 fn loading_stripes(
     theme: &Theme,
     id: ElementId,
-    animate: bool,
     track_bounds: &Rc<Cell<Bounds<Pixels>>>,
     radius: Pixels,
     translated_rtl: Option<bool>,
 ) -> AnyElement {
-    let stripes = LoadingStripes::new(Hsla::transparent_black())
+    LoadingStripes::new(Hsla::transparent_black())
         .stripe(with_alpha_value(theme.color.text_light_primary, 0.3))
         .track_clip(track_bounds.clone(), radius, translated_rtl)
-        .id(id);
-    if animate {
-        stripes.animated().into_any_element()
-    } else {
-        stripes.into_any_element()
-    }
+        .id(id)
+        .animated()
+        .into_any_element()
 }
 
 fn segment_fill(
@@ -582,14 +578,7 @@ impl RenderOnce for Progress {
                     .child(segment_fill(&track_bounds, radius, segment.color))
                     .when(segment.loading, |element| {
                         let id = ElementId::NamedInteger("progress-stripes".into(), index as u64);
-                        element.child(loading_stripes(
-                            &theme,
-                            id,
-                            motion_enabled,
-                            &track_bounds,
-                            radius,
-                            None,
-                        ))
+                        element.child(loading_stripes(&theme, id, &track_bounds, radius, None))
                     })
                     .when_some(segment.title, |element, title| {
                         element.tooltip(move |window, cx| {
@@ -637,7 +626,6 @@ impl RenderOnce for Progress {
                         element.child(loading_stripes(
                             &theme,
                             "progress-stripes".into(),
-                            motion_enabled,
                             &track_bounds,
                             radius,
                             Some(rtl),

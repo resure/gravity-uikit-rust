@@ -104,13 +104,13 @@ impl RenderOnce for Loader {
             .rtl
             .unwrap_or_else(|| crate::theme::direction(cx).is_rtl());
         let id = ElementId::Name(self.id);
-        let start = animation_start(id, window, cx);
+        let start = (!crate::prefers_reduced_motion(cx)).then(|| animation_start(id, window, cx));
         let color: Hsla = cx.theme().color.base_brand.into();
         let height = self.size.base_height();
         let bar_width = height * 0.25;
         let side_height = height / 1.5;
         canvas(
-            move |bounds, window, cx| visible_elapsed(bounds, window, cx, Some(start)),
+            move |bounds, window, cx| visible_elapsed(bounds, window, cx, start),
             move |bounds, elapsed, window, _| {
                 let Some(elapsed) = elapsed else { return };
                 for (index, bar_height) in
