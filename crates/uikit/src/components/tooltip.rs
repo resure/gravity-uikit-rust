@@ -416,7 +416,7 @@ impl TooltipDelayGroup {
         }
     }
 
-    fn closed(&self, runtime: &Runtime) {
+    fn closed(&self, runtime: &Runtime, cx: &App) {
         let member = Rc::downgrade(runtime);
         let mut state = self.state.borrow_mut();
         state
@@ -424,7 +424,7 @@ impl TooltipDelayGroup {
             .retain(|other| other.strong_count() > 0 && !Weak::ptr_eq(other, &member));
         if Weak::ptr_eq(&state.active, &member) {
             state.active = Weak::new();
-            state.warm_until = Instant::now().checked_add(self.skip_delay);
+            state.warm_until = cx.background_executor().now().checked_add(self.skip_delay);
         }
     }
 }
@@ -588,7 +588,7 @@ struct TooltipRuntime {
     feedback: Option<(u64, bool)>,
     feedback_suppressed: bool,
     open: bool,
-    hover_scroll_offset: Option<Point<Pixels>>,
+    last_scroll_offset: Option<Point<Pixels>>,
     timer: Option<Task<()>>,
 }
 
@@ -607,7 +607,7 @@ impl TooltipRuntime {
             feedback: None,
             feedback_suppressed: false,
             open: false,
-            hover_scroll_offset: None,
+            last_scroll_offset: None,
             timer: None,
         }
     }
@@ -653,7 +653,6 @@ impl TooltipRuntime {
                 state.open = open;
                 if !open {
                     state.floating_hovered = false;
-                    state.hover_scroll_offset = None;
                 }
                 state.settings.group.clone()
             } else {
@@ -665,7 +664,7 @@ impl TooltipRuntime {
             if open {
                 group.opened(runtime, window, cx);
             } else {
-                group.closed(runtime);
+                group.closed(runtime, cx);
             }
         }
         if let Some(handler) = handler {
@@ -685,7 +684,7 @@ impl TooltipRuntime {
             let delay = if immediately {
                 Duration::ZERO
             } else if open {
-                state.open_delay(Instant::now())
+                state.open_delay(cx.background_executor().now())
             } else {
                 state.settings.close_delay
             };
@@ -843,7 +842,7 @@ impl Element for TooltipTrigger {
                 if open {
                     group.opened(&runtime, window, cx);
                 } else {
-                    group.closed(&runtime);
+                    group.closed(&runtime, cx);
                 }
             });
         }
@@ -862,7 +861,7 @@ impl Element for TooltipTrigger {
             state.floating_hovered = false;
             state.open = false;
             if let Some(group) = state.settings.group.as_ref() {
-                group.closed(&runtime);
+                group.closed(&runtime, cx);
             }
         }
         let mut anchor = self.child.take().unwrap();
@@ -910,10 +909,7 @@ impl Element for TooltipTrigger {
             let mut state = layout.runtime.borrow_mut();
             let watching_scroll =
                 layout.surface.is_some() || (state.hover_since.is_some() && !state.dismissed);
-            let previous = std::mem::replace(
-                &mut state.hover_scroll_offset,
-                watching_scroll.then_some(offset),
-            );
+            let previous = state.last_scroll_offset.replace(offset);
             (
                 watching_scroll && previous.is_some_and(|previous| previous != offset),
                 state.settings.controlled_open.is_some(),
@@ -1009,7 +1005,7 @@ impl Element for TooltipTrigger {
                         return;
                     }
                 } else {
-                    state.hover_since = hovered.then(Instant::now);
+                    state.hover_since = hovered.then(|| cx.background_executor().now());
                     if hovered {
                         state.dismissed = false;
                         state.feedback_suppressed = false;
@@ -1053,6 +1049,99 @@ mod tests {
     use super::*;
     use crate::theme::Theme;
     use gpui::{point, size};
+
+    fn hover(cx: &mut gpui::VisualTestContext, x: f32, ms: u64) {
+        cx.simulate_mouse_move(point(px(x), px(30.)), None, Default::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn tooltip_group_reuses_then_expires_the_hover_delay(cx: &mut gpui::TestAppContext) {
+        #[derive(Default)]
+        struct Toolbar {
+            group: TooltipDelayGroup,
+            events: Rc<RefCell<Vec<(&'static str, bool)>>>,
+        }
+        impl Render for Toolbar {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                h_flex().children(["Edit", "Delete"].map(|label| {
+                    let events = self.events.clone();
+                    Tooltip::new(label)
+                        .trigger(label, div().size(px(60.)))
+                        .delay_group(self.group.clone())
+                        .on_open_change(move |open, _, _| events.borrow_mut().push((label, open)))
+                }))
+            }
+        }
+        cx.update(crate::init);
+        let (toolbar, cx) = cx.add_window_view(|_, _| Toolbar::default());
+        let events = cx.read(|cx| toolbar.read(cx).events.clone());
+        hover(cx, 30., 999);
+        assert!(events.borrow().is_empty());
+        hover(cx, 30., 1);
+        assert_eq!(*events.borrow(), [("Edit", true)]);
+        hover(cx, 160., 299);
+        hover(cx, 90., 0);
+        assert_eq!(
+            *events.borrow(),
+            [("Edit", true), ("Edit", false), ("Delete", true)]
+        );
+        hover(cx, 160., 301);
+        hover(cx, 30., 999);
+        assert_eq!(events.borrow().last(), Some(&("Delete", false)));
+        hover(cx, 30., 1);
+        assert_eq!(events.borrow().last(), Some(&("Edit", true)));
+        cx.simulate_keystrokes("escape");
+        hover(cx, 31., 1100);
+        assert_eq!(events.borrow().last(), Some(&("Edit", false)));
+    }
+
+    #[gpui::test]
+    fn tooltip_scroll_cancels_pending_hover(cx: &mut gpui::TestAppContext) {
+        #[derive(Default)]
+        struct Page {
+            scroll: gpui::ScrollHandle,
+            events: Rc<RefCell<Vec<bool>>>,
+        }
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let events = self.events.clone();
+                div()
+                    .id("viewport")
+                    .size(px(200.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        Tooltip::new("Details")
+                            .trigger("details", div().size(px(100.)))
+                            .on_open_change(move |open, _, _| events.borrow_mut().push(open)),
+                    )
+                    .child(div().h(px(400.)))
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Page::default());
+        let events = cx.read(|cx| page.read(cx).events.clone());
+        let scroll = |cx: &mut gpui::VisualTestContext, y: f32| {
+            cx.update(|window, cx| {
+                page.read(cx).scroll.set_offset(point(px(0.), px(y)));
+                window.refresh();
+            });
+            cx.run_until_parked();
+        };
+        hover(cx, 40., 500);
+        scroll(cx, -10.);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty());
+        hover(cx, 150., 0);
+        hover(cx, 40., 1000);
+        assert_eq!(*events.borrow(), [true]);
+        scroll(cx, -20.);
+        assert_eq!(*events.borrow(), [true, false]);
+    }
 
     #[test]
     fn sizes_use_gravity_typography() {
