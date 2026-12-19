@@ -907,6 +907,34 @@ impl Button {
         style.background_hover = bg_hover.into();
     }
 
+    fn resolved_style(&self, theme: &Theme) -> (ViewStyle, ButtonStyleOverrides) {
+        let view = self.view;
+        let mut style = Self::view_style(view, theme);
+        if self.selected {
+            Self::selected_style(view, &mut style, theme);
+        }
+        if self.disabled && !self.loading {
+            Self::disabled_style(view, &mut style);
+        } else if let Some(border) = self.border_color {
+            style.border = Some(border);
+        }
+        if !self.shadow {
+            style.shadow.clear();
+            style.shadow_active.clear();
+        }
+        let overrides = self
+            .style_overrides
+            .as_deref()
+            .copied()
+            .unwrap_or_default()
+            .inherit(theme.button);
+        style.background = overrides.background.unwrap_or(style.background);
+        style.background_hover = overrides.background_hover.unwrap_or(style.background_hover);
+        style.text = overrides.text.unwrap_or(style.text);
+        style.text_hover = overrides.text_hover.unwrap_or(style.text_hover);
+        (style, overrides)
+    }
+
     fn disabled_style(view: ButtonView, style: &mut ViewStyle) {
         let flat = matches!(
             view,
@@ -1072,6 +1100,8 @@ impl ButtonContents {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let can_take_focus = self.can_take_focus();
+        let theme = cx.theme();
+        let (style, overrides) = self.resolved_style(theme);
         let Self {
             id,
             label,
@@ -1084,50 +1114,17 @@ impl RenderOnce for Button {
             width,
             max_width,
             border_color,
-            style_overrides,
-            shadow,
-            selected,
             disabled,
             loading,
-            focusable: _,
             focus_handle,
             tab_stop,
             tooltip,
             href,
             on_click,
+            ..
         } = self;
 
-        let theme = cx.theme();
         let enabled = !disabled && !loading;
-        let mut style = Self::view_style(view, theme);
-        if selected {
-            Self::selected_style(view, &mut style, theme);
-        }
-        // Gravity keeps the enabled appearance while a button is loading (`:not(loading)` in the
-        // disabled rules); only a real `disabled` flag switches to disabled colours.
-        if disabled && !loading {
-            Self::disabled_style(view, &mut style);
-        } else if let Some(border) = border_color {
-            style.border = Some(border);
-        }
-        if !shadow {
-            style.shadow.clear();
-            style.shadow_active.clear();
-        }
-        let overrides = style_overrides
-            .map(|overrides| *overrides)
-            .unwrap_or_default()
-            .inherit(theme.button);
-        style.background = overrides.background.unwrap_or(style.background);
-        style.background_hover = overrides.background_hover.unwrap_or(style.background_hover);
-        style.text = overrides.text.unwrap_or(style.text);
-        style.text_hover = overrides.text_hover.unwrap_or(style.text_hover);
-        let base_text = if disabled {
-            theme.button.text.unwrap_or(style.text_disabled)
-        } else {
-            style.text
-        };
-
         let direction = direction(cx);
         let rtl = direction.is_rtl();
         let (corners, remove_left, remove_right) = pin.corners(size, theme, direction);
@@ -1182,7 +1179,7 @@ impl RenderOnce for Button {
                 let (background, text) = if motion.hovered {
                     (background_hover, style.text_hover)
                 } else {
-                    (background, base_text)
+                    (background, style.text)
                 };
                 let now = Instant::now();
                 let animate = !loading && !disabled;
@@ -1557,6 +1554,78 @@ impl RenderOnce for Button {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn tab_and_click_skip_inactive_buttons(cx: &mut gpui::TestAppContext) {
+        struct Buttons(FocusHandle, Rc<std::cell::Cell<usize>>);
+
+        impl gpui::Render for Buttons {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                crate::v_flex().children((0..4).map(|index| {
+                    let clicks = self.1.clone();
+                    Button::new(format!("button-{index}"))
+                        .label("Save")
+                        .disabled(index == 0 || index == 2)
+                        .loading(index == 1 || index == 2)
+                        .when(index == 3, |button| {
+                            button.with_focus_handle(self.0.clone())
+                        })
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                }))
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            crate::set_motion_preference(cx, crate::MotionPreference::Reduced);
+        });
+        let clicks = Rc::new(std::cell::Cell::new(0));
+        let (buttons, cx) = cx.add_window_view(|_, cx| Buttons(cx.focus_handle(), clicks.clone()));
+        cx.update(|window, _| window.focus_next());
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(buttons.read(cx).0.is_focused(window)));
+        for index in 0..4 {
+            let y = ButtonSize::M.height() * (index as f32 + 0.5);
+            cx.simulate_click(gpui::point(px(12.0), y), gpui::Modifiers::default());
+            assert_eq!(clicks.get(), usize::from(index == 3));
+        }
+    }
+
+    #[test]
+    fn loading_keeps_the_active_palette_even_when_disabled() {
+        for theme in [Theme::light(), Theme::dark()] {
+            for view in ButtonView::ALL {
+                for selected in [false, true] {
+                    let button = || Button::new("save").view(view).selected(selected);
+                    let active = button().resolved_style(&theme).0;
+                    let disabled = button().disabled(true).resolved_style(&theme).0;
+                    assert_eq!(disabled.text, active.text_disabled);
+                    for disabled in [false, true] {
+                        let loading = button().disabled(disabled).loading(true);
+                        assert!(!loading.can_take_focus());
+                        let style = loading.resolved_style(&theme).0;
+                        assert_eq!(style.text, active.text);
+                        assert_eq!(style.background, active.background);
+                        assert_eq!(style.border, active.border);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_button_respects_local_text_color() {
+        let theme = Theme::light();
+        let text = theme.color.text_link.into();
+        let button = Button::new("save")
+            .disabled(true)
+            .style_overrides(ButtonStyleOverrides {
+                text: Some(text),
+                ..Default::default()
+            });
+        assert_eq!(button.resolved_style(&theme).0.text, text);
+        assert!(!button.can_take_focus());
+    }
 
     #[test]
     fn press_snaps_to_the_shrunk_face_and_release_eases_back() {
