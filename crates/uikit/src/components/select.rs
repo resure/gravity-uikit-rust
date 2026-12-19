@@ -97,6 +97,8 @@ use gpui::{
     Window, canvas, div, point, prelude::*, px, relative,
 };
 
+use gpui_base::A11yDisabledExt;
+
 use super::list::{Typeahead, matches_typeahead};
 use super::list_virtualizer::{
     VirtualRow, VirtualRowKind, VirtualizationScope, capture_virtualization_scope,
@@ -754,6 +756,7 @@ impl SelectPopupParts {
 
 #[derive(Default)]
 struct SelectCustomization {
+    accessibility_label: Option<SharedString>,
     trigger: Option<AnyElement>,
     clear_icon: Option<IconName>,
     render_selection: Option<SelectionRenderer>,
@@ -903,6 +906,11 @@ impl Select {
     /// Multiple selection (a check slot per row, values toggled instead of replaced).
     pub fn multiple(mut self, multiple: bool) -> Self {
         self.multiple = multiple;
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.customization().accessibility_label = Some(label.into());
         self
     }
 
@@ -1213,6 +1221,9 @@ fn render_option_row(
     virtualized: bool,
     multiple: bool,
     selected: bool,
+    hide_selection: bool,
+    position: usize,
+    total: usize,
     highlighted: bool,
     rtl: bool,
     on_select: Option<OptionSelectHandler>,
@@ -1237,9 +1248,21 @@ fn render_option_row(
     } = option;
     // A multiple select uses `selectionStyle="check"`: the check slot shows the selection and the
     // row keeps the plain (non-`base-selection`) background.
-    let colors = row_colors(theme, selected && !multiple, highlighted, disabled);
+    let colors = row_colors(
+        theme,
+        selected && !multiple && !hide_selection,
+        highlighted,
+        disabled,
+    );
     let mut row = h_flex()
         .id(ElementId::Name(format!("select-option-{value}").into()))
+        .role(gpui::Role::ListBoxOption)
+        .aria_label(label.clone())
+        .aria_selected(selected)
+        .aria_position_in_set(position)
+        .aria_size_of_set(total)
+        .when_some(description.clone(), |row, text| row.aria_description(text))
+        .when(highlighted, |row| row.aria_active_descendant())
         .debug_selector(|| {
             if highlighted {
                 "select-active-option".into()
@@ -1264,7 +1287,7 @@ fn render_option_row(
 
     // Multiple selection: the `selectionStyle="check"` slot (always reserved, brand check mark
     // when selected), followed by the row's normal content.
-    if multiple {
+    if multiple && !hide_selection {
         let check = if selected {
             Icon::new(IconName::Check)
                 .size(px(16.0))
@@ -1346,7 +1369,7 @@ fn render_option_row(
         row = row.cursor_default();
     }
 
-    row.into_any_element()
+    row.a11y_disabled(disabled).into_any_element()
 }
 
 /// A group header, following `List.SectionHeader.scss`.
@@ -1520,6 +1543,7 @@ impl RenderOnce for Select {
             customization,
         } = self;
         let SelectCustomization {
+            accessibility_label,
             trigger: custom_trigger,
             clear_icon,
             render_selection,
@@ -1735,6 +1759,7 @@ impl RenderOnce for Select {
                 }
             })
         };
+        let option_count = selection_rows.len();
         let current_value = Rc::new(value.clone());
         let select: OptionSelectHandler = {
             let close = close.clone();
@@ -1868,8 +1893,45 @@ impl RenderOnce for Select {
         corners.top_right *= scale;
         corners.bottom_left *= scale;
         corners.bottom_right *= scale;
+        // GPUI only reports an active descendant under the focused node, and the popup is a sibling.
+        let accessibility = window.is_a11y_active();
+        let focus_list = accessibility && open && !mobile && !filterable && render_popup.is_none();
+        let name = accessibility_label
+            .or_else(|| label.clone())
+            .or_else(|| placeholder.clone());
+        let selected_text = SharedString::from(selected_labels.join(", "));
+        let active_label = highlighted
+            .as_ref()
+            .filter(|_| accessibility && open)
+            .and_then(|active| {
+                rows.iter().find_map(|row| match row {
+                    SelectRow::Option(option) if &option.value == active => {
+                        Some(option.label.clone())
+                    }
+                    _ => None,
+                })
+            });
         let mut control = h_flex()
             .id(ElementId::Name(format!("{id}-control").into()))
+            .role(gpui::Role::ComboBox)
+            .aria_expanded(open)
+            .a11y_synthetic_children(|tree| {
+                tree.parent_node()
+                    .set_has_popup(gpui::accesskit::HasPopup::Listbox)
+            })
+            .when_some(name.clone(), |control, name| control.aria_label(name))
+            .when_some(placeholder.clone(), |control, text| {
+                control.aria_placeholder(text)
+            })
+            .when(has_value, |control| {
+                control.aria_value(selected_text.clone())
+            })
+            .when_some(
+                active_label
+                    .or_else(|| error_message.clone())
+                    .or_else(|| hint.clone()),
+                |control, text| control.aria_description(text),
+            )
             .items_center()
             .when(rtl, |control| control.flex_row_reverse().text_right())
             .flex_shrink_0()
@@ -1902,7 +1964,7 @@ impl RenderOnce for Select {
                     theme.color.line_focus
                 };
                 keyboard_focus_ring(
-                    control.track_focus(&handle),
+                    control.when(!focus_list, |control| control.track_focus(&handle)),
                     &handle,
                     focus_color,
                     px(-1.0),
@@ -2056,15 +2118,22 @@ impl RenderOnce for Select {
         if let Some(focus) = control_focus_handle.clone() {
             let on_key = on_key.clone();
             let on_typeahead = on_typeahead.clone();
-            control = control.on_key_down(move |event, window, cx| {
-                let extend = range_key(&event.keystroke, multiple);
-                if focus.is_focused(window)
-                    && !on_typeahead(&event.keystroke, window, cx)
-                    && (extend || !event.keystroke.modifiers.modified())
-                {
-                    on_key(&event.keystroke.key, extend, window, cx);
-                }
-            });
+            let activate = toggle.clone();
+            let activate_focus = focus.clone();
+            control = control
+                .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+                    window.focus(&activate_focus, cx);
+                    activate(window, cx);
+                })
+                .on_key_down(move |event, window, cx| {
+                    let extend = range_key(&event.keystroke, multiple);
+                    if focus.is_focused(window)
+                        && !on_typeahead(&event.keystroke, window, cx)
+                        && (extend || !event.keystroke.modifiers.modified())
+                    {
+                        on_key(&event.keystroke.key, extend, window, cx);
+                    }
+                });
         }
 
         // Label + value/placeholder.
@@ -2096,7 +2165,7 @@ impl RenderOnce for Select {
         if has_value {
             let content = render_selection
                 .map(|render| render(&value, &selected_labels, cx))
-                .unwrap_or_else(|| selected_labels.join(", ").into_any_element());
+                .unwrap_or_else(|| selected_text.into_any_element());
             let padding = text_end_padding
                 + if disabled && has_clear {
                     size.height() * scale
@@ -2330,7 +2399,7 @@ impl RenderOnce for Select {
         } else {
             control
         };
-        let mut control = frame.child(control);
+        let mut control = frame.child(control.a11y_disabled(disabled));
         if enabled {
             let focus = control_focus_handle.clone();
             control = control.on_click(move |event, window, cx| {
@@ -2463,6 +2532,16 @@ impl RenderOnce for Select {
 
             let mut list = v_flex()
                 .id(ElementId::Name(format!("{id}-list").into()))
+                .role(gpui::Role::ListBox)
+                .when_some(
+                    control_focus_handle.as_ref().filter(|_| focus_list),
+                    |list, handle| list.track_focus(handle),
+                )
+                .when(multiple, |list| {
+                    list.a11y_synthetic_children(|tree| tree.parent_node().set_multiselectable())
+                })
+                .when_some(name, |list, name| list.aria_label(name))
+                .aria_size_of_set(option_count)
                 .flex_col()
                 .p(spacing::X1)
                 .min_h_0()
@@ -2533,6 +2612,14 @@ impl RenderOnce for Select {
             });
             let row_on_highlight = Some(on_hover_highlight);
 
+            let mut position = if accessibility {
+                rows[..range.start]
+                    .iter()
+                    .filter(|row| matches!(row, SelectRow::Option(_)))
+                    .count()
+            } else {
+                0
+            };
             for row in rows.into_iter().skip(range.start).take(range.len()) {
                 let virtual_height = virtualization.is_some().then(|| row.height(row_size));
                 match row {
@@ -2573,12 +2660,16 @@ impl RenderOnce for Select {
                     SelectRow::Option(option) => {
                         let selected = value.iter().any(|value| value == &option.value);
                         let highlighted = highlighted.as_ref() == Some(&option.value);
+                        position += 1;
                         let row = render_option_row(
                             option,
                             row_size,
                             virtualization.is_some(),
-                            multiple && !hide_selection,
-                            selected && !hide_selection,
+                            multiple,
+                            selected,
+                            hide_selection,
+                            position,
+                            option_count,
                             highlighted,
                             rtl,
                             row_on_select.clone(),
@@ -2675,13 +2766,14 @@ impl RenderOnce for Select {
                             }
                         })
                 });
-            content = content.when(open && (filterable || mobile), |content| {
+            content = content.when(open && (filterable || mobile || focus_list), |content| {
                 let input = input.clone();
                 content.on_key_down(move |event, window, cx| {
                     let extend = range_key(&event.keystroke, multiple);
                     if !on_typeahead(&event.keystroke, window, cx)
                         && (extend || !event.keystroke.modifiers.modified())
-                        && (mobile && (!filterable || !input.read(cx).is_focused(window))
+                        && (focus_list
+                            || mobile && (!filterable || !input.read(cx).is_focused(window))
                             || matches!(
                                 event.keystroke.key.as_str(),
                                 "pageup" | "pagedown" | "escape"
@@ -2790,6 +2882,75 @@ impl RenderOnce for Select {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn select_accessibility_tracks_highlight_separately_from_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Languages;
+        impl gpui::Render for Languages {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Select::new("language")
+                        .accessibility_label("Language")
+                        .placeholder("Choose")
+                        .default_value(["js"])
+                        .options([
+                            SelectOption::new("js", "JavaScript"),
+                            SelectOption::new("py", "Python").disabled(true),
+                            SelectOption::new("rb", "Ruby"),
+                        ]),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (_, cx) = cx.add_window_view(|_, _| Languages);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down");
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        for property in [
+            "ComboBox",
+            "ListBoxOption",
+            "Language",
+            r#""expanded": true"#,
+            r#""value": "JavaScript""#,
+            r#""description": "Ruby""#,
+            r#""selected": true"#,
+            r#""size_of_set": 3"#,
+            r#""position_in_set": 3"#,
+        ] {
+            assert!(tree.contains(property), "{property}: {tree}");
+        }
+        let (_, focus) = tree.split_once(r#""active_descendant_focus": ""#).unwrap();
+        let (node, _) = focus.split_once('"').unwrap();
+        let (_, focused) = tree.split_once(&format!(r#""{node}": {{"#)).unwrap();
+        assert!(
+            focused
+                .split_once('}')
+                .unwrap()
+                .0
+                .contains(r#""label": "Ruby""#),
+            "{tree}"
+        );
+        assert_eq!(tree.matches(r#""Click""#).count(), 3);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(
+            tree.contains(r#""value": "Ruby""#) && tree.contains(r#""expanded": false"#),
+            "{tree}"
+        );
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
