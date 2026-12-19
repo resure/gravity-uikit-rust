@@ -199,13 +199,17 @@ struct ContextStory {
 }
 
 impl Render for ContextStory {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = cx.theme().color.line_focus;
         div()
+            .min_w_0()
+            .w((window.viewport_size().width - px(16.)).clamp(px(0.), px(304.)))
+            .max_w_full()
             .child(
                 h_flex()
                     .id("menu-context-story-area")
-                    .w(px(304.0))
+                    .debug_selector(|| "context-target".into())
+                    .w_full()
                     .h(px(304.0))
                     .items_center()
                     .justify_center()
@@ -213,7 +217,15 @@ impl Render for ContextStory {
                     .border_dashed()
                     .border_color(border)
                     .rounded(px(12.0))
-                    .child(Text::new("Right click in the area to open the menu"))
+                    .px(px(8.))
+                    .text_center()
+                    .whitespace_normal()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .child(Text::new("Right click in the area to open the menu")),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -564,7 +576,15 @@ impl Render for MenuDemo {
                     .border_dashed()
                     .border_color(theme.color.line_focus)
                     .rounded(px(12.0))
-                    .child(Text::new("Right click in the area to open the menu"))
+                    .px(px(8.))
+                    .text_center()
+                    .whitespace_normal()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .child(Text::new("Right click in the area to open the menu")),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -685,4 +705,30 @@ impl Render for MenuDemo {
 /// Renders the section content (the gallery wraps it with the section header).
 pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("section-menu", cx, |_window, _cx| MenuDemo::new())
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn context_menu_fits_the_canvas_and_opens_at_the_pointer(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(|cx| {
+        gravity_uikit::set_motion_preference(cx, gravity_uikit::MotionPreference::Reduced)
+    });
+    let (story, cx) = cx.add_window_view(|_, _| ContextStory::default());
+    for width in [520., 240.] {
+        cx.simulate_resize(size(px(width), px(420.)));
+        cx.run_until_parked();
+        let target = cx.debug_bounds("context-target").unwrap();
+        assert_eq!(target.size.width, px((width - 16.).min(304.)));
+        assert_eq!(target.size.height, px(304.));
+    }
+    let point = gpui::point(px(32.), px(60.));
+    cx.simulate_mouse_down(point, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(point, MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(story.read(cx).anchor.unwrap().origin, point));
+    assert!(cx.debug_bounds("menu-row-undo").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-row-undo").is_none());
 }
