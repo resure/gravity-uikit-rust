@@ -23,6 +23,39 @@ pub(super) const COMPACT_WIDTH: f32 = 600.0;
 const SEARCH_LAYOUT_THRESHOLD: usize = 64;
 const SEARCH_OVERSCAN: Pixels = px(96.0);
 
+fn tree_row() -> gpui::Div {
+    h_flex()
+        .min_h(px(28.0))
+        .flex_shrink_0()
+        .items_start()
+        .gap(px(6.0))
+        .pt(px(5.0))
+        .pb(px(4.0))
+        .pr(px(6.0))
+        .rounded(px(4.0))
+}
+
+fn tree_label(title: &'static str, active: bool) -> Text {
+    Text::new(title)
+        .word_break(gravity_uikit::TextWordBreak::BreakWord)
+        .selectable(false)
+        .when(active, |text| {
+            text.inherit_color().weight(gpui::FontWeight::BOLD)
+        })
+}
+
+fn tree_icon(icon: Icon) -> gpui::Div {
+    let size = if matches!(icon.name(), IconName::ChevronDown | IconName::ChevronRight) {
+        12.0
+    } else {
+        14.0
+    };
+    div()
+        .flex_shrink_0()
+        .mt(px((18.0 - size) / 2.0))
+        .child(icon.size(px(size)))
+}
+
 fn reveal_tree_row(scroll: &ScrollHandle) -> impl IntoElement + use<> {
     let scroll = scroll.clone();
     canvas(
@@ -1316,6 +1349,22 @@ impl Gallery {
             .collect();
         let mut expand_all = Some(components);
         let mut focused_row = None;
+        let tree_size = gpui::size(width, window.viewport_size().height);
+        let resized = !results_visible
+            && self
+                .tree_size
+                .replace(tree_size)
+                .is_some_and(|old| old != tree_size);
+        let reveal_active = |index: usize| {
+            self.reveal_selection
+                || (resized
+                    && scroll.bounds_for_item(index).is_some_and(|row| {
+                        let viewport = scroll.bounds();
+                        let offset = scroll.offset().y;
+                        row.top() + offset >= viewport.top()
+                            && row.bottom() + offset <= viewport.bottom()
+                    }))
+        };
         let mut tree_rows = Vec::new();
         for &(group, ref items) in groups {
             if group != FOUNDATIONS
@@ -1378,17 +1427,12 @@ impl Gallery {
             }
             let focus = focus.tab_stop(true);
             entries = entries.child(keyboard_focus_ring(
-                h_flex()
+                tree_row()
                     .id(group_id)
                     .when(focused && self.focused_row != focused_row, |row| {
                         row.child(reveal_tree_row(scroll))
                     })
-                    .h(px(28.0))
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(spacing::X2)
-                    .rounded(px(4.0))
+                    .pl(px(8.0))
                     .track_focus(&focus)
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.color.base_simple_hover))
@@ -1398,21 +1442,18 @@ impl Gallery {
                         }
                         cx.notify();
                     }))
-                    .child(
+                    .child(tree_icon(
                         Icon::new(if open {
                             IconName::ChevronDown
                         } else {
                             IconName::ChevronRight
                         })
-                        .size(px(12.0))
                         .color(theme.color.text_secondary),
-                    )
-                    .child(
-                        Icon::new(IconName::Folder)
-                            .size(px(14.0))
-                            .color(theme.color.text_misc),
-                    )
-                    .child(Text::new(group).ellipsis().selectable(false)),
+                    ))
+                    .child(tree_icon(
+                        Icon::new(IconName::Folder).color(theme.color.text_misc),
+                    ))
+                    .child(tree_label(group, false)),
                 &focus,
                 theme.color.line_focus,
                 px(0.0),
@@ -1439,24 +1480,15 @@ impl Gallery {
                 if focused {
                     focused_row = Some(row);
                 }
-                let reveal = (active && self.reveal_selection)
+                let reveal = (active
+                    && reveal_active(tree_rows.len() - 1 + usize::from(expand_all.is_none())))
                     || (focused && self.focused_row != focused_row);
                 entries = entries.child(keyboard_focus_ring(
-                    h_flex()
+                    tree_row()
                         .id(id)
                         .when(reveal, |row| row.child(reveal_tree_row(scroll)))
                         .track_focus(&focus.clone().tab_stop(true))
-                        .h(px(28.0))
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(6.0))
-                        .pl(if has_examples {
-                            spacing::X2
-                        } else {
-                            spacing::X7
-                        })
-                        .pr(spacing::X2)
-                        .rounded(px(4.0))
+                        .pl(if has_examples { px(8.0) } else { px(22.0) })
                         .cursor_pointer()
                         .when(active, |row| {
                             row.bg(theme.color.base_selection).text_color(gpui::white())
@@ -1472,6 +1504,7 @@ impl Gallery {
                                 div()
                                     .id("toggle-examples")
                                     .w(px(12.0))
+                                    .pt(px(3.0))
                                     .flex_shrink_0()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.open_examples.remove(item.id) {
@@ -1497,13 +1530,12 @@ impl Gallery {
                                     ),
                             )
                         })
-                        .child(
+                        .child(tree_icon(
                             Icon::new(if group == FOUNDATIONS {
                                 IconName::FileText
                             } else {
                                 IconName::LayoutCells
                             })
-                            .size(px(14.0))
                             .color(if active {
                                 gpui::rgb(0xffffff)
                             } else if group == FOUNDATIONS {
@@ -1511,15 +1543,8 @@ impl Gallery {
                             } else {
                                 theme.color.base_info_heavy
                             }),
-                        )
-                        .child(
-                            Text::new(item.title)
-                                .ellipsis()
-                                .selectable(false)
-                                .when(active, |text| {
-                                    text.inherit_color().weight(gpui::FontWeight::BOLD)
-                                }),
-                        ),
+                        ))
+                        .child(tree_label(item.title, active)),
                     &focus,
                     theme.color.line_focus,
                     px(0.0),
@@ -1543,52 +1568,38 @@ impl Gallery {
                     if focused {
                         focused_row = Some(row);
                     }
-                    let reveal = (active && self.reveal_selection)
+                    let reveal = (active
+                        && reveal_active(tree_rows.len() - 1 + usize::from(expand_all.is_none())))
                         || (focused && self.focused_row != focused_row);
-                    entries =
-                        entries.child(keyboard_focus_ring(
-                            h_flex()
-                                .id(id)
-                                .when(reveal, |row| row.child(reveal_tree_row(scroll)))
-                                .track_focus(&focus.clone().tab_stop(true))
-                                .h(px(28.0))
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap(px(6.0))
-                                .pl(spacing::X10 + spacing::X1)
-                                .pr(spacing::X2)
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .when(active, |row| {
-                                    row.bg(theme.color.base_selection).text_color(gpui::white())
-                                })
-                                .when(!active, |row| {
-                                    row.hover(|style| style.bg(theme.color.base_simple_hover))
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select(item.id, group, Some(example.id), window, cx);
-                                }))
-                                .child(Icon::new(IconName::Bookmark).size(px(14.0)).color(
-                                    if active {
-                                        gpui::rgb(0xffffff)
-                                    } else {
-                                        theme.color.text_link
-                                    },
-                                ))
-                                .child(
-                                    Text::new(example.title)
-                                        .ellipsis()
-                                        .selectable(false)
-                                        .when(active, |text| {
-                                            text.inherit_color().weight(gpui::FontWeight::BOLD)
-                                        }),
-                                ),
-                            &focus,
-                            theme.color.line_focus,
-                            px(0.0),
-                            window,
-                            cx,
-                        ));
+                    entries = entries.child(keyboard_focus_ring(
+                        tree_row()
+                            .id(id)
+                            .when(reveal, |row| row.child(reveal_tree_row(scroll)))
+                            .track_focus(&focus.clone().tab_stop(true))
+                            .when(active, |row| row.debug_selector(|| "selected-story".into()))
+                            .pl(px(44.0))
+                            .cursor_pointer()
+                            .when(active, |row| {
+                                row.bg(theme.color.base_selection).text_color(gpui::white())
+                            })
+                            .when(!active, |row| {
+                                row.hover(|style| style.bg(theme.color.base_simple_hover))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select(item.id, group, Some(example.id), window, cx);
+                            }))
+                            .child(tree_icon(Icon::new(IconName::Bookmark).color(if active {
+                                gpui::rgb(0xffffff)
+                            } else {
+                                theme.color.text_link
+                            })))
+                            .child(tree_label(example.title, active)),
+                        &focus,
+                        theme.color.line_focus,
+                        px(0.0),
+                        window,
+                        cx,
+                    ));
                 }
             }
         }
@@ -1677,6 +1688,52 @@ mod tests {
             .into_iter()
             .map(|item| item.id)
             .collect()
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn reveal_includes_the_last_line_of_a_wrapped_story(cx: &mut gpui::TestAppContext) {
+        cx.update(gravity_uikit::init);
+        cx.update(gravity_uikit::text_input::init);
+        let (gallery, cx) =
+            cx.add_window_view(|window, cx| Gallery::new(crate::Options::default(), window, cx));
+        cx.simulate_resize(gpui::size(px(890.0), px(540.0)));
+        cx.run_until_parked();
+        let route = crate::component_docs::storybook_path(
+            "/story/components-inputs-select--with-custom-renderer-and-tooltip-at-disabled-item",
+        )
+        .unwrap();
+        cx.update(|window, cx| {
+            gallery.update(cx, |gallery, cx| {
+                route.open(gallery, window, cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let assert_visible = |cx: &mut gpui::VisualTestContext| {
+            let row = cx.debug_bounds("selected-story").unwrap();
+            let viewport = cx.update(|_, cx| gallery.read(cx).sidebar_scroll.bounds());
+            assert!(row.size.height > px(28.0));
+            assert!(
+                row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
+                "{row:?} {viewport:?}"
+            );
+        };
+        assert_visible(cx);
+        cx.simulate_resize(gpui::size(px(890.0), px(420.0)));
+        cx.run_until_parked();
+        assert_visible(cx);
+        cx.update(|window, cx| {
+            gallery
+                .read(cx)
+                .sidebar_scroll
+                .set_offset(point(px(0.0), px(0.0)));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(px(890.0), px(500.0)));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(gallery.read(cx).sidebar_scroll.offset().y, px(0.0)));
     }
 
     #[gpui::test]
