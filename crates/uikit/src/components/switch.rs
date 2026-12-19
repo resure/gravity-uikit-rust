@@ -24,8 +24,8 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ClickEvent, ElementId, Hsla, IntoElement, PathBuilder,
-    Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, point, prelude::*, px,
+    App, Bounds, ClickEvent, ElementId, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce,
+    SharedString, Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::components::checkbox::{ChangeHandler, on_space_release, resolve_checked};
@@ -275,9 +275,13 @@ impl RenderOnce for Switch {
                 motion.slide.is_transitioning() || track_moving,
             )
         });
-        if moving {
-            window.request_animation_frame();
-        }
+        let start =
+            (loading && !cx.reduce_motion() && !crate::prefers_reduced_motion(cx)).then(|| {
+                let spinner_id = ElementId::Name(format!("{id}-spinner").into());
+                *window
+                    .use_keyed_state(spinner_id, cx, |_, _| Instant::now())
+                    .read(cx)
+            });
         let theme = cx.theme();
 
         let (track_width, track_height) = size.track_size();
@@ -313,16 +317,19 @@ impl RenderOnce for Switch {
             } else {
                 ring_color
             };
-            let ring = loading_ring(
-                ElementId::Name(format!("{id}-spinner").into()),
-                size.spinner_size(),
-                ring_color,
+            thumb = thumb.child(
+                canvas(
+                    move |bounds, window, _| {
+                        super::loading::visible_phase(bounds, window, start, 1.0)
+                    },
+                    move |bounds, phase, window, _| {
+                        if let Some(phase) = phase {
+                            paint_ring(bounds, ring_color, phase, window);
+                        }
+                    },
+                )
+                .size(size.spinner_size()),
             );
-            thumb = if crate::prefers_reduced_motion(cx) {
-                thumb.child(ring)
-            } else {
-                thumb.child(ring.animated())
-            };
         }
 
         // `.g-switch__indicator` — the track.
@@ -337,6 +344,20 @@ impl RenderOnce for Switch {
             .h(track_height)
             .rounded(size.radius())
             .bg(track_color);
+        if moving {
+            track = track.child(
+                canvas(
+                    |bounds, window, _| {
+                        if bounds.intersects(&window.content_mask().bounds) {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
         track = track.child(thumb);
         if enabled {
             track = keyboard_focus_ring(
@@ -406,55 +427,6 @@ impl RenderOnce for Switch {
     }
 }
 
-/// The rotating loading ring painted inside a switch thumb (`gspin` keyframes, 1s linear loop).
-#[derive(IntoElement)]
-struct LoadingRing {
-    id: ElementId,
-    size: Pixels,
-    color: Hsla,
-    progress: f32,
-}
-
-fn loading_ring(id: ElementId, size: Pixels, color: Hsla) -> LoadingRing {
-    LoadingRing {
-        id,
-        size,
-        color,
-        progress: 0.0,
-    }
-}
-
-impl LoadingRing {
-    fn animated(self) -> impl IntoElement {
-        let id = self.id.clone();
-        self.with_animation(
-            id,
-            Animation::new(Duration::from_millis(1000)).repeat(),
-            |this, delta| LoadingRing {
-                progress: delta,
-                ..this
-            },
-        )
-    }
-}
-
-impl RenderOnce for LoadingRing {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let Self {
-            id: _,
-            size,
-            color,
-            progress,
-        } = self;
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| paint_ring(bounds, color, progress, window),
-        )
-        .w(size)
-        .h(size)
-    }
-}
-
 /// Paints a 2px circular stroke with a quarter gap at the top, rotated by `progress`.
 fn paint_ring(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mut Window) {
     let size = f32::from(bounds.size.width.min(bounds.size.height));
@@ -468,7 +440,7 @@ fn paint_ring(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mut W
     for step in 0..=steps {
         let t = step as f32 / steps as f32;
         let angle = start + sweep * t;
-        let point = point(
+        let point = gpui::point(
             center.x + px(radius * angle.cos()),
             center.y + px(radius * angle.sin()),
         );
@@ -486,6 +458,49 @@ fn paint_ring(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mut W
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn loading_switch_frames_follow_visibility_and_motion_preference(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Page(gpui::ScrollHandle);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .id("viewport")
+                    .h(px(60.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(
+                        div()
+                            .pl(px(32.))
+                            .h(px(300.))
+                            .child(Switch::new("sync").loading(true)),
+                    )
+            }
+        }
+        cx.update(|cx| {
+            crate::init(cx);
+            crate::set_motion_preference(cx, crate::MotionPreference::Full);
+        });
+        let scroll = gpui::ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Page(scroll.clone()));
+        let frame = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx))
+        };
+        assert!(frame(cx) > 0);
+        scroll.set_offset(gpui::point(px(0.), px(-120.)));
+        cx.update(|window, _| window.refresh());
+        frame(cx);
+        assert_eq!(frame(cx), 0);
+        scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.update(|window, _| window.refresh());
+        assert!(frame(cx) > 0);
+        cx.update(|_, cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        frame(cx);
+        assert_eq!(frame(cx), 0);
+    }
 
     #[gpui::test]
     fn label_and_space_toggle_once_and_disabled_ignores_clicks(cx: &mut gpui::TestAppContext) {
