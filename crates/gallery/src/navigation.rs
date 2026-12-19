@@ -305,7 +305,28 @@ struct SearchHit {
     example: Option<sections::ExampleInfo>,
 }
 
+fn story_path(section: &sections::SectionInfo, example: Option<sections::ExampleInfo>) -> String {
+    let mut path = format!("{} / {}", section.group_path(), section.title);
+    if let Some(example) = example {
+        if let Some(group) = sections::example_group(section.id, example.id) {
+            path.push_str(" / ");
+            path.push_str(group);
+        }
+        path.push_str(" / ");
+        path.push_str(example.title);
+    }
+    path
+}
+
 impl SearchHit {
+    fn accessible_name(&self) -> gpui::SharedString {
+        let mut path = story_path(&self.section, self.example);
+        if self.example.is_none() {
+            path.push_str(" / Docs");
+        }
+        path.into()
+    }
+
     fn title(&self) -> &'static str {
         self.example.map_or("Docs", |example| example.title)
     }
@@ -991,15 +1012,7 @@ impl Gallery {
         example: Option<sections::ExampleInfo>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut path = format!("{} / {}", section.group_path(), section.title);
-        if let Some(example) = example {
-            if let Some(group) = sections::example_group(section.id, example.id) {
-                path.push_str(" / ");
-                path.push_str(group);
-            }
-            path.push_str(" / ");
-            path.push_str(example.title);
-        }
+        let path = story_path(section, example);
         h_flex()
             .h(px(COMPACT_TOOLBAR_HEIGHT))
             .flex_shrink_0()
@@ -1028,13 +1041,14 @@ impl Gallery {
 
     fn search_results(
         &self,
-        items: impl Iterator<Item = SearchHit>,
+        items: impl ExactSizeIterator<Item = SearchHit>,
         query: &str,
         mounted: Option<&MountedSearchRows>,
         reuse_below: Option<Pixels>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
+        let total = items.len();
         let (match_color, selected, hovered) = theme_control::search_colors(theme.mode);
         let heights = self.search_cache.heights.borrow();
         let mut earliest_top = Pixels::ZERO;
@@ -1080,6 +1094,14 @@ impl Gallery {
                 );
                 result_row()
                     .id(id)
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(hit.accessible_name())
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(total)
+                    .aria_selected(self.search_cursor == Some(index))
+                    .when(self.search_cursor == Some(index), |row| {
+                        row.aria_active_descendant()
+                    })
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .when(self.search_cursor == Some(index), |row| row.bg(selected))
@@ -1170,7 +1192,15 @@ impl Gallery {
             GROUPS.as_slice()
         };
         search.focus_handle(cx).tab_stop(true);
+        let hits = results_visible.then(|| self.search_hits(&query));
+        let results = hits.as_deref().unwrap_or_default();
+        let active = self
+            .search_cursor
+            .and_then(|index| results.get(index))
+            .map(SearchHit::accessible_name);
         let search = TextInput::new("gallery-search-input", self.search.clone())
+            .accessibility_label("Search for components")
+            .combo_box(results_visible, active)
             .placeholder(if searching {
                 "Type to find…"
             } else {
@@ -1268,8 +1298,6 @@ impl Gallery {
             })
             .child(search);
 
-        let hits = results_visible.then(|| self.search_hits(&query));
-        let results = hits.as_deref().unwrap_or_default();
         let width = if compact {
             px(SIDEBAR_WIDTH)
         } else {
@@ -1331,6 +1359,13 @@ impl Gallery {
                 })
             })
             .id("gallery-navigation")
+            .when(results_visible, |entries| {
+                entries.role(gpui::Role::ListBox).aria_label(if recent {
+                    "Recently opened"
+                } else {
+                    "Search results"
+                })
+            })
             .flex_1()
             .min_h_0()
             .px(spacing::X3)
@@ -1794,6 +1829,40 @@ mod tests {
         cx.simulate_resize(gpui::size(px(890.0), px(500.0)));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(gallery.read(cx).sidebar_scroll.offset().y, px(0.0)));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn search_exposes_highlighted_path(cx: &mut gpui::TestAppContext) {
+        cx.update(gravity_uikit::init);
+        cx.update(gravity_uikit::text_input::init);
+        let (_, cx) =
+            cx.add_window_view(|window, cx| Gallery::new(crate::Options::default(), window, cx));
+        cx.simulate_resize(gpui::size(px(1024.), px(600.)));
+        cx.simulate_accessibility_activation();
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let initial = tree(cx);
+        assert!(initial.contains(r#""role": "EditableComboBox""#));
+        assert!(initial.contains(r#""label": "Search for components""#));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        });
+        assert!(tree(cx).contains(r#""label": "Recently opened""#));
+        cx.simulate_keystrokes("b u t t o n home");
+        let results = tree(cx);
+        assert!(results.contains(r#""role": "ListBoxOption""#));
+        assert!(results.contains(r#""label": "Search results""#));
+        assert!(results.contains(r#""description": "Components / Inputs / Button / Docs""#));
+        cx.simulate_keystrokes("down");
+        assert!(!tree(cx).contains(r#""description": "Components / Inputs / Button / Docs""#));
+        cx.simulate_keystrokes("enter");
+        assert!(!tree(cx).contains(r#""label": "Search results""#));
     }
 
     #[gpui::test]

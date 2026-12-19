@@ -5345,7 +5345,7 @@ impl TextInput {
             .unwrap_or_else(|| self.props.placeholder.clone())
     }
 
-    pub(crate) fn combo_box(mut self, expanded: bool, active: Option<SharedString>) -> Self {
+    pub fn combo_box(mut self, expanded: bool, active: Option<SharedString>) -> Self {
         self.props.accessibility.combo_expanded = Some(expanded);
         self.props.accessibility.description = active;
         self
