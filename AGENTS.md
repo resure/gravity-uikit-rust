@@ -47,6 +47,12 @@ cargo run -p gravity-uikit-gallery -- --section button --theme light
 cargo run -p gravity-uikit-gallery -- --list     # list section ids
 ```
 
+Keep Rust build output under 20 GB (19,531,250 KiB) throughout each task. Check
+`du -sk target` before and after builds, including any separate build directories in the total.
+Use `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0` for routine builds and tests.
+Leave enough room for the entire next build. If space is tight, wait for active builds to
+finish and clean stale Cargo artifacts before continuing.
+
 The whole team shares one `target/` directory: `cargo` serialises behind a lock, so a check can
 wait for another agent. That is expected — if you need to iterate quickly, keep changes small and
 re-run `cargo check -p gravity-uikit` after each chunk rather than rebuilding the gallery repeatedly.
