@@ -401,7 +401,11 @@ impl Render for RichTabTitle {
 fn default_items() -> Vec<TabItem> {
     TITLES
         .iter()
-        .map(|&(id, title)| TabItem::new(id, title).disabled(id == "disabled"))
+        .map(|&(id, title)| {
+            TabItem::new(id, title)
+                .disabled(id == "disabled")
+                .hover_title(if id == "disabled" { "disabled" } else { title })
+        })
         .collect()
 }
 

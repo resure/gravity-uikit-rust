@@ -276,5 +276,10 @@ pub(in crate::sections) fn example(
         let state: Entity<TabStory> = window.use_keyed_state(id, cx, |_, cx| TabStory::new(id, cx));
         state.into_any_element()
     };
-    div().w_full().child(view)
+    v_flex()
+        .w_full()
+        .when(gravity_uikit::theme::direction(cx).is_rtl(), |container| {
+            container.items_end().text_right()
+        })
+        .child(view)
 }

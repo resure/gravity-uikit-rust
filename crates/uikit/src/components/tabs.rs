@@ -140,6 +140,7 @@ pub struct TabItem {
     label: Option<(SharedString, LabelTheme)>,
     width: Option<Pixels>,
     disabled: bool,
+    hover_title: Option<SharedString>,
     tooltip: Option<SharedString>,
 }
 
@@ -156,6 +157,7 @@ impl TabItem {
             label: None,
             width: None,
             disabled: false,
+            hover_title: None,
             tooltip: None,
         }
     }
@@ -203,6 +205,11 @@ impl TabItem {
     /// Disabled tab: rendered in the hint colour and skipped by mouse/keyboard navigation.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn hover_title(mut self, text: impl Into<SharedString>) -> Self {
+        self.hover_title = Some(text.into());
         self
     }
 
@@ -598,7 +605,9 @@ impl Tabs {
             list = if let Some(tooltip) = item.tooltip {
                 list.child(Tooltip::new(tooltip).trigger(format!("{id}-tooltip-{}", item.id), tab))
             } else {
-                list.child(tab)
+                list.child(tab.when_some(item.hover_title, |tab, title| {
+                    tab.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                }))
             };
         }
 
