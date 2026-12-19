@@ -62,8 +62,34 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
             Some("impl Render for ListDragStory"),
             "render"
         ),
-        ("list", Some("default" | "sizes")) => example_file!("list_stories", "languages"),
-        ("list", Some(_)) => example_file!("list_stories", "example"),
+        ("list", Some("default")) => example_file!("list_stories", "languages"),
+        ("list", Some("sizes")) => example_file!("list_stories", "sizes"),
+        ("list", Some("sections")) => example_file!("list_stories", "sections"),
+        ("list", Some("item-content")) => example_file!("list_stories", "item_content"),
+        ("list", Some("item-slots")) => example_file!("list_stories", "item_slots"),
+        ("list", Some("single-selection")) => example_file!("list_stories", "single_selection"),
+        ("list", Some("virtualized")) => example_file!("list_stories", "virtualized"),
+        ("list", Some("custom-markup")) => example_file!("list_stories", "custom_markup"),
+        ("list", Some("links")) => example_file!("list_stories", "links"),
+        ("list", Some("actions")) => {
+            example_file!("list_stories", Some("impl InteractiveStory"), "actions")
+        }
+        ("list", Some("controlled-activation")) => example_file!(
+            "list_stories",
+            Some("impl InteractiveStory"),
+            "controlled_activation"
+        ),
+        ("list", Some("multiple-selection")) => example_file!(
+            "list_stories",
+            Some("impl InteractiveStory"),
+            "multiple_selection"
+        ),
+        ("list", Some("interactive-rows")) => example_file!(
+            "list_stories",
+            Some("impl InteractiveStory"),
+            "interactive_rows"
+        ),
+        ("list", Some("focus-owner")) => render_example!("list_stories", FocusOwner),
         ("select", Some("popup-width")) => example_file!("select_stories", "width_showcase"),
         ("select", Some("use-select-options")) => {
             example_file!("select_stories", "use_select_options")
@@ -406,6 +432,32 @@ mod tests {
             );
             assert_ne!(snippet.entry, snippet.text);
             assert!(!snippet.entry.contains("match id {"));
+        }
+    }
+
+    #[test]
+    fn list_examples_show_their_own_configuration() {
+        let mut entries = std::collections::HashSet::new();
+        for (story, setting) in [
+            ("default", "List::new"),
+            ("sizes", "ListSize::ALL"),
+            ("sections", ".section("),
+            ("actions", ".on_click("),
+            ("item-content", ".content("),
+            ("item-slots", ".end_content("),
+            ("custom-markup", ".render_row("),
+            ("links", "cx.open_url"),
+            ("single-selection", "ListSelectionMode::Single"),
+            ("multiple-selection", ".on_selected_update("),
+            ("controlled-activation", ".on_active_change("),
+            ("virtualized", ".virtualization("),
+            ("interactive-rows", ".end_cell("),
+            ("focus-owner", "TextInput::new"),
+        ] {
+            let snippet = source("list", Some(story)).unwrap();
+            assert!(entries.insert(snippet.entry), "{story}");
+            assert!(snippet.entry.contains(setting), "{story}");
+            assert_ne!(snippet.entry, snippet.text);
         }
     }
 

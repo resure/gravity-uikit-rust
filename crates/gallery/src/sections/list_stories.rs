@@ -109,12 +109,17 @@ fn list(id: &'static str) -> List {
 
 fn languages(id: &'static str) -> List {
     List::new(id)
+        .accessibility_label("Languages")
         .keyboard_navigation(true)
         .items(LANGUAGES.map(|name| row(name, name)))
 }
 
 fn column(width: f32) -> gpui::Div {
-    v_flex().w(px(width)).gap(spacing::X2).flex_shrink_0()
+    v_flex()
+        .w(px(width))
+        .max_w_full()
+        .gap(spacing::X2)
+        .flex_shrink_0()
 }
 
 fn secondary(text: impl Into<SharedString>) -> Text {
@@ -122,127 +127,18 @@ fn secondary(text: impl Into<SharedString>) -> Text {
 }
 
 pub(super) fn example(id: &'static str, window: &mut Window, cx: &mut App) -> AnyElement {
-    let rtl = direction(cx).is_rtl();
     match id {
         "default" => column(91.0)
             .child(languages("story-list-default"))
             .into_any_element(),
-        "sizes" => h_flex()
-            .items_start()
-            .when(rtl, |row| row.flex_row_reverse())
-            .gap(spacing::X8)
-            .children(
-                ListSize::ALL
-                    .into_iter()
-                    .zip([83.0, 91.0, 99.0, 109.0])
-                    .map(|(size, width)| {
-                        column(width)
-                            .child(secondary(size.name()).variant(TextVariant::Caption2))
-                            .child(languages(size.name()).size(size))
-                    }),
-            )
-            .into_any_element(),
-        "sections" => column(240.0)
-            .child(
-                list("story-list-sections")
-                    .section(
-                        "Recent",
-                        [
-                            row("report", "Annual report"),
-                            row("plan", "Marketing plan"),
-                        ],
-                    )
-                    .section("All", [row("backlog", "Backlog"), row("sync", "Team sync")]),
-            )
-            .into_any_element(),
-        "item-content" => column(240.0)
-            .child(
-                list("story-list-item-content").items(
-                    [
-                        (
-                            "api",
-                            "API gateway",
-                            IconName::CircleCheck,
-                            TextColor::Positive,
-                        ),
-                        (
-                            "database",
-                            "Database",
-                            IconName::TriangleExclamation,
-                            TextColor::Warning,
-                        ),
-                        ("cdn", "CDN", IconName::CircleCheck, TextColor::Positive),
-                    ]
-                    .map(|(id, name, icon, color)| {
-                        row(id, name).content(
-                            h_flex()
-                                .when(rtl, |row| row.flex_row_reverse())
-                                .gap(spacing::X2)
-                                .child(
-                                    Icon::new(icon)
-                                        .size(px(14.0))
-                                        .color(color.color(cx.theme())),
-                                )
-                                .child(name),
-                        )
-                    }),
-                ),
-            )
-            .into_any_element(),
-        "item-slots" => column(300.0)
-            .child(
-                list("story-list-item-slots").items(
-                    [
-                        ("inbox", "Inbox", "Unread first", IconName::Envelope, "24"),
-                        ("starred", "Starred", "Flagged by you", IconName::Star, "3"),
-                        (
-                            "snoozed",
-                            "Snoozed",
-                            "Back later today",
-                            IconName::Clock,
-                            "1",
-                        ),
-                        (
-                            "trash",
-                            "Trash",
-                            "Cleared every 30 days",
-                            IconName::TrashBin,
-                            "0",
-                        ),
-                    ]
-                    .map(|(id, title, description, icon, count)| {
-                        row(id, title)
-                            .icon(icon)
-                            .description(description)
-                            .end_content(Label::new(id).content(count))
-                    }),
-                ),
-            )
-            .into_any_element(),
+        "sizes" => sizes(cx).into_any_element(),
+        "sections" => sections().into_any_element(),
+        "item-content" => item_content(cx).into_any_element(),
+        "item-slots" => item_slots().into_any_element(),
         "custom-markup" => column(260.0).child(custom_markup()).into_any_element(),
         "links" => column(300.0).child(links()).into_any_element(),
-        "single-selection" => column(91.0)
-            .child(
-                languages("story-list-single-selection")
-                    .selection_mode(ListSelectionMode::Single)
-                    .default_selected_ids([LANGUAGES[0].into()]),
-            )
-            .into_any_element(),
-        "virtualized" => column(400.0)
-            .child(
-                list("story-list-virtualized")
-                    .max_height(px(480.0))
-                    .virtualization(ListVirtualization {
-                        overscan: 25,
-                        ..Default::default()
-                    })
-                    .items(
-                        ARCHIVE_ROWS
-                            .iter()
-                            .map(|(id, title)| row(id.clone(), title.clone()).wrap_title(true)),
-                    ),
-            )
-            .into_any_element(),
+        "single-selection" => single_selection().into_any_element(),
+        "virtualized" => virtualized().into_any_element(),
         "focus-owner" => window
             .use_keyed_state("story-list-focus-owner", cx, |_, cx| FocusOwner {
                 input: cx.new(|cx| TextInputState::new(cx, "")),
@@ -262,79 +158,218 @@ pub(super) fn example(id: &'static str, window: &mut Window, cx: &mut App) -> An
     }
 }
 
-fn custom_markup() -> List {
-    list("story-list-custom-markup").items(
-        [
-            ("ada", "Ada Lovelace", "Engineer", true),
-            ("alan", "Alan Turing", "Researcher", true),
-            ("grace", "Grace Hopper", "Manager", false),
-        ]
-        .map(|(id, title, role, spacing_after)| {
-            row(id, title).render_row(move |row, state, theme| {
-                let outline = if state.active {
-                    theme.color.line_brand
-                } else {
-                    theme.color.line_generic
-                };
-                let hover = theme.color.base_simple_hover;
-                row.cursor_pointer()
-                    .gap(spacing::X3)
-                    .p(spacing::X3)
-                    .when(spacing_after, |row| row.mb(spacing::X2))
-                    .rounded(theme.radius.xl)
-                    .relative()
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-2.0))
-                            .bottom(px(-2.0))
-                            .left(px(-2.0))
-                            .right(px(-2.0))
-                            .rounded(theme.radius.xl + px(2.0))
-                            .border_2()
-                            .border_color(outline),
-                    )
-                    .hover(move |row| row.bg(hover))
-                    .child(Avatar::text(title).size(AvatarSize::L))
-                    .child(
-                        v_flex()
-                            .child(Text::new(title).variant(TextVariant::Subheader1))
-                            .child(secondary(role).variant(TextVariant::Caption2)),
-                    )
-            })
-        }),
+fn sizes(cx: &App) -> gpui::Div {
+    let rtl = direction(cx).is_rtl();
+    h_flex()
+        .max_w_full()
+        .flex_wrap()
+        .items_start()
+        .when(rtl, |row| row.flex_row_reverse())
+        .gap(spacing::X8)
+        .children(
+            ListSize::ALL
+                .into_iter()
+                .zip([83.0, 91.0, 99.0, 109.0])
+                .map(|(size, width)| {
+                    column(width)
+                        .child(secondary(size.name()).variant(TextVariant::Caption2))
+                        .child(
+                            languages(size.name())
+                                .accessibility_label(format!("Languages, size {}", size.name()))
+                                .size(size),
+                        )
+                }),
+        )
+}
+
+fn sections() -> gpui::Div {
+    column(240.0).child(
+        list("story-list-sections")
+            .accessibility_label("Documents")
+            .section(
+                "Recent",
+                [
+                    row("report", "Annual report"),
+                    row("plan", "Marketing plan"),
+                ],
+            )
+            .section("All", [row("backlog", "Backlog"), row("sync", "Team sync")]),
     )
 }
 
-fn links() -> List {
-    list("story-list-links").items(
-        [
-            (
-                "listbox",
-                "ARIA listbox pattern",
-                "w3.org",
-                "https://www.w3.org/WAI/ARIA/apg/patterns/listbox/",
+fn item_content(cx: &App) -> gpui::Div {
+    let rtl = direction(cx).is_rtl();
+    column(240.0).child(
+        list("story-list-item-content")
+            .accessibility_label("Services")
+            .items(
+                [
+                    (
+                        "api",
+                        "API gateway",
+                        IconName::CircleCheck,
+                        TextColor::Positive,
+                    ),
+                    (
+                        "database",
+                        "Database",
+                        IconName::TriangleExclamation,
+                        TextColor::Warning,
+                    ),
+                    ("cdn", "CDN", IconName::CircleCheck, TextColor::Positive),
+                ]
+                .map(|(id, name, icon, color)| {
+                    row(id, name).content(
+                        h_flex()
+                            .when(rtl, |row| row.flex_row_reverse())
+                            .gap(spacing::X2)
+                            .child(
+                                Icon::new(icon)
+                                    .size(px(14.0))
+                                    .color(color.color(cx.theme())),
+                            )
+                            .child(name),
+                    )
+                }),
             ),
-            (
-                "grid",
-                "ARIA grid pattern",
-                "w3.org",
-                "https://www.w3.org/WAI/ARIA/apg/patterns/grid/",
-            ),
-            (
-                "components",
-                "Gravity UI components",
-                "gravity-ui.com",
-                "https://gravity-ui.com/components",
-            ),
-        ]
-        .map(|(id, title, description, href)| {
-            row(id, title)
-                .description(description)
-                .end_content(Icon::new(IconName::ArrowUpRightFromSquare).size(px(14.0)))
-                .on_click(move |_, _, cx| cx.open_url(href))
-        }),
     )
+}
+
+fn item_slots() -> gpui::Div {
+    column(300.0).child(
+        list("story-list-item-slots")
+            .accessibility_label("Mailboxes")
+            .items(
+                [
+                    ("inbox", "Inbox", "Unread first", IconName::Envelope, "24"),
+                    ("starred", "Starred", "Flagged by you", IconName::Star, "3"),
+                    (
+                        "snoozed",
+                        "Snoozed",
+                        "Back later today",
+                        IconName::Clock,
+                        "1",
+                    ),
+                    (
+                        "trash",
+                        "Trash",
+                        "Cleared every 30 days",
+                        IconName::TrashBin,
+                        "0",
+                    ),
+                ]
+                .map(|(id, title, description, icon, count)| {
+                    row(id, title)
+                        .icon(icon)
+                        .description(description)
+                        .end_content(Label::new(id).content(count))
+                }),
+            ),
+    )
+}
+
+fn single_selection() -> gpui::Div {
+    column(91.0).child(
+        languages("story-list-single-selection")
+            .selection_mode(ListSelectionMode::Single)
+            .default_selected_ids([LANGUAGES[0].into()]),
+    )
+}
+
+fn virtualized() -> gpui::Div {
+    column(400.0).child(
+        list("story-list-virtualized")
+            .accessibility_label("Archive")
+            .max_height(px(480.0))
+            .virtualization(ListVirtualization {
+                overscan: 25,
+                ..Default::default()
+            })
+            .items(
+                ARCHIVE_ROWS
+                    .iter()
+                    .map(|(id, title)| row(id.clone(), title.clone()).wrap_title(true)),
+            ),
+    )
+}
+
+fn custom_markup() -> List {
+    list("story-list-custom-markup")
+        .accessibility_label("Teammates")
+        .items(
+            [
+                ("ada", "Ada Lovelace", "Engineer", true),
+                ("alan", "Alan Turing", "Researcher", true),
+                ("grace", "Grace Hopper", "Manager", false),
+            ]
+            .map(|(id, title, role, spacing_after)| {
+                row(id, title).render_row(move |row, state, theme| {
+                    let outline = if state.active {
+                        theme.color.line_brand
+                    } else {
+                        theme.color.line_generic
+                    };
+                    let hover = theme.color.base_simple_hover;
+                    row.cursor_pointer()
+                        .gap(spacing::X3)
+                        .p(spacing::X3)
+                        .when(spacing_after, |row| row.mb(spacing::X2))
+                        .rounded(theme.radius.xl)
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-2.0))
+                                .bottom(px(-2.0))
+                                .left(px(-2.0))
+                                .right(px(-2.0))
+                                .rounded(theme.radius.xl + px(2.0))
+                                .border_2()
+                                .border_color(outline),
+                        )
+                        .hover(move |row| row.bg(hover))
+                        .child(Avatar::text(title).size(AvatarSize::L))
+                        .child(
+                            v_flex()
+                                .child(Text::new(title).variant(TextVariant::Subheader1))
+                                .child(secondary(role).variant(TextVariant::Caption2)),
+                        )
+                })
+            }),
+        )
+}
+
+fn links() -> List {
+    list("story-list-links")
+        .accessibility_label("Specifications")
+        .items(
+            [
+                (
+                    "listbox",
+                    "ARIA listbox pattern",
+                    "w3.org",
+                    "https://www.w3.org/WAI/ARIA/apg/patterns/listbox/",
+                ),
+                (
+                    "grid",
+                    "ARIA grid pattern",
+                    "w3.org",
+                    "https://www.w3.org/WAI/ARIA/apg/patterns/grid/",
+                ),
+                (
+                    "components",
+                    "Gravity UI components",
+                    "gravity-ui.com",
+                    "https://gravity-ui.com/components",
+                ),
+            ]
+            .map(|(id, title, description, href)| {
+                row(id, title)
+                    .description(description)
+                    .end_content(Icon::new(IconName::ArrowUpRightFromSquare).size(px(14.0)))
+                    .on_click(move |_, _, cx| cx.open_url(href))
+            }),
+        )
 }
 
 struct InteractiveStory {
@@ -345,85 +380,91 @@ struct InteractiveStory {
     commands: Vec<(&'static str, &'static str)>,
 }
 
-impl Render for InteractiveStory {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.example {
-            "actions" => column(240.0)
-                .child(
-                    list("story-list-actions").items(COMMANDS.map(|(id, title)| {
+impl InteractiveStory {
+    fn actions(&self, cx: &mut Context<Self>) -> gpui::Div {
+        column(240.0)
+            .child(
+                list("story-list-actions")
+                    .accessibility_label("Actions")
+                    .items(COMMANDS.map(|(id, title)| {
                         row(id, title).on_click(cx.listener(move |story, _, _, cx| {
                             story.action = Some(id);
                             cx.notify();
                         }))
                     })),
-                )
-                .child(secondary(format!(
-                    "You applied item ID: {}",
-                    self.action.unwrap_or("")
-                ))),
-            "controlled-activation" => {
-                let rtl = direction(cx).is_rtl();
-                let controls = [
-                    ("First", Some(LANGUAGES[0])),
-                    ("Last", LANGUAGES.last().copied()),
-                    ("None", None),
-                ];
-                let active = cx.listener(|story, id: &SharedString, _, cx| {
-                    story.active = Some(id.clone());
-                    cx.notify();
-                });
-                column(240.0)
-                    .child(
-                        h_flex()
-                            .gap(spacing::X2)
-                            .when(rtl, |row| row.flex_row_reverse())
-                            .children(controls.map(|(button, value)| {
-                                Button::new(button).label(button).on_click(cx.listener(
-                                    move |story, _, _, cx| {
-                                        story.active = value.map(Into::into);
-                                        cx.notify();
-                                    },
-                                ))
-                            })),
-                    )
-                    .child(secondary(format!(
-                        "activeItemId: {}",
-                        self.active.as_ref().map_or("null", |value| value.as_ref())
-                    )))
-                    .child(
-                        languages("story-list-controlled")
-                            .active(self.active.clone())
-                            .on_active_change(move |id, window, cx| active(&id, window, cx)),
-                    )
-            }
-            "multiple-selection" => {
-                let change = cx.listener(|story, values: &Vec<SharedString>, _, cx| {
-                    story.selected.clone_from(values);
-                    cx.notify();
-                });
-                let values = if self.selected.is_empty() {
-                    "nothing".to_string()
-                } else {
-                    self.selected
-                        .iter()
-                        .map(AsRef::as_ref)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                column(240.0)
-                    .child(
-                        languages("story-list-multiple")
-                            .selection_mode(ListSelectionMode::Multiple)
-                            .selected_ids(self.selected.iter().cloned())
-                            .on_selected_update(move |ids, window, cx| change(&ids, window, cx)),
-                    )
-                    .child(secondary(format!("Selected: {values}")))
-            }
-            "interactive-rows" => column(280.0).child(list("story-list-interactive").items(
-                self.commands.iter().map(|&(id, title)| {
+            )
+            .child(secondary(format!(
+                "You applied item ID: {}",
+                self.action.unwrap_or("")
+            )))
+    }
+    fn controlled_activation(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let rtl = direction(cx).is_rtl();
+        let controls = [
+            ("First", Some(LANGUAGES[0])),
+            ("Last", LANGUAGES.last().copied()),
+            ("None", None),
+        ];
+        let active = cx.listener(|story, id: &SharedString, _, cx| {
+            story.active = Some(id.clone());
+            cx.notify();
+        });
+        column(240.0)
+            .child(
+                h_flex()
+                    .gap(spacing::X2)
+                    .when(rtl, |row| row.flex_row_reverse())
+                    .children(controls.map(|(button, value)| {
+                        Button::new(button).label(button).on_click(cx.listener(
+                            move |story, _, _, cx| {
+                                story.active = value.map(Into::into);
+                                cx.notify();
+                            },
+                        ))
+                    })),
+            )
+            .child(secondary(format!(
+                "activeItemId: {}",
+                self.active.as_ref().map_or("null", |value| value.as_ref())
+            )))
+            .child(
+                languages("story-list-controlled")
+                    .active(self.active.clone())
+                    .on_active_change(move |id, window, cx| active(&id, window, cx)),
+            )
+    }
+    fn multiple_selection(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let change = cx.listener(|story, values: &Vec<SharedString>, _, cx| {
+            story.selected.clone_from(values);
+            cx.notify();
+        });
+        let values = if self.selected.is_empty() {
+            "nothing".to_string()
+        } else {
+            self.selected
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        column(240.0)
+            .child(
+                languages("story-list-multiple")
+                    .selection_mode(ListSelectionMode::Multiple)
+                    .selected_ids(self.selected.iter().cloned())
+                    .on_selected_update(move |ids, window, cx| change(&ids, window, cx)),
+            )
+            .child(secondary(format!("Selected: {values}")))
+    }
+    fn interactive_rows(&self, cx: &mut Context<Self>) -> gpui::Div {
+        column(280.0).child(
+            list("story-list-interactive")
+                .accessibility_label("Tasks")
+                .items(self.commands.iter().map(|&(id, title)| {
                     row(id, title).end_cell(ListCell::button(
                         "delete",
                         Button::new("delete")
+                            .accessibility_label(format!("Delete {title}"))
                             .view(ButtonView::Flat)
                             .size(ButtonSize::S)
                             .start_icon(Icon::new(IconName::TrashBin).size(px(14.0)))
@@ -432,8 +473,18 @@ impl Render for InteractiveStory {
                                 cx.notify();
                             })),
                     ))
-                }),
-            )),
+                })),
+        )
+    }
+}
+
+impl Render for InteractiveStory {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.example {
+            "actions" => self.actions(cx),
+            "controlled-activation" => self.controlled_activation(cx),
+            "multiple-selection" => self.multiple_selection(cx),
+            "interactive-rows" => self.interactive_rows(cx),
             _ => unreachable!(),
         }
     }
@@ -515,6 +566,7 @@ impl Render for FocusOwner {
             }))
             .child(
                 TextInput::new("story-list-focus-owner-input", self.input.clone())
+                    .accessibility_label("Framework")
                     .placeholder("Filter the frameworks")
                     .on_change(move |query, _, cx| {
                         let _ = input_owner.update(cx, |story, cx| {
@@ -525,6 +577,7 @@ impl Render for FocusOwner {
             )
             .child(
                 List::new("story-list-focus-owner-results")
+                    .accessibility_label("Frameworks")
                     .active(self.active.map(Into::into))
                     .keyboard_navigation(false)
                     .items(rows),

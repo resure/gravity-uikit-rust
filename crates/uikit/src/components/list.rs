@@ -2265,7 +2265,10 @@ impl RenderOnce for List {
         }
 
         let padding = popup_layout.map_or(Pixels::ZERO, |layout| layout.padding);
-        let listbox = keyboard_navigation || selection.is_some() || selectable;
+        let listbox = accessibility_label.is_some()
+            || keyboard_navigation
+            || selection.is_some()
+            || selectable;
         let mut container = v_flex()
             .id(ElementId::Name(id.clone()))
             .when(listbox, |list| {
