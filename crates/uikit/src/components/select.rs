@@ -1240,6 +1240,13 @@ fn render_option_row(
     let colors = row_colors(theme, selected && !multiple, highlighted, disabled);
     let mut row = h_flex()
         .id(ElementId::Name(format!("select-option-{value}").into()))
+        .debug_selector(|| {
+            if highlighted {
+                "select-active-option".into()
+            } else {
+                format!("select-option-{value}")
+            }
+        })
         .flex_shrink_0()
         .items_center()
         .when(rtl, |row| row.flex_row_reverse().text_right())
@@ -1326,11 +1333,10 @@ fn render_option_row(
                 on_select(option_value.clone(), event.modifiers().shift, window, cx);
             });
         }
-        if let Some(on_highlight) = on_highlight {
-            let option_value = value.clone();
-            row = row.on_hover(move |hovered, window, cx| {
-                if *hovered {
-                    on_highlight(option_value.clone(), window, cx);
+        if !highlighted && let Some(on_highlight) = on_highlight {
+            row = row.on_mouse_move(move |event, window, cx| {
+                if !event.dragging() {
+                    on_highlight(value.clone(), window, cx);
                 }
             });
         }
@@ -2784,6 +2790,102 @@ impl RenderOnce for Select {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn pointer_at_rest_does_not_follow_reordered_options(cx: &mut gpui::TestAppContext) {
+        struct Options {
+            swapped: bool,
+            virtualized: bool,
+        }
+        impl gpui::Render for Options {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let mut options = ["A", "B", "C"];
+                if self.swapped {
+                    options.swap(0, 1);
+                }
+                div().size_full().child(
+                    Select::new("options")
+                        .width(SelectWidth::Fixed(px(200.0)))
+                        .default_open(true)
+                        .when(self.virtualized, |select| {
+                            select.virtualization(SelectVirtualization::default())
+                        })
+                        .options(options.map(|name| SelectOption::new(name, name))),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        for virtualized in [false, true] {
+            let (options, cx) = cx.add_window_view(|_, _| Options {
+                swapped: false,
+                virtualized,
+            });
+            cx.simulate_resize(gpui::size(px(500.0), px(400.0)));
+            cx.run_until_parked();
+            let pointer = cx.debug_bounds("select-option-B").unwrap().center();
+            cx.simulate_mouse_move(pointer, None, Default::default());
+            cx.run_until_parked();
+            assert_eq!(
+                cx.debug_bounds("select-active-option").unwrap().center(),
+                pointer
+            );
+            cx.update(|_, cx| {
+                options.update(cx, |options, cx| {
+                    options.swapped = true;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("select-active-option").unwrap().center().y < pointer.y);
+            cx.simulate_mouse_move(
+                pointer + gpui::point(px(2.0), px(0.0)),
+                None,
+                Default::default(),
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                cx.debug_bounds("select-active-option").unwrap().center(),
+                pointer
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn page_keys_skip_disabled_options_under_a_pointer_at_rest(cx: &mut gpui::TestAppContext) {
+        #[derive(Default)]
+        struct Options(Vec<SharedString>);
+        impl gpui::Render for Options {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Select::new("pages")
+                        .width(SelectWidth::Fixed(px(200.0)))
+                        .virtualization(SelectVirtualization::default())
+                        .options((0..100).map(|index| {
+                            SelectOption::new(index.to_string(), format!("Option {index}"))
+                                .disabled(index == 5)
+                        }))
+                        .on_change(cx.listener(|this, values: &[SharedString], _, _| {
+                            this.0 = values.to_vec()
+                        })),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(crate::text_input::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Reduced));
+        let (options, cx) = cx.add_window_view(|_, _| Options::default());
+        cx.simulate_resize(gpui::size(px(500.0), px(400.0)));
+        cx.run_until_parked();
+        cx.simulate_click(gpui::point(px(30.0), px(12.0)), Default::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(gpui::point(px(30.0), px(121.0)), None, Default::default());
+        cx.simulate_keystrokes("home pagedown pagedown pageup enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(options.read(cx).0, [SharedString::from("11")]));
+    }
 
     #[test]
     fn sizes_match_select_control_scss() {
