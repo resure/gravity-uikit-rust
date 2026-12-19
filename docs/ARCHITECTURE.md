@@ -4,13 +4,28 @@
 
 * **Fidelity to Gravity UI v8.3.0.** Colours, dimensions, typography and states must be traceable
   to the web implementation (`../uikit/src/components/**/*.scss` + the compiled theme CSS).
-* **Native GPUI 0.2.2, no web-runtime assumptions.** GPUI is an immediate/retained hybrid with a
+* **Native GPUI 0.3.0, no web-runtime assumptions.** GPUI is an immediate/retained hybrid with a
   taffy layout engine, a GPU scene renderer and no CSS. Anything CSS expresses but GPUI cannot
   (gradients, transitions, pseudo-elements, `overflow: scroll` chrome, …) is reimplemented with
   custom paint (`canvas`) or deliberately dropped and documented.
 * **Library, not an app.** Components are cheap builder values; state lives in the application
   (GPUI entities / window state). No globals other than the theme, asset source and any explicit
   `init` call.
+
+## GPUI Kit integration
+
+Gravity's `Switch` passes its checked state, disabled state and focus handle to the unstyled
+`gpui_base::Switch` from GPUI Kit 1.0. The primitive exposes the switch role and toggle state
+to assistive technology. Gravity controls the label layout, track, thumb, loading indicator
+and transitions, and keeps the public builder and change callback in `gravity_uikit`.
+
+### Migrating an app from GPUI 0.2
+
+Use Rust 1.89 or newer for the locked dependencies. Start with
+`gpui_platform::application()` and await the task from `cx.open_window` or call
+`.detach_and_log_err(cx)` as in the README. Pass a mutable app context to
+`TextInputState::focus`, `TextInputState::blur` and `traverse_focus`. For physical
+popup placement, replace `gpui::Corner` with `gpui::Anchor`.
 
 ## Crate layout
 

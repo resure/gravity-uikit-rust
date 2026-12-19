@@ -370,14 +370,6 @@ struct TrailFocus {
 
 struct BreadcrumbTrail(Breadcrumbs);
 
-impl IntoElement for BreadcrumbTrail {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for BreadcrumbTrail {
     type RequestLayoutState = BreadcrumbLayout;
     type PrepaintState = (AnyElement, Option<AnyElement>);
@@ -597,7 +589,7 @@ impl Breadcrumbs {
                 .filter(|index| entries.contains(&Some(*index)) && enabled(index));
             if restored.is_some() || !has_menu {
                 if let Some(index) = restored.or_else(first_enabled) {
-                    item_focus(index, window, cx).0.focus(window);
+                    item_focus(index, window, cx).0.focus(window, cx);
                 }
                 focus.restore = None;
             }
@@ -618,9 +610,9 @@ impl Breadcrumbs {
         if let Some(index) = hidden_focus {
             if has_menu {
                 focus.restore = Some(index);
-                menu.focus(window);
+                menu.focus(window, cx);
             } else if let Some(index) = first_enabled() {
-                item_focus(index, window, cx).0.focus(window);
+                item_focus(index, window, cx).0.focus(window, cx);
             }
         }
     }
@@ -852,7 +844,7 @@ mod tests {
         let activated = Rc::new(std::cell::Cell::new(None));
         let (panel, cx) = cx.add_window_view(|_, _| Panel(4, activated.clone()));
         for _ in 0..3 {
-            cx.update(|window, _| window.focus_next());
+            cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         }
         for slots in [2, 3] {
@@ -892,7 +884,7 @@ mod tests {
         let scroll = gpui::ScrollHandle::new();
         let (_, cx) = cx.add_window_view(|_, _| Panel(scroll.clone()));
         let tab = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, _| window.focus_next());
+            cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         };
         tab(cx);

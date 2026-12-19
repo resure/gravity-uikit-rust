@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use gpui::Focusable as _;
 use gpui::{App, Context, Entity, IntoElement, Render, Styled, Task, Window, div, prelude::*, px};
 use gravity_uikit::{
     ListVirtualization, Suggest, SuggestOption, SuggestWidth, Text, TextArea, TextColor,
@@ -393,7 +394,9 @@ impl SuggestFixture {
         });
         if matches!(fixture, Fixture::Default) {
             let input = input.clone();
-            window.defer(cx, move |window, cx| input.read(cx).focus(window));
+            window.defer(cx, move |window, cx| {
+                input.read(cx).focus_handle(cx).focus(window, cx)
+            });
         }
         Self {
             fixture,

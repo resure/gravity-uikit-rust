@@ -313,6 +313,7 @@ impl Render for ListDragStory {
                             .rounded(px(12.0))
                             .bg(theme.color.base_float)
                             .shadow(vec![BoxShadow {
+                                inset: false,
                                 color: outline.into(),
                                 offset: point(px(0.0), px(0.0)),
                                 blur_radius: px(0.0),

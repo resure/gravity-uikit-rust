@@ -769,7 +769,7 @@ impl Document {
             move |bounds, window, cx| {
                 let offset = scroll.offset();
                 let top = (offset.y + scroll.bounds().top() - bounds.top())
-                    .clamp(-scroll.max_offset().height, Pixels::ZERO);
+                    .clamp(-scroll.max_offset().y, Pixels::ZERO);
                 let gallery = gallery.clone();
                 let anchor = anchor.clone();
                 let scroll = scroll.clone();

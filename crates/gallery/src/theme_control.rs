@@ -352,6 +352,7 @@ fn toolbar_theme(mode: ThemeMode, palette: &StorybookPalette) -> Theme {
     theme.color.base_selection = rgba(0x00000000);
     theme.color.base_selection_hover = palette.highlight;
     theme.shadows.popup = vec![BoxShadow {
+        inset: false,
         color: rgba(0x00000029).into(),
         offset: point(px(0.0), px(3.0)),
         blur_radius: px(8.0),

@@ -188,18 +188,11 @@ impl Element for IconElement {
         let _ = window.paint_svg(
             bounds,
             self.path.clone(),
+            None,
             gpui::TransformationMatrix::default(),
             color,
             cx,
         );
-    }
-}
-
-impl IntoElement for IconElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

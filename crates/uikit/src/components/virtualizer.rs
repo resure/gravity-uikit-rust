@@ -34,7 +34,7 @@ pub(super) fn reveal_measured_row(
             -offset.y,
             viewport.size.height,
         );
-        let y = -top.clamp(Pixels::ZERO, scroll.max_offset().height);
+        let y = -top.clamp(Pixels::ZERO, scroll.max_offset().y);
         if y != offset.y {
             scroll.set_offset(point(offset.x, y));
             window.refresh();
@@ -570,27 +570,27 @@ impl RenderOnce for Virtualizer {
             })
             .child(sizer);
         let (viewport, capture) = track_scroll_input(viewport, &scroll, ScrollAxes::Vertical);
-        let viewport =
-            div()
-                .id(ElementId::named_usize(self.id, 2))
-                .relative()
-                .w_full()
-                .capture_any_mouse_down(move |event, _, _| {
-                    if mouse_scroll.bounds().contains(&event.position) {
-                        mouse_state.borrow_mut().cancel_scroll_request();
-                    }
-                })
-                .child(viewport.on_scroll_wheel(move |_, _, _| {
-                    scroll_state.borrow_mut().cancel_scroll_request()
-                }))
-                .child(capture)
-                .child(container_scrollbar(
-                    scroll,
-                    scrollbar,
-                    cx.theme(),
-                    direction,
-                    Axis::Vertical,
-                ));
+        let viewport = div()
+            .id(ElementId::named_usize(self.id, 2))
+            .relative()
+            .w_full()
+            .capture_any_mouse_down(move |event, _, _| {
+                if mouse_scroll.bounds().contains(&event.position) {
+                    mouse_state.borrow_mut().cancel_scroll_request();
+                }
+            })
+            .child(
+                viewport
+                    .on_scroll(move |_, _, _| scroll_state.borrow_mut().cancel_scroll_request()),
+            )
+            .child(capture)
+            .child(container_scrollbar(
+                scroll,
+                scrollbar,
+                cx.theme(),
+                direction,
+                Axis::Vertical,
+            ));
         keyboard_focus_ring(
             viewport,
             &focus,
@@ -623,7 +623,7 @@ fn scroll_focused_viewport(
         _ => return,
     };
     let current = scroll.offset();
-    let next = (current.y + delta).clamp(-scroll.max_offset().height, Pixels::ZERO);
+    let next = (current.y + delta).clamp(-scroll.max_offset().y, Pixels::ZERO);
     if next != current.y {
         scroll.set_offset(point(current.x, next));
         window.refresh();

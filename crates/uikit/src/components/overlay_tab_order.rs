@@ -73,7 +73,7 @@ pub(crate) fn on_anchored_tab(event: &KeyDownEvent, window: &mut Window, cx: &mu
     }
 }
 
-pub(super) fn traverse(window: &mut Window, cx: &App, backwards: bool) -> bool {
+pub(super) fn traverse(window: &mut Window, cx: &mut App, backwards: bool) -> bool {
     let Some(orders) = cx.try_global::<AnchoredTabOrders>() else {
         return false;
     };
@@ -113,10 +113,10 @@ pub(super) fn traverse(window: &mut Window, cx: &App, backwards: bool) -> bool {
                 && current
                     .is_none_or(|index| active[index].contains(&active[reached].trigger, window))
             {
-                window.focus(active[reached].panel_edge(!backwards));
+                window.focus(active[reached].panel_edge(!backwards), cx);
             } else if let Some(index) = current {
                 let anchor_end = &active[index].after_trigger;
-                window.focus(anchor_end);
+                window.focus(anchor_end, cx);
                 current = domain(anchor_end, window);
             }
         } else if let Some((index, order)) = active
@@ -124,16 +124,16 @@ pub(super) fn traverse(window: &mut Window, cx: &App, backwards: bool) -> bool {
             .enumerate()
             .find(|(_, order)| order.after_trigger == focus)
         {
-            window.focus(order.panel_edge(backwards));
+            window.focus(order.panel_edge(backwards), cx);
             current = Some(index);
         } else {
             return true;
         }
     }
     if let Some(original) = original {
-        window.focus(&original);
+        window.focus(&original, cx);
     } else {
-        window.blur();
+        window.blur(cx);
     }
     true
 }

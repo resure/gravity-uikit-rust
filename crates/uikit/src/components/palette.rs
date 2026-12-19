@@ -409,7 +409,7 @@ impl RenderOnce for Palette {
             window.prevent_default();
             cx.stop_propagation();
             if let Some(target) = neighbor(index, offset, &keyboard) {
-                target.focus(window);
+                target.focus(window, cx);
             }
         });
 
@@ -456,7 +456,7 @@ impl RenderOnce for Palette {
                         .with_focus_handle(handle.clone())
                         .tab_stop(tab_stop)
                         .on_click(move |_, window, cx| {
-                            focus.focus(window);
+                            focus.focus(window, cx);
                             activate(&option, window, cx);
                         });
                 }

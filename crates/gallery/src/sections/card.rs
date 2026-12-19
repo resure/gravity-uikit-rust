@@ -168,6 +168,7 @@ fn custom_card(cx: &App) -> Card {
         .rounded_br(px(40.0))
         .rounded_bl(px(20.0))
         .shadow(vec![BoxShadow {
+            inset: false,
             color: black().opacity(0.15),
             offset: point(px(0.0), px(1.0)),
             blur_radius: px(5.0),

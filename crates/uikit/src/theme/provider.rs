@@ -146,14 +146,6 @@ struct ThemeBoundary {
     surface: AnyElement,
 }
 
-impl IntoElement for ThemeBoundary {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ThemeBoundary {
     type RequestLayoutState = ();
     type PrepaintState = ();

@@ -408,7 +408,7 @@ impl RenderOnce for Sheet {
             .max_h(content_height)
             .flex()
             .flex_col()
-            .flex_shrink()
+            .flex_shrink(1.0)
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .px(content_padding)
@@ -539,14 +539,6 @@ struct SheetSlide {
     state: Entity<SheetMotion>,
     reveal: f32,
     offset: Pixels,
-}
-
-impl IntoElement for SheetSlide {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for SheetSlide {

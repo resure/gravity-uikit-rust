@@ -89,6 +89,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui::Focusable as _;
 use gpui::{
     AnyElement, App, Axis, Bounds, ClickEvent, DispatchPhase, ElementId, Entity, FocusHandle,
     FontWeight, Hsla, IntoElement, KeyboardButton, Keystroke, MouseButton, MouseExitEvent,
@@ -2202,7 +2203,7 @@ impl RenderOnce for Select {
                         .cursor_pointer()
                         .hover(|style| style.text_color(theme.color.text_primary))
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            window.focus(&pointer_focus);
+                            window.focus(&pointer_focus, cx);
                             cx.stop_propagation();
                         })
                         .on_key_down(move |event, window, cx| {
@@ -2224,7 +2225,7 @@ impl RenderOnce for Select {
                 );
             } else if focus.is_focused(window) {
                 if open && filterable && !mobile {
-                    input.read(cx).focus(window);
+                    input.read(cx).focus_handle(cx).focus(window, cx);
                 } else {
                     // Clearing removes the button but should leave Tab and Shift-Tab in sequence.
                     control = control.child(div().size_0().track_focus(&focus.tab_stop(false)));
@@ -2332,7 +2333,7 @@ impl RenderOnce for Select {
             control = control.on_click(move |event, window, cx| {
                 if !event.is_keyboard() && event.standard_click() {
                     if let Some(focus) = &focus {
-                        window.focus(focus);
+                        window.focus(focus, cx);
                     }
                     on_click_toggle(window, cx);
                 }
@@ -2515,9 +2516,9 @@ impl RenderOnce for Select {
                     if multiple && enabled {
                         let filter = filter.read(cx);
                         if filterable && (!mobile || filter.is_focused(window)) {
-                            filter.focus(window);
+                            filter.focus_handle(cx).focus(window, cx);
                         } else if let Some(focus) = &focus {
-                            window.focus(focus);
+                            window.focus(focus, cx);
                         }
                     }
                     highlight(value.clone(), window, cx);
@@ -2771,7 +2772,9 @@ impl RenderOnce for Select {
 
         if just_opened && filterable && !mobile {
             // Let Popup save the trigger's focus before the filter takes it.
-            window.defer(cx, move |window, cx| input.read(cx).focus(window));
+            window.defer(cx, move |window, cx| {
+                input.read(cx).focus_handle(cx).focus(window, cx)
+            });
         }
         root
     }

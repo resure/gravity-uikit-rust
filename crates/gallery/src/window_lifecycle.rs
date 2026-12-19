@@ -1,8 +1,11 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, KeyBinding, Menu, MenuItem, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, point, px, size,
+    App, AppContext, Bounds, Context, Entity, KeyBinding, Menu, MenuItem, TaskExt, TitlebarOptions,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, point, px, size,
 };
 
 use gravity_uikit::{ActiveTheme, copy_text};
@@ -23,6 +26,7 @@ actions!(
 pub(super) struct GalleryWindow {
     options: Options,
     background: bool,
+    opening: Cell<bool>,
     gallery: RefCell<Option<Entity<Gallery>>>,
 }
 
@@ -31,12 +35,13 @@ impl GalleryWindow {
         Rc::new(Self {
             options,
             background,
+            opening: Cell::default(),
             gallery: RefCell::default(),
         })
     }
 
-    pub(super) fn open(&self, cx: &mut App) {
-        if !cx.windows().is_empty() {
+    pub(super) fn open(self: &Rc<Self>, cx: &mut App) {
+        if !cx.windows().is_empty() || self.opening.replace(true) {
             return;
         }
 
@@ -52,7 +57,8 @@ impl GalleryWindow {
                 ))
             });
 
-        cx.open_window(
+        let owner = self.clone();
+        let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(bounds),
                 titlebar: Some(TitlebarOptions {
@@ -65,8 +71,8 @@ impl GalleryWindow {
                 focus: !self.background,
                 ..Default::default()
             },
-            |window, cx| {
-                if !self.background {
+            move |window, cx| {
+                if !owner.background {
                     window.activate_window();
                 }
                 let gallery = if let Some(gallery) = existing {
@@ -77,13 +83,19 @@ impl GalleryWindow {
                     });
                     gallery
                 } else {
-                    cx.new(|cx| Gallery::new(self.options.clone(), window, cx))
+                    cx.new(|cx| Gallery::new(owner.options.clone(), window, cx))
                 };
-                self.gallery.replace(Some(gallery.clone()));
+                owner.gallery.replace(Some(gallery.clone()));
                 gallery
             },
-        )
-        .expect("open gallery window");
+        );
+        let owner = self.clone();
+        cx.spawn(async move |_| {
+            let result = task.await;
+            owner.opening.set(false);
+            result
+        })
+        .detach_and_log_err(cx);
     }
 }
 
@@ -127,10 +139,12 @@ pub(super) fn install_commands(cx: &mut App) {
     ]);
     cx.set_menus(vec![
         Menu {
+            disabled: false,
             name: "Gravity UI Gallery".into(),
             items: vec![MenuItem::action("Quit Gravity UI Gallery", Quit)],
         },
         Menu {
+            disabled: false,
             name: "File".into(),
             items: vec![
                 MenuItem::action("View Rust Example", ViewRustExample),

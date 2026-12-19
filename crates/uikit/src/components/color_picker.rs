@@ -537,7 +537,7 @@ impl ColorPicker {
                     .px(spacing::X1)
                     .text_size(theme.typography.caption_1.font_size)
                     .text_color(theme.color.text_secondary)
-                    .on_click(move |_, window, _| focus.focus(window))
+                    .on_click(move |_, window, cx| focus.focus(window, cx))
                     .child(field.name()),
             );
         }

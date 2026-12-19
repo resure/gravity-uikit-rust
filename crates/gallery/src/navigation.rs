@@ -39,7 +39,7 @@ fn reveal_tree_row(scroll: &ScrollHandle) -> impl IntoElement + use<> {
                 return;
             };
             let offset = scroll.offset();
-            let y = (offset.y + delta).clamp(-scroll.max_offset().height, Pixels::ZERO);
+            let y = (offset.y + delta).clamp(-scroll.max_offset().y, Pixels::ZERO);
             if offset.y != y {
                 let scroll = scroll.clone();
                 window.defer(cx, move |window, _| {
@@ -620,7 +620,7 @@ impl Gallery {
         }
         if search.is_focused(window) {
             if !self.navigation_open {
-                search.blur(window);
+                window.blur(cx);
             }
             self.search_cursor = None;
             self.reveal_selection = true;
@@ -736,7 +736,7 @@ impl Gallery {
         if self.options.section.is_some() {
             return false;
         }
-        if key.key == "k" && key.modifiers == Modifiers::secondary_key() {
+        if key.key == "k" && key.modifiers == Modifiers::secondary_key(cx) {
             if self.preview_full_screen {
                 self.preview_full_screen = false;
                 cx.notify();
@@ -748,7 +748,7 @@ impl Gallery {
                 if !self.compact(window) && self.sidebar_size.reopen() {
                     cx.notify();
                 }
-                self.search.read(cx).focus(window);
+                self.search.read(cx).focus_handle(cx).focus(window, cx);
             }
             return true;
         }
@@ -765,7 +765,7 @@ impl Gallery {
             if self.compact(window) {
                 self.navigation_open = false;
             } else {
-                search.blur(window);
+                window.blur(cx);
             }
             cx.notify();
             return true;
@@ -835,7 +835,7 @@ impl Gallery {
             if sidebar_focused && matches!(key.key.as_str(), "up" | "down") {
                 rows[step_row(None, rows.len(), key.key == "up")]
                     .1
-                    .focus(window);
+                    .focus(window, cx);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -845,14 +845,14 @@ impl Gallery {
             ("up" | "down", _) => {
                 rows[step_row(Some(index), rows.len(), key.key == "up")]
                     .1
-                    .focus(window);
+                    .focus(window, cx);
             }
             ("left", TreeRow::Example { section, .. }) => {
                 if let Some((_, focus)) = rows
                     .iter()
                     .find(|(row, _)| matches!(row, TreeRow::Section { id, .. } if *id == section))
                 {
-                    focus.focus(window);
+                    focus.focus(window, cx);
                 }
             }
             ("left", TreeRow::Section { id, group, .. }) => {
@@ -864,7 +864,7 @@ impl Gallery {
                 if let Some((_, focus)) = rows.iter().find(
                     |(row, _)| matches!(row, TreeRow::Group(candidate) if *candidate == group),
                 ) {
-                    focus.focus(window);
+                    focus.focus(window, cx);
                 }
             }
             ("left", TreeRow::Group(group)) => {
@@ -886,7 +886,7 @@ impl Gallery {
                         |(row, _)| matches!(row, TreeRow::Example { section, .. } if *section == id),
                     )
                 {
-                    focus.focus(window);
+                    focus.focus(window, cx);
                 }
             }
             ("enter" | "space", TreeRow::Group(group)) if !event.is_held => {
@@ -1128,7 +1128,7 @@ impl Gallery {
                                 |this, _, window, cx| {
                                     this.reset_search(cx);
                                     this.reveal_selection = true;
-                                    this.search.read(cx).focus(window);
+                                    this.search.read(cx).focus_handle(cx).focus(window, cx);
                                 },
                             )),
                         )
@@ -1288,7 +1288,9 @@ impl Gallery {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.recent_sections.truncate(1);
                                     this.search_cursor = None;
-                                    this.search.read(cx).blur(window);
+                                    if this.search.read(cx).is_focused(window) {
+                                        window.blur(cx);
+                                    }
                                     this.reveal_selection = true;
                                     cx.notify();
                                 })),

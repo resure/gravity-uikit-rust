@@ -9,7 +9,7 @@
 //!
 //! ## Desktop behaviour (deviations from the web component)
 //!
-//! * **OS drag & drop is wired**: GPUI 0.2.2 turns native file drags into an
+//! * **OS drag & drop is wired**: GPUI turns native file drags into an
 //!   [`gpui::ExternalPaths`] drag value, so this component uses `on_drop` to receive dropped files
 //!   and `drag_over` to paint the Gravity `_drag-hover` / `_invalid-drag` styles (info background
 //!   when any file matches, danger when none do).

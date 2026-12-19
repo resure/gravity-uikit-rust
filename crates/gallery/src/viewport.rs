@@ -37,7 +37,7 @@ impl RenderOnce for HorizontalPreview {
             .read(cx)
             .clone();
         let direction = direction(cx);
-        let overflow = scroll.max_offset().width > Pixels::ZERO;
+        let overflow = scroll.max_offset().x > Pixels::ZERO;
         let focusable = overflow || focus.is_focused(window);
         let focus = focus.tab_stop(overflow);
         let viewport = h_flex()
@@ -400,7 +400,7 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert_eq!(scroll.offset().y, px(0.0));
-        cx.update(|window, _| window.focus_next());
+        cx.update(|window, cx| window.focus_next(cx));
         cx.run_until_parked();
         assert_eq!(scroll.offset().y, px(-260.0));
     }

@@ -484,7 +484,7 @@ impl RenderOnce for PlaceholderContainer {
             .flex()
             .flex_col()
             .justify_center()
-            .flex_grow()
+            .flex_grow_1()
             .flex_basis(Pixels::ZERO)
             .min_w_0();
         if row {

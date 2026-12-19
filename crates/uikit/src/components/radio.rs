@@ -380,7 +380,7 @@ impl RenderOnce for Radio {
                 .cursor_pointer()
                 .capture_any_mouse_down(|_, window, cx| pointer_focus(window, cx))
                 .on_click(move |_, window, cx| {
-                    window.focus(&focus_for_click);
+                    window.focus(&focus_for_click, cx);
                     if checked {
                         return;
                     }

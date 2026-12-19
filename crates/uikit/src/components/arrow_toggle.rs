@@ -12,7 +12,7 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, Canvas, ElementId, IntoElement, Negate, Pixels, RenderOnce, SharedString, Styled,
+    App, Bounds, Canvas, ElementId, IntoElement, Pixels, RenderOnce, SharedString, Styled,
     TransformationMatrix, Window, canvas, px, radians,
 };
 
@@ -52,7 +52,7 @@ fn chevron(size: Pixels, angle: f32) -> Canvas<()> {
             let transform = TransformationMatrix::unit()
                 .translate(center)
                 .rotate(radians(angle))
-                .translate(center.negate());
+                .translate(-center);
             let inherited = window.text_style().color;
             let color = if inherited == gpui::black() {
                 cx.theme().color.text_primary.into()
@@ -62,6 +62,7 @@ fn chevron(size: Pixels, angle: f32) -> Canvas<()> {
             let _ = window.paint_svg(
                 bounds,
                 IconName::ChevronDown.path().into(),
+                None,
                 transform,
                 color,
                 cx,

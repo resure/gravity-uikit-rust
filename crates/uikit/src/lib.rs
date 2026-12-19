@@ -6,7 +6,7 @@
 //! ## Quick start
 //!
 //! ```no_run
-//! use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*};
+//! use gpui::{App, TaskExt, Bounds, WindowBounds, WindowOptions, prelude::*};
 //! use gravity_uikit::{Button, ButtonView, ThemeMode, Text, prelude::*};
 //!
 //! struct App1;
@@ -24,7 +24,7 @@
 //!     }
 //! }
 //!
-//! let application = Application::new().with_assets(gravity_uikit::Assets);
+//! let application = gpui_platform::application().with_assets(gravity_uikit::Assets);
 //! application.run(|cx: &mut App| {
 //!     gravity_uikit::init(cx);
 //!     let bounds = Bounds::centered(None, gpui::size(gpui::px(900.0), gpui::px(600.0)), cx);
@@ -35,7 +35,7 @@
 //!         },
 //!         |_window, cx| cx.new(|_cx| App1),
 //!     )
-//!     .unwrap();
+//!     .detach_and_log_err(cx);
 //!     cx.activate(true);
 //! });
 //! ```

@@ -386,7 +386,7 @@ fn tab_layout(scroll: &ScrollHandle, index: usize) -> Option<TabLayout> {
         left: tab.left() - viewport.left(),
         width: tab.size.width,
         viewport: viewport.size.width,
-        overflow: scroll.max_offset().width,
+        overflow: scroll.max_offset().x,
     })
 }
 
@@ -590,7 +590,7 @@ impl Tabs {
                         window.prevent_default();
                         cx.stop_propagation();
                         let (value, handle) = &nav[target];
-                        window.focus(handle);
+                        window.focus(handle, cx);
                         if activate_on_focus && let Some(handler) = change_handler.as_ref() {
                             handler(value, window, cx);
                         }
@@ -823,14 +823,6 @@ struct CollapseTabs {
     tabs: Option<Tabs>,
 }
 
-impl IntoElement for CollapseTabs {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for CollapseTabs {
     type RequestLayoutState = ();
     type PrepaintState = AnyElement;
@@ -960,7 +952,7 @@ impl Tabs {
                 if !item.disabled
                     && keyed_focus_handle(tab_focus_id(&self.id, &item.id), window, cx).1
                 {
-                    more_focus.focus(window);
+                    more_focus.focus(window, cx);
                     break;
                 }
             }
@@ -974,7 +966,7 @@ impl Tabs {
             {
                 keyed_focus_handle(tab_focus_id(&self.id, &item.id), window, cx)
                     .0
-                    .focus(window);
+                    .focus(window, cx);
             }
         }
     }

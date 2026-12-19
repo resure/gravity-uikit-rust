@@ -118,7 +118,7 @@ fn columns_story(story: Div, window: &mut Window, cx: &mut App) -> Div {
         }),
     );
     let measurement = scroll.clone();
-    let overflowing = scroll.max_offset().width > Pixels::ZERO;
+    let overflowing = scroll.max_offset().x > Pixels::ZERO;
     let focus = focus.tab_stop(overflowing);
     let viewport = h_flex()
         .id("palette-columns-viewport")

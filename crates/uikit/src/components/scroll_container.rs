@@ -2,8 +2,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, App, Axis, DispatchPhase, Div, ElementId, IntoElement, ParentElement, Pixels,
-    Point, RenderOnce, ScrollHandle, ScrollWheelEvent, SharedString, Size, Stateful, Styled,
-    Window, canvas, div, point, prelude::*, px,
+    Point, RenderOnce, ScrollEvent, ScrollHandle, SharedString, Stateful, Styled, Window, canvas,
+    div, point, prelude::*, px,
 };
 
 use crate::theme::{ActiveTheme, Direction, Theme, direction};
@@ -192,8 +192,8 @@ impl RenderOnce for ScrollContainer {
         let scroll = self.scroll.unwrap_or(owned_scroll);
         let axes = self.axes;
         let max = scroll.max_offset();
-        let overflow = (axes.vertical() && max.height > Pixels::ZERO)
-            || (axes.horizontal() && max.width > Pixels::ZERO);
+        let overflow = (axes.vertical() && max.y > Pixels::ZERO)
+            || (axes.horizontal() && max.x > Pixels::ZERO);
         let focus = focus.tab_stop(overflow);
         let viewport = div()
             .id(id)
@@ -266,7 +266,7 @@ pub(crate) fn track_scroll_input(
     let snapshot = before.clone();
     let capture_scroll = scroll.clone();
     let wheel_scroll = scroll.clone();
-    let viewport = viewport.on_scroll_wheel(move |event, window, cx| {
+    let viewport = viewport.on_scroll(move |event, window, cx| {
         let Some((previous, line_height)) = before.take() else {
             return;
         };
@@ -294,7 +294,7 @@ pub(crate) fn track_scroll_input(
             let previous = snapshot.clone();
             let line_height = window.line_height();
             // GPUI applies its native wheel offset before the viewport's bubble listener.
-            window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, _| {
+            window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
                 if phase == DispatchPhase::Capture {
                     previous.set(Some((scroll.offset(), line_height)));
                 }
@@ -306,10 +306,10 @@ pub(crate) fn track_scroll_input(
     (viewport, capture)
 }
 
-fn next_offset(current: Point<Pixels>, delta: Point<Pixels>, max: Size<Pixels>) -> Point<Pixels> {
+fn next_offset(current: Point<Pixels>, delta: Point<Pixels>, max: Point<Pixels>) -> Point<Pixels> {
     point(
-        (current.x + delta.x).clamp(-max.width, Pixels::ZERO),
-        (current.y + delta.y).clamp(-max.height, Pixels::ZERO),
+        (current.x + delta.x).clamp(-max.x, Pixels::ZERO),
+        (current.y + delta.y).clamp(-max.y, Pixels::ZERO),
     )
 }
 
@@ -394,13 +394,13 @@ mod tests {
         let (_, cx) =
             cx.add_window_view(|_, cx| Actions(scroll.clone(), cx.focus_handle(), clicks.clone()));
         for _ in 0..2 {
-            cx.update(|window, _| window.focus_next());
+            cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         }
         let button_offset = scroll.offset();
         cx.simulate_keystrokes("space");
         assert_eq!(scroll.offset(), button_offset);
-        cx.update(|window, _| window.focus_next());
+        cx.update(|window, cx| window.focus_next(cx));
         cx.run_until_parked();
         let bottom = scroll.offset().y;
         cx.simulate_keystrokes("shift-space");
@@ -452,7 +452,7 @@ mod tests {
         let clicks = Rc::new(Cell::new(0));
         let (_, cx) = cx.add_window_view(|_, _| Trail(scroll.clone(), clicks.clone()));
         let tab = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, _| window.focus_next());
+            cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         };
         tab(cx);
@@ -477,24 +477,24 @@ mod tests {
         let (_, cx) =
             cx.add_window_view(|_, cx| Actions(scroll.clone(), cx.focus_handle(), Rc::default()));
         let tab = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, _| window.focus_next());
+            cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         };
         tab(cx);
         tab(cx);
         assert!(scroll.offset().y <= px(-80.0));
         tab(cx);
-        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         cx.update(|window, _| {
             scroll.set_offset(Point::default());
             window.refresh();
         });
         cx.run_until_parked();
         assert_eq!(scroll.offset().y, Pixels::ZERO);
-        cx.update(|window, _| window.focus_prev());
+        cx.update(|window, cx| window.focus_prev(cx));
         cx.run_until_parked();
         assert!(scroll.offset().y <= px(-80.0));
-        assert!(scroll.offset().y > -scroll.max_offset().height);
+        assert!(scroll.offset().y > -scroll.max_offset().y);
     }
 
     #[test]

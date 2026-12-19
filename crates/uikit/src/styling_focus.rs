@@ -32,15 +32,8 @@ fn install(cx: &mut App) {
         }
     })
     .detach();
-    cx.on_window_closed(|cx| {
-        let live = cx
-            .windows()
-            .into_iter()
-            .map(|handle| handle.window_id())
-            .collect::<HashSet<_>>();
-        cx.global_mut::<PointerFocus>()
-            .0
-            .retain(|id| live.contains(id));
+    cx.on_window_closed(|cx, id| {
+        cx.global_mut::<PointerFocus>().0.remove(&id);
     })
     .detach();
 }

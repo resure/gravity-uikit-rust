@@ -969,14 +969,6 @@ fn hovered_toast(areas: &[(u64, LayerArea)], position: Point<Pixels>) -> Option<
         .find_map(|(instance, area)| area.contains(position).then_some(*instance))
 }
 
-impl IntoElement for ToastStack {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ToastStack {
     type RequestLayoutState = ();
     type PrepaintState = Vec<(Option<u64>, InlineLayer)>;

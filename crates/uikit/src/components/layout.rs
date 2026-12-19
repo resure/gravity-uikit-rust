@@ -1,9 +1,9 @@
 //! Gravity UI 8.3.0 layout primitives, with mobile-first values resolved against the window width.
 
 use gpui::{
-    AlignItems, AnyElement, App, Component, Div, FlexDirection, FlexWrap, Global, GridPlacement,
-    IntoElement, JustifyContent, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window,
-    div, prelude::*, px,
+    AlignItems, AnyElement, App, Div, FlexDirection, FlexWrap, Global, GridPlacement, IntoElement,
+    JustifyContent, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window, div,
+    prelude::*, px,
 };
 
 use crate::styling::StyledExt as _;
@@ -996,7 +996,9 @@ impl RenderOnce for Container {
         let mut previous_row = false;
         let row_gap = resolve(self.row_gap, default_row_gap);
         let children = self.children.into_iter().map(move |mut child| {
-            let is_row = child.downcast_mut::<Component<Row>>().is_some();
+            let is_row = child
+                .downcast_mut::<<Row as IntoElement>::Element>()
+                .is_some();
             let add_gap = is_row && previous_row && row_gap > Pixels::ZERO;
             previous_row = is_row;
             if add_gap {

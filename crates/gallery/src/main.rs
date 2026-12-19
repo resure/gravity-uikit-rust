@@ -25,9 +25,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use gpui::{
-    App, Application, AssetSource, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, Pixels, ScrollHandle, SharedString, Subscription, Window, WindowBounds,
-    prelude::*, px,
+    App, AssetSource, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels,
+    ScrollHandle, SharedString, Subscription, Window, WindowBounds, prelude::*, px,
 };
 
 use gravity_uikit::prelude::*;
@@ -396,11 +395,11 @@ impl Gallery {
         if self.preview_full_screen || self.sidebar_size.width(window) == px(0.) {
             self.preview_full_screen = false;
             self.sidebar_size.reopen();
-            self.sidebar_focus.focus(window);
+            self.sidebar_focus.focus(window, cx);
         } else {
             self.sidebar_size.collapse();
             if self.sidebar_focus.contains_focused(window, cx) {
-                self.show_sidebar_focus.focus(window);
+                self.show_sidebar_focus.focus(window, cx);
             }
         }
         cx.notify();
@@ -457,7 +456,7 @@ impl Gallery {
                                 this.preview_full_screen = false;
                                 this.sidebar_size.reopen();
                                 if desktop && matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                                    this.sidebar_focus.focus(window);
+                                    this.sidebar_focus.focus(window, cx);
                                 }
                                 cx.notify();
                             })),
@@ -787,7 +786,7 @@ impl Gallery {
             content.into_any_element()
         } else {
             let scroll = self.content_scroll.clone();
-            let overflow = scroll.max_offset().height > Pixels::ZERO;
+            let overflow = scroll.max_offset().y > Pixels::ZERO;
             let focus = self.content_focus.clone().tab_stop(overflow);
             let key_focus = focus.clone();
             viewport::scroll_pane(content, &scroll, &self.content_scrollbar, cx)
@@ -849,7 +848,7 @@ impl Render for Gallery {
                 || self.sidebar_focus.is_focused(window)
                 || self.show_sidebar_focus.is_focused(window)
             {
-                window.blur();
+                window.blur(cx);
             }
         }
         self.was_compact = compact;
@@ -860,7 +859,7 @@ impl Render for Gallery {
             let mut frame = gpui::div().flex_1().min_w_0().min_h_0();
             content.cached(frame.style().clone())
         } else {
-            content
+            content.into_element()
         };
         let desktop = self.options.section.is_none() && !compact;
         let desktop_navigation = desktop && !self.preview_full_screen;
@@ -955,7 +954,7 @@ fn main() {
     let options = Options::parse();
     let forced_theme = options.theme;
     let background = launches_in_background();
-    let application = Application::new().with_assets(GalleryAssets);
+    let application = gpui_platform::application().with_assets(GalleryAssets);
     let gallery = window_lifecycle::GalleryWindow::new(options, background);
     let reopen = gallery.clone();
     application.on_reopen(move |cx| reopen.open(cx));
@@ -1119,7 +1118,7 @@ fn desktop_sidebar_updates_after_preview_edits(cx: &mut gpui::TestAppContext) {
             gallery.search_scroll.clone(),
         )
     });
-    let collapsed = tree.max_offset().height;
+    let collapsed = tree.max_offset().y;
     cx.simulate_click(gpui::point(px(420.0), px(74.0)), gpui::Modifiers::default());
     cx.simulate_keystrokes("a b c");
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -1129,14 +1128,14 @@ fn desktop_sidebar_updates_after_preview_edits(cx: &mut gpui::TestAppContext) {
     });
     cx.simulate_keystrokes("b");
     cx.run_until_parked();
-    assert!(results.max_offset().height > px(0.0));
+    assert!(results.max_offset().y > px(0.0));
     cx.simulate_keystrokes("u t t o n");
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(gallery.read(cx).search.read(cx).value(), "button"));
     cx.simulate_keystrokes("home enter");
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(gallery.read(cx).selected, "button"));
-    assert!(tree.max_offset().height > collapsed);
+    assert!(tree.max_offset().y > collapsed);
     cx.update(|_, cx| {
         gallery.update(cx, |gallery, cx| {
             gallery.open_groups.remove("Inputs");
@@ -1144,7 +1143,7 @@ fn desktop_sidebar_updates_after_preview_edits(cx: &mut gpui::TestAppContext) {
         })
     });
     cx.run_until_parked();
-    assert_eq!(tree.max_offset().height, collapsed);
+    assert_eq!(tree.max_offset().y, collapsed);
 }
 
 #[cfg(test)]
@@ -1205,7 +1204,7 @@ fn search_preserves_preview_until_selection(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     let bounds = scroll.bounds();
     let max = scroll.max_offset();
-    assert!(max.height > px(300.0));
+    assert!(max.y > px(300.0));
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-k"
     } else {

@@ -370,25 +370,26 @@ impl FocusGuards {
         let boundary = guard.clone();
         let other = other.clone();
         let surface = surface.clone();
-        window.on_focus_in(guard, cx, move |window, _| {
+        window.on_focus_in(guard, cx, move |window, cx| {
             if !boundary.is_focused(window) {
                 return;
             }
-            Self::cycle(window, &boundary, &other, &surface, backwards);
+            Self::cycle(window, cx, &boundary, &other, &surface, backwards);
         })
     }
 
     fn cycle(
         window: &mut Window,
+        cx: &mut App,
         boundary: &FocusHandle,
         other: &FocusHandle,
         surface: &FocusHandle,
         backwards: bool,
     ) {
-        window.focus(other);
-        step_focus(window, backwards);
+        window.focus(other, cx);
+        step_focus(window, cx, backwards);
         if other.is_focused(window) || boundary.is_focused(window) {
-            window.focus(surface);
+            window.focus(surface, cx);
         }
     }
 }
@@ -400,7 +401,7 @@ impl Global for TabGuards {}
 
 /// Advances Tab focus through anchored overlays and wraps inside a modal overlay.
 /// Applications with their own Tab key handler can use this in place of GPUI's focus traversal.
-pub fn traverse_focus(window: &mut Window, cx: &App, backwards: bool) {
+pub fn traverse_focus(window: &mut Window, cx: &mut App, backwards: bool) {
     if tab_order::traverse(window, cx, backwards) {
         window.prevent_default();
     } else {
@@ -408,8 +409,8 @@ pub fn traverse_focus(window: &mut Window, cx: &App, backwards: bool) {
     }
 }
 
-fn step_modal_focus(window: &mut Window, cx: &App, backwards: bool) {
-    step_focus(window, backwards);
+fn step_modal_focus(window: &mut Window, cx: &mut App, backwards: bool) {
+    step_focus(window, cx, backwards);
     let Some(live) = cx.try_global::<TabGuards>() else {
         return;
     };
@@ -420,17 +421,17 @@ fn step_modal_focus(window: &mut Window, cx: &App, backwards: bool) {
             (&guards.after, &guards.before)
         };
         if boundary.is_focused(window) {
-            FocusGuards::cycle(window, boundary, other, &guards.surface, backwards);
+            FocusGuards::cycle(window, cx, boundary, other, &guards.surface, backwards);
             break;
         }
     }
 }
 
-fn step_focus(window: &mut Window, backwards: bool) {
+fn step_focus(window: &mut Window, cx: &mut App, backwards: bool) {
     if backwards {
-        window.focus_prev();
+        window.focus_prev(cx);
     } else {
-        window.focus_next();
+        window.focus_next(cx);
     }
 }
 
@@ -483,7 +484,7 @@ pub(super) fn sync_overlay_focus_when(
                 && (scope.surface.contains_focused(window, cx)
                     || scope.area.contains_focus(window, cx));
             if !focused_inside {
-                window.focus(options.initial.as_ref().unwrap_or(&scope.surface));
+                window.focus(options.initial.as_ref().unwrap_or(&scope.surface), cx);
             }
         } else if !visible && state.was_visible {
             let previous = state.previous.take();
@@ -497,9 +498,9 @@ pub(super) fn sync_overlay_focus_when(
 
             if in_scope {
                 if let Some(target) = options.return_to.resolve(previous) {
-                    window.focus(&target);
+                    window.focus(&target, cx);
                 } else {
-                    window.blur();
+                    window.blur(cx);
                 }
             }
             scope.area.clear();
@@ -541,6 +542,7 @@ mod tests {
                 key_char: None,
             },
             is_held: false,
+            prefer_character_input: false,
         }
     }
 

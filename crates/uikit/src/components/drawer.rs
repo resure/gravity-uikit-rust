@@ -825,14 +825,6 @@ struct ContainedDrawer {
     surface: Option<AnyElement>,
 }
 
-impl IntoElement for ContainedDrawer {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ContainedDrawer {
     type RequestLayoutState = LayoutId;
     type PrepaintState = Option<InlineLayer>;

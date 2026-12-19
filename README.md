@@ -5,14 +5,15 @@ A native [Rust](https://www.rust-lang.org/) + [GPUI](https://gpui.rs) port of
 (`@gravity-ui/uikit` v8.3.0): the same components, design tokens, typography, icons, light/dark
 themes and interaction patterns, for GPU-accelerated desktop applications.
 
-The library is built on [Zed](https://zed.dev)'s GPUI framework (the immediate/retained UI layer
-behind Zed and many native Rust apps). It is a component library, not a runtime: you compose
-GPUI elements from `gravity-uikit` widgets and style them with the usual GPUI `Styled` API.
+Compose `gravity-uikit` widgets with [Zed](https://zed.dev)'s GPUI elements and style them
+with the GPUI `Styled` API. The example uses `gpui` and `gpui_platform` 0.3.0.
+Gravity's `Switch` uses [GPUI Kit Base](https://gpui-kit.com/base/) 1.0 internally. Apps
+can keep using `gravity_uikit::Switch` without adding a direct dependency on `gpui-base`.
 
 ```rust
-use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, TaskExt, WindowBounds, WindowOptions, prelude::*, px, size};
 use gravity_uikit::prelude::*;
-use gravity_uikit::theme::{self, ThemeMode};
+use gravity_uikit::theme;
 
 struct MyApp;
 
@@ -35,7 +36,7 @@ impl gpui::Render for MyApp {
 }
 
 fn main() {
-    let application = Application::new().with_assets(gravity_uikit::Assets);
+    let application = gpui_platform::application().with_assets(gravity_uikit::Assets);
     application.run(|cx: &mut App| {
         gravity_uikit::init(cx); // registers Inter + the light theme
         let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
@@ -46,11 +47,11 @@ fn main() {
             },
             |window, cx| {
                 // Follow the OS appearance (Cmd/System light–dark).
-                std::mem::forget(theme::follow_system_appearance(window, cx));
+                theme::follow_system_appearance(window, cx).detach();
                 cx.new(|_| MyApp)
             },
         )
-        .unwrap();
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }

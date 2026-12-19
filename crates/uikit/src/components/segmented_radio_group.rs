@@ -471,8 +471,8 @@ impl RenderOnce for SegmentedRadioGroup {
                 .relative()
                 .flex()
                 .flex_row()
-                .flex_grow()
-                .when_else(intrinsic, Styled::flex_shrink_0, Styled::flex_shrink)
+                .flex_grow_1()
+                .when_else(intrinsic, Styled::flex_shrink_0, |el| el.flex_shrink(1.0))
                 .min_w(px(0.0))
                 .items_center()
                 .justify_center()
@@ -568,7 +568,7 @@ impl RenderOnce for SegmentedRadioGroup {
                     if matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) {
                         return;
                     }
-                    window.focus(&handle);
+                    window.focus(&handle, cx);
                     select.select(&value, window, cx);
                 });
                 if !checked {
@@ -650,10 +650,10 @@ mod tests {
                 selected: "Body".into(),
             });
             for _ in 0..2 {
-                cx.update(|window, _| window.focus_next());
+                cx.update(|window, cx| window.focus_next(cx));
                 cx.run_until_parked();
             }
-            let max = scroll.max_offset().width;
+            let max = scroll.max_offset().x;
             assert!(max > px(0.0));
             let (prev, next, first, last) = if direction.is_rtl() {
                 ("right", "left", -max, px(0.))

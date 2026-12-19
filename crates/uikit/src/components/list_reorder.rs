@@ -235,7 +235,7 @@ impl Reorder {
                 window.defer(cx, move |window, cx| {
                     let current = window.focused(cx);
                     if current.is_none() || current == previous {
-                        window.focus(&handle);
+                        window.focus(&handle, cx);
                     }
                 });
             }
@@ -322,7 +322,7 @@ impl Reorder {
                             let delta = scroll_delta(scroll.bounds(), window.mouse_position());
                             let offset = scroll.offset();
                             let next =
-                                (offset.y + delta).clamp(-scroll.max_offset().height, Pixels::ZERO);
+                                (offset.y + delta).clamp(-scroll.max_offset().y, Pixels::ZERO);
                             if delta != Pixels::ZERO && next != offset.y {
                                 scroll.set_offset(point(offset.x, next));
                                 window.refresh();
@@ -696,7 +696,7 @@ impl ReorderRow {
             if let Some(group) = &reorder.transfer {
                 group.set_active(reorder.window, &reorder.state);
             }
-            window.focus(&pointer_focus);
+            window.focus(&pointer_focus, cx);
             let model = DragPreview {
                 state: Rc::downgrade(&reorder.state),
                 title: title.clone(),

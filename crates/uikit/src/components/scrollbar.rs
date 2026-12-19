@@ -7,8 +7,8 @@ use std::{
 use gpui::{
     Along, App, Axis, Bounds, ContentMask, DispatchPhase, Div, ElementId, HitboxBehavior,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow,
-    ParentElement, Pixels, Point, ScrollHandle, ScrollWheelEvent, Size, Styled, Window, canvas,
-    div, fill, point, prelude::FluentBuilder, px, size,
+    ParentElement, Pixels, Point, ScrollEvent, ScrollHandle, Size, Styled, Window, canvas, div,
+    fill, point, prelude::FluentBuilder, px, size,
 };
 
 use crate::theme::{ActiveTheme, Direction, Theme};
@@ -558,7 +558,7 @@ pub(crate) fn overlay_scroll(
 
 pub(super) fn scroll_handle_on_wheel(
     scroll: &ScrollHandle,
-    event: &ScrollWheelEvent,
+    event: &ScrollEvent,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -566,8 +566,8 @@ pub(super) fn scroll_handle_on_wheel(
     let current = scroll.offset();
     let max = scroll.max_offset();
     let target = point(
-        (current.x + delta.x).clamp(-max.width, Pixels::ZERO),
-        (current.y + delta.y).clamp(-max.height, Pixels::ZERO),
+        (current.x + delta.x).clamp(-max.x, Pixels::ZERO),
+        (current.y + delta.y).clamp(-max.y, Pixels::ZERO),
     );
     if target != current {
         scroll.set_offset(target);
@@ -583,11 +583,11 @@ pub fn horizontal_scroll_origin(
     direction: Direction,
 ) -> impl IntoElement + use<> {
     let scroll = scroll.clone();
-    let previous_max = scroll.max_offset().width;
+    let previous_max = scroll.max_offset().x;
     let previous_right = previous_max + scroll.offset().x;
     canvas(
         move |_, window, cx| {
-            let max = scroll.max_offset().width;
+            let max = scroll.max_offset().x;
             let current = scroll.offset();
             let x = match (direction, previous_direction) {
                 (Direction::Rtl, Some(Direction::Rtl)) if max == previous_max => current.x,
@@ -704,7 +704,7 @@ pub(super) fn vertical_scroll_on_key(
         focused,
         current.y,
         scroll.bounds().size.height,
-        scroll.max_offset().height,
+        scroll.max_offset().y,
     ) else {
         return;
     };
@@ -733,7 +733,7 @@ pub fn scroll_horizontal_on_key(
         _ => return,
     };
     let offset = scroll.offset();
-    let x = (offset.x + delta).clamp(-scroll.max_offset().width, Pixels::ZERO);
+    let x = (offset.x + delta).clamp(-scroll.max_offset().x, Pixels::ZERO);
     if offset.x != x {
         scroll.set_offset(point(x, offset.y));
         window.refresh();
@@ -810,7 +810,8 @@ fn scroll_region(
             canvas(
                 move |bounds, window, cx| {
                     let viewport = measure_scroll.bounds().size;
-                    let mut overflow = measure_scroll.max_offset();
+                    let max = measure_scroll.max_offset();
+                    let mut overflow = gpui::size(max.x, max.y);
                     if axes == ScrollRegionAxes::Horizontal {
                         overflow.height = Pixels::ZERO;
                     }
@@ -1037,7 +1038,7 @@ fn draw_scroll_bar(
                 let scroll = scroll.clone();
                 let hitbox = hitbox.clone();
                 let corner = corner.clone();
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble
                         || !(hitbox.should_handle_scroll(window)
                             || corner

@@ -1,3 +1,4 @@
+use gpui::Focusable as _;
 use gpui::{App, Div, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
@@ -141,8 +142,10 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
                             .id("text-story-input-label")
                             .h(px(36.0))
                             .min_w(px(70.0))
-                            .flex_shrink()
-                            .on_click(move |_, window, cx| field.read(cx).focus(window))
+                            .flex_shrink(1.0)
+                            .on_click(move |_, window, cx| {
+                                field.read(cx).focus_handle(cx).focus(window, cx)
+                            })
                             .child(
                                 Text::new("Click on label to control text input")
                                     .word_break(TextWordBreak::Normal),
@@ -151,7 +154,7 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
                     .child(
                         div()
                             .w_full()
-                            .flex_shrink()
+                            .flex_shrink(1.0)
                             .min_w_0()
                             .child(TextInput::new("text-story-field", input)),
                     ),

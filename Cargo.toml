@@ -5,14 +5,13 @@ members = ["crates/uikit", "crates/gallery"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT"
 
 [workspace.dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = [
-    "runtime_shaders",
-    "font-kit",
-] }
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
+gpui-base = "=1.0.0"
 gravity-uikit = { path = "crates/uikit" }
 
 [profile.dev]

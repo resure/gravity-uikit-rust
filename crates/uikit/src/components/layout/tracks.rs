@@ -2,8 +2,8 @@ use std::{collections::HashSet, ops::Range};
 
 use gpui::{
     AlignContent, AlignItems, AnyElement, App, AvailableSpace, Bounds, Display, Element, ElementId,
-    FlexDirection, FlexWrap, GlobalElementId, InspectorElementId, IntoElement, JustifyContent,
-    LayoutId, Pixels, Point, Position, Size, Style, Window, point, relative, size,
+    FlexDirection, FlexWrap, GlobalElementId, InspectorElementId, JustifyContent, LayoutId, Pixels,
+    Point, Position, Size, Style, Window, point, relative, size,
 };
 
 mod intrinsic;
@@ -451,8 +451,14 @@ fn column_slot(
     };
     let mut style = Style {
         display: Display::Grid,
-        grid_cols: Some(1),
-        grid_rows: fixed_row_height.then_some(1),
+        grid_cols: Some(gpui::GridTemplate {
+            repeat: 1,
+            min_size: Default::default(),
+        }),
+        grid_rows: fixed_row_height.then_some(gpui::GridTemplate {
+            repeat: 1,
+            min_size: Default::default(),
+        }),
         flex_basis: basis.into(),
         flex_grow: share,
         flex_shrink: if preferred > minimum { 1.0 } else { 0.0 },
@@ -512,7 +518,10 @@ fn relative_column_slot(
     // Flex reserves the fixed width while the negative margin includes it in the measured cell.
     let mut cell_style = Style {
         display: Display::Grid,
-        grid_cols: Some(1),
+        grid_cols: Some(gpui::GridTemplate {
+            repeat: 1,
+            min_size: Default::default(),
+        }),
         flex_grow: 1.0,
         ..Style::default()
     };
@@ -597,8 +606,14 @@ fn spanning_slot(
 ) -> LayoutId {
     let style = Style {
         display: Display::Grid,
-        grid_cols: Some(1),
-        grid_rows: Some(1),
+        grid_cols: Some(gpui::GridTemplate {
+            repeat: 1,
+            min_size: Default::default(),
+        }),
+        grid_rows: Some(gpui::GridTemplate {
+            repeat: 1,
+            min_size: Default::default(),
+        }),
         size: size(relative(1.0).into(), relative(1.0).into()),
         ..Style::default()
     };
@@ -631,8 +646,14 @@ fn layout_cell(
             } else {
                 Style {
                     display: Display::Grid,
-                    grid_cols: Some(1),
-                    grid_rows: Some(1),
+                    grid_cols: Some(gpui::GridTemplate {
+                        repeat: 1,
+                        min_size: Default::default(),
+                    }),
+                    grid_rows: Some(gpui::GridTemplate {
+                        repeat: 1,
+                        min_size: Default::default(),
+                    }),
                     ..Style::default()
                 }
             };
@@ -889,14 +910,6 @@ pub(super) struct TrackLayout {
     aligned: Vec<Option<(LayoutId, LayoutId)>>,
     rtl: bool,
     deferred_cells: Vec<LayoutId>,
-}
-
-impl IntoElement for TrackGrid {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for TrackGrid {

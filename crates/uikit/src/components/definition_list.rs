@@ -232,7 +232,7 @@ impl RenderOnce for DefinitionListItem {
             term = term.child(leader(&theme, window, center_term));
             if self.layout.responsive {
                 term = term
-                    .flex_grow()
+                    .flex_grow_1()
                     .min_w(LEADER_MIN_WIDTH + LEADER_MARGIN * 2.0);
                 if let Some(basis) = term_basis {
                     term = term.flex_basis(basis).flex_shrink_0();
@@ -274,7 +274,7 @@ impl RenderOnce for DefinitionListItem {
         let definition = div()
             .min_w_0()
             .max_w_full()
-            .flex_shrink()
+            .flex_shrink(1.0)
             .when_some(self.layout.content_width, |definition, width| {
                 definition.w(width).max_w(width)
             })
@@ -373,7 +373,7 @@ fn leader(theme: &Theme, window: &Window, centered: bool) -> impl IntoElement {
     .mt(px(f32::from(offset).round()))
     .mx(LEADER_MARGIN)
     .min_w(LEADER_MIN_WIDTH)
-    .flex_grow()
+    .flex_grow_1()
     .flex_shrink_0()
 }
 

@@ -82,7 +82,7 @@ impl Render for PaginationDemo {
             })
             .on_update(move |page, page_size, window, cx| {
                 if reload {
-                    window.blur();
+                    window.blur(cx);
                 }
                 let _ = demo.update(cx, |this, cx| {
                     this.page = page;

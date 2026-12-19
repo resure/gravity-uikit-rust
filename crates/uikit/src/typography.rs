@@ -740,16 +740,8 @@ fn paint_shaped_line(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let _ = line.paint_background(origin, line_height, window, cx);
-    let _ = line.paint(origin, line_height, window, cx);
-}
-
-impl IntoElement for OverflowText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
+    let _ = line.paint_background(origin, line_height, gpui::TextAlign::Left, None, window, cx);
+    let _ = line.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
 }
 
 impl Element for OverflowText {

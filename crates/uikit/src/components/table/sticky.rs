@@ -2,8 +2,8 @@ use std::ops::Range;
 
 use gpui::{
     AlignItems, AnyElement, App, Bounds, ContentMask, Display, Element, ElementId, FlexDirection,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseMoveEvent, Pixels, ScrollHandle, Style, Window, fill, point, relative,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseMoveEvent,
+    Pixels, ScrollHandle, Style, Window, fill, point, relative,
 };
 
 use super::TableColumnSticky;
@@ -25,14 +25,6 @@ pub(super) struct StickyFrame {
     row_hitbox: Option<Hitbox>,
     scrolling_cells: Vec<(usize, Bounds<Pixels>)>,
     pinned_hitboxes: Vec<(usize, Hitbox)>,
-}
-
-impl IntoElement for StickyCells {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for StickyCells {
@@ -173,14 +165,14 @@ impl Element for StickyCells {
         }
         for &(index, bounds) in &frame.scrolling_cells {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                window.paint_layer(bounds, |window| self.cells[index].1.paint(window, cx));
+                window.paint_layer(|window| self.cells[index].1.paint(window, cx));
             });
         }
         let color = hover.unwrap_or(self.colors.pinned);
         for (index, hitbox) in &frame.pinned_hitboxes {
             let bounds = hitbox.bounds;
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                window.paint_layer(bounds, |window| {
+                window.paint_layer(|window| {
                     window.paint_quad(fill(bounds, color));
                     self.cells[*index].1.paint(window, cx);
                 });

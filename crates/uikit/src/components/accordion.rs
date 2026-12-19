@@ -512,9 +512,9 @@ impl RenderOnce for Accordion {
             let details_focus = keyed_focus_handle(details_id.clone(), window, cx).0;
             if !is_expanded && details_focus.contains_focused(window, cx) {
                 if let Some(handle) = &handle {
-                    handle.focus(window);
+                    handle.focus(window, cx);
                 } else {
-                    window.blur();
+                    window.blur(cx);
                 }
             }
 
@@ -631,7 +631,7 @@ impl RenderOnce for Accordion {
                         if let Some(target) = target {
                             window.prevent_default();
                             cx.stop_propagation();
-                            window.focus(&enabled[target]);
+                            window.focus(&enabled[target], cx);
                         }
                     });
                 }

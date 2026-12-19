@@ -442,7 +442,7 @@ impl RenderOnce for Checkbox {
                     if !matches!(event, ClickEvent::Mouse(_)) {
                         return;
                     }
-                    window.focus(&focus_for_click);
+                    window.focus(&focus_for_click, cx);
                     toggle(indeterminate, window, cx);
                 });
         } else {

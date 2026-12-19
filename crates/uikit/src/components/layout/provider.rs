@@ -230,14 +230,6 @@ struct ProviderBoundary {
     surface: AnyElement,
 }
 
-impl IntoElement for ProviderBoundary {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ProviderBoundary {
     type RequestLayoutState = ();
     type PrepaintState = ();

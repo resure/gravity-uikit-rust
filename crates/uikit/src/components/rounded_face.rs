@@ -142,7 +142,11 @@ fn stroke_path(
     width: Pixels,
     style: ButtonBorderStyle,
 ) -> PathBuilder {
-    let stroke = StrokeOptions::default().with_line_width(f32::from(width));
+    let stroke = StrokeOptions {
+        line_width: f32::from(width),
+        line_cap: LineCap::Round,
+        ..Default::default()
+    };
     let mut path = match style {
         ButtonBorderStyle::Dotted => {
             let radius_sum =
@@ -156,7 +160,7 @@ fn stroke_path(
                 .max(1.0);
             let dash = px(0.05);
             PathBuilder::stroke(width)
-                .with_style(PathStyle::Stroke(stroke.with_line_cap(LineCap::Round)))
+                .with_style(PathStyle::Stroke(stroke))
                 .dash_array(&[dash, perimeter / dots - dash])
         }
         ButtonBorderStyle::Dashed => {

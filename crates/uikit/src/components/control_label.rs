@@ -83,8 +83,10 @@ impl ControlLabelLayout {
     }
 
     pub(crate) fn row(&self, theme: &Theme) -> Div {
-        div()
-            .flex()
+        self.style_row(div(), theme)
+    }
+    pub(crate) fn style_row<T: Styled + FluentBuilder>(&self, row: T, theme: &Theme) -> T {
+        row.flex()
             .flex_row()
             .when(self.direction.is_rtl(), |row| row.flex_row_reverse())
             .items_start()
@@ -99,7 +101,7 @@ impl ControlLabelLayout {
             .flex_col()
             .pt(self.text_top)
             .min_w_0()
-            .flex_grow()
+            .flex_grow_1()
             .whitespace_normal();
         let label = if self.direction.is_rtl() {
             label.mr(spacing::X2).text_align(TextAlign::Right)
@@ -279,7 +281,7 @@ mod focus_tests {
         let scroll = ScrollHandle::new();
         let (_, cx) = cx.add_window_view(|_, _| Form(scroll.clone()));
         let tab = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, _| window.focus_next());
+            cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         };
         tab(cx);
@@ -292,16 +294,16 @@ mod focus_tests {
         tab(cx);
         assert!(scroll.offset().y < last_radio);
         tab(cx);
-        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         cx.update(|window, _| {
             scroll.set_offset(gpui::point(Pixels::ZERO, Pixels::ZERO));
             window.refresh();
         });
         cx.run_until_parked();
         assert_eq!(scroll.offset().y, Pixels::ZERO);
-        cx.update(|window, _| window.focus_prev());
+        cx.update(|window, cx| window.focus_prev(cx));
         cx.run_until_parked();
         assert!(scroll.offset().y < last_radio);
-        assert!(scroll.offset().y > -scroll.max_offset().height);
+        assert!(scroll.offset().y > -scroll.max_offset().y);
     }
 }

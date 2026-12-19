@@ -45,14 +45,6 @@ pub(crate) fn without_text_selection(child: impl IntoElement) -> impl IntoElemen
 
 struct WithoutSelection(AnyElement);
 
-impl IntoElement for WithoutSelection {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for WithoutSelection {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -113,7 +105,7 @@ enum Owner {
 impl Owner {
     fn matches_element(&self, id: Option<&GlobalElementId>, bounds: Bounds<Pixels>) -> bool {
         match (self, id) {
-            (Self::Named(path, _), Some(id)) => path.as_slice() == id.as_slice(),
+            (Self::Named(path, _), Some(id)) => path.as_slice() == &id[..],
             (Self::Anonymous(owner_bounds, _), None) => *owner_bounds == bounds,
             _ => false,
         }
@@ -230,6 +222,7 @@ pub(crate) fn is_link_activation(event: &ClickEvent, window: &Window, cx: &App) 
                 })
         }
         ClickEvent::Keyboard(event) => event.button != KeyboardButton::Space,
+        ClickEvent::Touch(_) => true,
     }
 }
 
@@ -718,12 +711,12 @@ impl SelectionPaint {
                 });
                 drop(selection);
                 if selected {
-                    window.focus(&focus);
+                    window.focus(&focus, cx);
                     window.prevent_default();
                     cx.stop_propagation();
                 } else if let Some(link) = link {
                     pointer_focus(window, cx);
-                    window.focus(&link.handle);
+                    window.focus(&link.handle, cx);
                     window.prevent_default();
                 }
                 window.refresh();
@@ -755,7 +748,7 @@ impl SelectionPaint {
             }
             active.pressed_link = None;
             if active.extend(active.unit.range(&geometry, event.position)) {
-                window.focus(&focus);
+                window.focus(&focus, cx);
                 window.refresh();
             }
             if active.selected {
@@ -822,7 +815,7 @@ impl SelectionPaint {
                 return;
             };
             match (
-                stroke.modifiers == Modifiers::secondary_key(),
+                stroke.modifiers == Modifiers::secondary_key(cx),
                 stroke.key.as_str(),
             ) {
                 (true, "c") => {
@@ -842,7 +835,7 @@ impl SelectionPaint {
                 }
                 (_, "escape") if !stroke.modifiers.modified() => {
                     selection.active = None;
-                    window.blur();
+                    window.blur(cx);
                 }
                 _ => return,
             }
@@ -953,14 +946,6 @@ impl SelectableText {
         if let Some(links) = &mut self.links {
             links.hover = Some(hover);
         }
-        self
-    }
-}
-
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
         self
     }
 }

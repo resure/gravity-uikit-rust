@@ -260,6 +260,7 @@ impl ActionsPanel {
     /// The Gravity white-on-brand focus ring (`--g-focus-outline-color: line-contrast-light`).
     fn contrast_focus_shadow(theme: &Theme) -> Vec<BoxShadow> {
         vec![BoxShadow {
+            inset: false,
             color: theme.color.line_contrast_light.into(),
             offset: point(px(0.0), px(0.0)),
             blur_radius: px(0.0),
@@ -592,13 +593,13 @@ impl ActionsPanel {
                 if let Some(action) = inline.iter().rev().find(|action| !action.disabled) {
                     keyed_focus_handle(self.action_id(action), window, cx)
                         .0
-                        .focus(window);
+                        .focus(window, cx);
                 }
             }
         } else if overflow.iter().any(|action| {
             !action.disabled && keyed_focus_handle(self.action_id(action), window, cx).1
         }) {
-            more.focus(window);
+            more.focus(window, cx);
         }
     }
 }
@@ -689,14 +690,6 @@ impl RenderOnce for ActionsPanel {
 struct ResponsiveActionsPanel {
     id: SharedString,
     panel: Option<ActionsPanel>,
-}
-
-impl IntoElement for ResponsiveActionsPanel {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for ResponsiveActionsPanel {

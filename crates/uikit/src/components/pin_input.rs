@@ -633,7 +633,7 @@ fn pin_cell(
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 state.update(cx, |pin, cx| {
                     if !pin.disabled {
-                        window.focus(&pin.handle);
+                        window.focus(&pin.handle, cx);
                         pin.move_to(index, cx);
                     }
                 });
@@ -712,7 +712,7 @@ impl RenderOnce for PinInput {
                     cx,
                 );
                 if self.auto_focus && !self.disabled {
-                    window.focus(&state.handle);
+                    window.focus(&state.handle, cx);
                 }
                 state
             },

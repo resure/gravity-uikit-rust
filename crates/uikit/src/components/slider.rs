@@ -691,7 +691,7 @@ impl RenderOnce for Slider {
                             && index == 1
                             && matches!(value, SliderValue::Range(start, end) if start == end)
                         {
-                            on_key_down.focus_handles[0].focus(window);
+                            on_key_down.focus_handles[0].focus(window, cx);
                         }
                         cx.stop_propagation();
                     }
@@ -932,7 +932,7 @@ impl SliderInput {
             cx.notify();
         });
         if moved_handle != index && was_focused {
-            self.focus_handles[moved_handle].focus(window);
+            self.focus_handles[moved_handle].focus(window, cx);
         }
         if let Some(handler) = &self.on_change {
             handler(&next, window, cx);
@@ -1113,14 +1113,6 @@ struct SliderPrepaint {
 
 struct SliderElement {
     config: SliderConfig,
-}
-
-impl IntoElement for SliderElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for SliderElement {
@@ -1490,9 +1482,14 @@ impl Element for SliderElement {
             paint_handle(active, window);
         }
         for mark in &prepaint.marks {
-            let _ = mark
-                .text
-                .paint(mark.bounds.origin, self.config.mark_line_height, window, cx);
+            let _ = mark.text.paint(
+                mark.bounds.origin,
+                self.config.mark_line_height,
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
         }
         for (line, card, background) in &prepaint.tooltips {
             window.paint_quad(quad(
@@ -1511,6 +1508,8 @@ impl Element for SliderElement {
             let _ = line.paint(
                 point(card.origin.x + padding_x, y),
                 self.config.mark_line_height,
+                gpui::TextAlign::Left,
+                None,
                 window,
                 cx,
             );
@@ -1632,7 +1631,7 @@ fn register_mouse_interaction(
                 (current.closest_handle(target), target, px(0.0))
             };
 
-            down_input.focus_handles[index].focus(window);
+            down_input.focus_handles[index].focus(window, cx);
             down_input.interaction.update(cx, |interaction, cx| {
                 interaction.dragging = Some(SliderDrag {
                     index,

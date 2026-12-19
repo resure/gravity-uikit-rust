@@ -59,14 +59,6 @@ struct InlineMirror {
     insets: Option<GridInsets>,
 }
 
-impl IntoElement for InlineMirror {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for InlineMirror {
     type RequestLayoutState = ();
     type PrepaintState = ();

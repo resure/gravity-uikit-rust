@@ -5,9 +5,9 @@
 //! component after importing [`ActiveTheme`]).
 //!
 //! ```no_run
-//! # use gpui::{App, Application, Hsla, prelude::*};
+//! # use gpui::{App, Hsla, prelude::*};
 //! # use gravity_uikit::theme::{self, ActiveTheme, ThemeMode};
-//! # let application = Application::new();
+//! # let application = gpui_platform::application();
 //! application.run(|cx: &mut App| {
 //!     theme::init(cx, ThemeMode::Light);
 //!     // …
@@ -183,12 +183,14 @@ impl Shadows {
         let danger: Hsla = colors.text_danger.into();
 
         let shadow = |offset_y: f32, blur: f32, spread: f32, color: Hsla| BoxShadow {
+            inset: false,
             color,
             offset: Point::new(px(0.0), px(offset_y)),
             blur_radius: px(blur),
             spread_radius: px(spread),
         };
         let ring = |color: Hsla, width: f32, offset: f32| BoxShadow {
+            inset: false,
             color,
             offset: Point::new(px(0.0), px(0.0)),
             blur_radius: px(0.0),
@@ -212,6 +214,7 @@ impl Shadows {
         let mut shadows = Vec::with_capacity(2);
         if width > Pixels::ZERO {
             shadows.push(BoxShadow {
+                inset: false,
                 color: border,
                 offset: Point::default(),
                 blur_radius: Pixels::ZERO,
@@ -219,6 +222,7 @@ impl Shadows {
             });
         }
         shadows.push(BoxShadow {
+            inset: false,
             color: shadow,
             offset: Point::new(Pixels::ZERO, px(8.0)),
             blur_radius: px(10.0),

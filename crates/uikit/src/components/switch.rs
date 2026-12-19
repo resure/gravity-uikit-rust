@@ -332,18 +332,42 @@ impl RenderOnce for Switch {
         track = track.child(thumb);
         if enabled {
             track = keyboard_focus_ring(
-                track.track_focus(&focus_handle),
+                track,
                 &focus_handle,
                 theme.color.line_focus,
                 px(1.0),
                 window,
                 cx,
             );
+        }
+
+        let layout = ControlLabelLayout::new(ControlLabelSize::M, track_height, theme, direction);
+        let control = gpui_base::Switch::new(element_id)
+            .checked(checked)
+            .disabled(disabled)
+            .track_focus(&focus_handle)
+            .when_some(label.clone(), |control, label| {
+                control.accessibility_label(label)
+            });
+        let mut root = layout
+            .style_row(control, theme)
+            .min_h(size.control_height())
+            .child(track.mt(layout.indicator_top));
+        if let Some(label) = label {
+            root = root.child(layout.text(disabled).child(label));
+        }
+
+        let mut root =
+            motion
+                .read(cx)
+                .focus_reveal
+                .reveal(root, enabled.then_some(&focus_handle), window, cx);
+        if enabled {
             let press = motion.clone();
             let release = motion.clone();
-            let toggle = toggle.clone();
+            let key_toggle = toggle.clone();
             let focus = focus_handle.clone();
-            track = track
+            root = root
                 .on_key_down(move |event, window, cx| {
                     if event.keystroke.key != "space" || event.keystroke.modifiers.modified() {
                         return;
@@ -363,26 +387,9 @@ impl RenderOnce for Switch {
                     if pressed && focus.is_focused(window) && window.is_window_active() {
                         window.prevent_default();
                         cx.stop_propagation();
-                        toggle(false, window, cx);
+                        key_toggle(false, window, cx);
                     }
                 });
-        }
-
-        let layout = ControlLabelLayout::new(ControlLabelSize::M, track_height, theme, direction);
-        let mut root = layout
-            .row(theme)
-            .min_h(size.control_height())
-            .child(track.mt(layout.indicator_top));
-        if let Some(label) = label {
-            root = root.child(layout.text(disabled).child(label));
-        }
-
-        let mut root = motion
-            .read(cx)
-            .focus_reveal
-            .reveal(root, enabled.then_some(&focus_handle), window, cx)
-            .id(element_id);
-        if enabled {
             let focus_for_click = focus_handle.clone();
             root = root
                 .cursor_pointer()
@@ -395,11 +402,11 @@ impl RenderOnce for Switch {
                         }
                     });
                 })
-                .on_click(move |event, window, cx| {
-                    if !matches!(event, ClickEvent::Mouse(_)) {
+                .on_change(move |_, event, window, cx| {
+                    if matches!(event, ClickEvent::Keyboard(_)) {
                         return;
                     }
-                    window.focus(&focus_for_click);
+                    window.focus(&focus_for_click, cx);
                     toggle(false, window, cx);
                 });
         } else {
@@ -489,6 +496,47 @@ fn paint_ring(bounds: Bounds<Pixels>, color: Hsla, progress: f32, window: &mut W
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn label_and_space_toggle_once_and_disabled_ignores_clicks(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        struct Form(Rc<RefCell<Vec<bool>>>);
+        impl gpui::Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let changes = self.0.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        Switch::new("enabled")
+                            .label("Notifications")
+                            .on_change(move |checked, _, _| changes.borrow_mut().push(checked)),
+                    )
+                    .child(
+                        Switch::new("disabled")
+                            .disabled(true)
+                            .on_change(|_, _, _| panic!("disabled switch activated")),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Form(changes.clone()));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(window.is_window_active()));
+        cx.simulate_click(gpui::point(px(50.), px(10.)), gpui::Modifiers::default());
+        assert_eq!(*changes.borrow(), [true]);
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(*changes.borrow(), [true]);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+        }
+        cx.simulate_click(gpui::point(px(10.), px(30.)), gpui::Modifiers::default());
+        assert_eq!(*changes.borrow(), [true, false]);
+    }
 
     #[test]
     fn sizes_match_the_scss() {

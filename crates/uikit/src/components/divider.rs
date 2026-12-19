@@ -166,7 +166,7 @@ impl RenderOnce for Divider {
             root.flex_col()
         };
         if self.align != DividerAlign::Start {
-            let before = line().flex_grow();
+            let before = line().flex_grow_1();
             root = root.child(if horizontal {
                 before.mr(CONTENT_GAP)
             } else {
@@ -175,7 +175,7 @@ impl RenderOnce for Divider {
         }
         root = root.children(self.children);
         if self.align != DividerAlign::End {
-            let after = line().flex_grow();
+            let after = line().flex_grow_1();
             root = root.child(if horizontal {
                 after.ml(CONTENT_GAP)
             } else {

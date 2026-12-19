@@ -777,7 +777,7 @@ fn gallery_scroll_loads_more_only_at_bottom(cx: &mut gpui::TestAppContext) {
         assert!(!story.loading);
         (story.scroll.clone(), story.words.len())
     });
-    let max = scroll.max_offset().height;
+    let max = scroll.max_offset().y;
     assert!(max > px(0.0));
     cx.update(|window, _| {
         scroll.set_offset(point(px(0.0), -max));
@@ -791,6 +791,6 @@ fn gallery_scroll_loads_more_only_at_bottom(cx: &mut gpui::TestAppContext) {
         assert!(story.read(cx).words.len() > count);
         assert!(!story.read(cx).loading);
     });
-    assert!(scroll.max_offset().height > max);
+    assert!(scroll.max_offset().y > max);
     assert_eq!(scroll.offset().y, -max);
 }

@@ -60,7 +60,7 @@ use std::{
 };
 
 use gpui::{
-    AlignItems, AnyElement, App, Bounds, Corner, DispatchPhase, Display, Element, ElementId,
+    AlignItems, Anchor, AnyElement, App, Bounds, DispatchPhase, Display, Element, ElementId,
     FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, Hsla, IntoElement, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement,
     PathBuilder, Pixels, Point, Size, Style, Styled, Window, canvas, div, point, prelude::*, px,
@@ -175,13 +175,16 @@ impl PopupPlacement {
         }
     }
 
-    /// Maps the four-anchor-corner convenience [`Popup::anchor`] API to a placement.
-    pub const fn from_anchor(corner: Corner) -> Self {
-        match corner {
-            Corner::TopLeft => Self::BottomStart,
-            Corner::TopRight => Self::BottomEnd,
-            Corner::BottomLeft => Self::TopStart,
-            Corner::BottomRight => Self::TopEnd,
+    pub const fn from_anchor(anchor: Anchor) -> Self {
+        match anchor {
+            Anchor::TopCenter => Self::Bottom,
+            Anchor::BottomCenter => Self::Top,
+            Anchor::LeftCenter => Self::Right,
+            Anchor::RightCenter => Self::Left,
+            Anchor::TopLeft => Self::BottomStart,
+            Anchor::TopRight => Self::BottomEnd,
+            Anchor::BottomLeft => Self::TopStart,
+            Anchor::BottomRight => Self::TopEnd,
         }
     }
 
@@ -499,10 +502,10 @@ impl Popup {
         self
     }
 
-    /// The four-corner shortcut: `TopLeft` places the popup below-left of the anchor,
+    /// `TopLeft` places the popup below-left of the anchor,
     /// `BottomLeft` above-left, and the right variants mirror that horizontally.
-    pub fn anchor(mut self, corner: Corner) -> Self {
-        self.placement = PlacementStrategy::Physical(PopupPlacement::from_anchor(corner));
+    pub fn anchor(mut self, anchor: Anchor) -> Self {
+        self.placement = PlacementStrategy::Physical(PopupPlacement::from_anchor(anchor));
         self
     }
 
@@ -768,14 +771,6 @@ impl Popup {
 impl ParentElement for Popup {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.content.extend(elements);
-    }
-}
-
-impl IntoElement for Popup {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -1055,7 +1050,7 @@ impl Element for Popup {
                     .then_some(runtime.focus_handle.as_ref())
                     .flatten()
             }) {
-                window.focus(handle);
+                window.focus(handle, cx);
             }
         } else if !self.open && runtime.was_open {
             runtime.hover.clear();
@@ -1074,9 +1069,9 @@ impl Element for Popup {
                     .is_some_and(|guards| guards.has_focus(window));
             if owned_focus {
                 if let Some(previous) = self.return_focus.resolve(previous) {
-                    window.focus(&previous);
+                    window.focus(&previous, cx);
                 } else {
-                    window.blur();
+                    window.blur(cx);
                 }
             }
         }
@@ -1984,16 +1979,24 @@ mod tests {
 
     #[test]
     fn placement_names_match_floating_ui() {
+        for (anchor, placement) in [
+            (Anchor::TopCenter, PopupPlacement::Bottom),
+            (Anchor::BottomCenter, PopupPlacement::Top),
+            (Anchor::LeftCenter, PopupPlacement::Right),
+            (Anchor::RightCenter, PopupPlacement::Left),
+        ] {
+            assert_eq!(PopupPlacement::from_anchor(anchor), placement);
+        }
         for placement in PopupPlacement::ALL {
             assert!(!placement.name().is_empty());
         }
         assert_eq!(PopupPlacement::BottomStart.name(), "bottom-start");
         assert_eq!(
-            PopupPlacement::from_anchor(Corner::TopLeft),
+            PopupPlacement::from_anchor(Anchor::TopLeft),
             PopupPlacement::BottomStart
         );
         assert_eq!(
-            PopupPlacement::from_anchor(Corner::BottomRight),
+            PopupPlacement::from_anchor(Anchor::BottomRight),
             PopupPlacement::TopEnd
         );
     }

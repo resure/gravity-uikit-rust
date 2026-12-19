@@ -909,9 +909,9 @@ impl RenderOnce for Suggest {
                     })
                     .on_any_mouse_down(move |_, window, cx| {
                         if let Some(focus) = focus_on_press.take() {
-                            window.focus(&focus);
+                            window.focus(&focus, cx);
                         } else if window.focused(cx).is_some() {
-                            window.blur();
+                            window.blur(cx);
                         }
                         window.prevent_default();
                     })

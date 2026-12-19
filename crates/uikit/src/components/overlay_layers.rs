@@ -343,7 +343,7 @@ impl Layer {
             let priority = root.priority;
             let mut root = root.into_any_element();
             root.request_layout(window, cx);
-            window.defer_draw(root, Point::default(), priority);
+            window.defer_draw(root, Point::default(), priority, None);
         }
     }
 
@@ -479,14 +479,6 @@ fn inherited_text(style: TextStyle) -> TextStyleRefinement {
     }
 }
 
-impl IntoElement for Layer {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Layer {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -592,14 +584,6 @@ impl WindowLayer {
     fn container_bounds(&self, window: &Window) -> Bounds<Pixels> {
         self.container
             .unwrap_or_else(|| super::viewport_bounds(window))
-    }
-}
-
-impl IntoElement for WindowLayer {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

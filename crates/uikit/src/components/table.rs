@@ -779,9 +779,9 @@ impl RenderOnce for Table {
                             pinned.on_click(move |event, window, cx| activate(event, window, cx));
                     }
                     if let Some(focus) = focus_handle.clone() {
-                        pinned = pinned.on_mouse_down(MouseButton::Left, move |_, window, _| {
+                        pinned = pinned.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             if !window.default_prevented() {
-                                window.focus(&focus);
+                                window.focus(&focus, cx);
                                 window.prevent_default();
                             }
                         });

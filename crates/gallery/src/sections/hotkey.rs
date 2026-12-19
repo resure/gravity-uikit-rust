@@ -97,7 +97,7 @@ fn example_rows(window: &mut Window, cx: &mut App) -> gpui::Div {
         )
         .w(px(708.0))
         .max_w_full()
-        .when(scroll.max_offset().width > px(0.0), |region| {
+        .when(scroll.max_offset().x > px(0.0), |region| {
             let (focus, _) = keyed_focus_handle("hotkey-examples-focus".into(), window, cx);
             let focus = focus.tab_stop(true);
             keyboard_focus_ring(

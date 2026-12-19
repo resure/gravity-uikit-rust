@@ -915,7 +915,7 @@ impl Menu {
                 if let Some(scroll) = &scroll {
                     reveal_measured_row(scroll.clone(), *index, window, cx);
                 }
-                window.focus(handle);
+                window.focus(handle, cx);
                 window.refresh();
                 window.prevent_default();
                 cx.stop_propagation();
@@ -1187,9 +1187,9 @@ fn render_menu_item(
             });
         }
         if let Some(handle) = focus {
-            row = row.on_mouse_move(move |_, window, _| {
+            row = row.on_mouse_move(move |_, window, cx| {
                 if !handle.is_focused(window) {
-                    handle.focus(window);
+                    handle.focus(window, cx);
                 }
             });
         }
@@ -1711,14 +1711,6 @@ struct MenuCascade {
     departing: Vec<SubmenuPanel>,
     state: Entity<DropdownMenuState>,
     context_close: Option<CloseHandler>,
-}
-
-impl IntoElement for MenuCascade {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for MenuCascade {
@@ -2421,7 +2413,7 @@ impl RenderOnce for DropdownMenu {
         let trigger_id = ElementId::Name(format!("{id}-trigger").into());
         let manages_trigger_focus = trigger.as_mut().is_some_and(|trigger| {
             trigger
-                .downcast_mut::<gpui::Component<MenuTrigger>>()
+                .downcast_mut::<<MenuTrigger as IntoElement>::Element>()
                 .is_some()
         });
         let draw_focus =

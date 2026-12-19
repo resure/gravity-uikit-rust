@@ -829,7 +829,7 @@ impl RenderOnce for ListItemView {
                     cell_destination(from_row, current, cell_focuses.len(), forward)
                 {
                     let target = index.map_or(&row_focus, |index| &cell_focuses[index]);
-                    window.focus(target);
+                    window.focus(target, cx);
                     window.prevent_default();
                     cx.stop_propagation();
                 }
@@ -1691,7 +1691,7 @@ impl ListNavigation {
             && currently_focused != Some(index)
             && (show_cursor || currently_focused.is_some())
         {
-            window.focus(&self.focus_handle(index, cx));
+            window.focus(&self.focus_handle(index, cx), cx);
         }
         if request && let Some(handler) = &self.on_change {
             handler(target.id.clone(), window, cx);
@@ -2222,9 +2222,9 @@ impl RenderOnce for List {
             if let Some((current, target)) = focus_change {
                 let origin = nav.focus_handle(current, cx);
                 let destination = nav.focus_handle(target, cx);
-                window.defer(cx, move |window, _| {
+                window.defer(cx, move |window, cx| {
                     if origin.is_focused(window) {
-                        window.focus(&destination);
+                        window.focus(&destination, cx);
                     }
                 });
             }

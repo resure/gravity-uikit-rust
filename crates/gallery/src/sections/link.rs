@@ -119,7 +119,7 @@ impl Render for LinkShowcase {
         let cell = |column: &ShowcaseColumn| {
             div()
                 .w(column.width)
-                .flex_shrink()
+                .flex_shrink(1.0)
                 .min_w(column.min_width)
                 .p(px(1.0))
         };

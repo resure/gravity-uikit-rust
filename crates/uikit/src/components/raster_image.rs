@@ -67,7 +67,7 @@ impl RenderOnce for RoundedCover {
             move |bounds, frame, window, _| {
                 if let Some((image, frame)) = frame {
                     let corners = Corners::all(radius).clamp_radii_for_quad_size(bounds.size);
-                    let _ = window.paint_image(bounds, corners, image, frame, false);
+                    let _ = window.paint_image(bounds, bounds, corners, image, frame, false);
                 }
             },
         )

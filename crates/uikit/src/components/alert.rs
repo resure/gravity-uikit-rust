@@ -757,8 +757,8 @@ impl RenderOnce for Alert {
         }
 
         let content = v_flex()
-            .flex_grow()
-            .flex_shrink()
+            .flex_grow_1()
+            .flex_shrink(1.0)
             .min_w_0()
             .mt(alignment.content)
             .when(rtl, |content| content.text_align(TextAlign::Right))
@@ -788,8 +788,8 @@ impl RenderOnce for Alert {
             v_flex()
         };
         main = main
-            .flex_grow()
-            .flex_shrink()
+            .flex_grow_1()
+            .flex_shrink(1.0)
             .min_w_0()
             .mt(alignment.main)
             .gap(style.actions_margin.unwrap_or_else(|| size.content_gap()))

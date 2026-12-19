@@ -1,7 +1,7 @@
 //! Embedded assets: the Gravity icon set.
 //!
 //! GPUI resolves `svg("…")` paths through the asset source installed with
-//! `Application::new().with_assets(gravity_uikit::Assets)`. Everything is compiled into the
+//! `gpui_platform::application().with_assets(gravity_uikit::Assets)`. Everything is compiled into the
 //! binary, so applications built with this library have no runtime asset dependencies.
 
 use std::borrow::Cow;
@@ -13,8 +13,7 @@ use crate::icons::ICON_FILES;
 /// The asset source of the Gravity UI library.
 ///
 /// ```no_run
-/// # use gpui::Application;
-/// let application = Application::new().with_assets(gravity_uikit::Assets);
+/// let application = gpui_platform::application().with_assets(gravity_uikit::Assets);
 /// # application.run(|_| {});
 /// ```
 pub struct Assets;

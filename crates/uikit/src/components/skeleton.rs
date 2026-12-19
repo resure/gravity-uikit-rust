@@ -331,7 +331,7 @@ impl RenderOnce for Skeleton {
 
 enum SkeletonShape {
     Rounded(Pixels),
-    Ellipse(Path<Pixels>),
+    Ellipse(Path),
 }
 
 impl SkeletonShape {

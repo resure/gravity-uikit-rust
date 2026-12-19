@@ -34,6 +34,12 @@ apply to the redistributed material:
 
 ## GPUI
 
-* Source: https://github.com/zed-industries/zed (crate `gpui` v0.2.2)
-* License: Apache-2.0 / GPL-3.0 (dual, see the crate)
-* Used as a dependency, not redistributed in source form.
+* Source: https://github.com/zed-industries/gpui (`gpui` and `gpui_platform` v0.3.0)
+* License: Apache-2.0
+* Used as dependencies for rendering and platform integration.
+
+## GPUI Kit Base
+
+* Source: https://github.com/longbridge/gpui-kit (`gpui-base` v1.0.0)
+* License: Apache-2.0
+* Used as a dependency for the Switch control.

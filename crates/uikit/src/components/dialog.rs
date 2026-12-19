@@ -488,7 +488,7 @@ impl RenderOnce for Dialog {
                 cx,
             )
             .0
-            .tab_stop(overflow.width > Pixels::ZERO || overflow.height > Pixels::ZERO)
+            .tab_stop(overflow.x > Pixels::ZERO || overflow.y > Pixels::ZERO)
         });
         let direction = direction(cx);
         let previous_direction = body_scroll.as_ref().and_then(|_| {

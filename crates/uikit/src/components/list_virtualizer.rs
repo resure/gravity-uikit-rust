@@ -189,14 +189,6 @@ struct Boundary {
     surface: AnyElement,
 }
 
-impl IntoElement for Boundary {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Boundary {
     type RequestLayoutState = ();
     type PrepaintState = ();

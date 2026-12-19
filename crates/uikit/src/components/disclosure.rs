@@ -324,9 +324,9 @@ impl RenderOnce for Disclosure {
         let details_focus = keyed_focus_handle(details_id.clone(), window, cx).0;
         if !expanded && details_focus.contains_focused(window, cx) {
             if disabled {
-                window.blur();
+                window.blur(cx);
             } else {
-                focus_handle.focus(window);
+                focus_handle.focus(window, cx);
             }
         }
         let blocked_space = on_summary_key_down.as_ref().map(|_| {

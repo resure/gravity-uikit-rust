@@ -99,7 +99,7 @@ fn reveal_scoped_trigger(scroll: ScrollHandle) -> impl IntoElement {
             let delta = (viewport.left() + spacing::X1 - bounds.left()).max(Pixels::ZERO)
                 + (viewport.right() - spacing::X1 - bounds.right()).min(Pixels::ZERO);
             let offset = scroll.offset();
-            let x = (offset.x + delta).clamp(-scroll.max_offset().width, Pixels::ZERO);
+            let x = (offset.x + delta).clamp(-scroll.max_offset().x, Pixels::ZERO);
             if x != offset.x {
                 let scroll = scroll.clone();
                 window.defer(cx, move |window, _| {
@@ -274,7 +274,7 @@ impl Render for ScopedStory {
                 &inherited_theme,
                 inherited_direction,
             )
-            .when(self.scroll.max_offset().width > Pixels::ZERO, |region| {
+            .when(self.scroll.max_offset().x > Pixels::ZERO, |region| {
                 let (focus, _) = keyed_focus_handle("scoped-story-scroll-focus".into(), window, cx);
                 let focus = focus.tab_stop(true);
                 let key_focus = focus.clone();

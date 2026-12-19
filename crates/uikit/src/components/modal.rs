@@ -452,7 +452,7 @@ impl RenderOnce for Modal {
             ModalStack::push(&state, window, cx);
         }
         if open && focus_surface {
-            window.focus(&focus.surface);
+            window.focus(&focus.surface, cx);
         }
         if !visible && !keep_mounted {
             let mut state = state.borrow_mut();
@@ -555,12 +555,11 @@ impl RenderOnce for Modal {
             let key_scroll = scroll.clone();
             let key_focus = focus.surface.clone();
             let origin = horizontal_scroll_origin(&scroll, panel_direction, direction);
-            let content =
-                content
-                    .track_scroll(&scroll)
-                    .on_scroll_wheel(move |event, window, cx| {
-                        scroll_handle_on_wheel(&wheel_scroll, event, window, cx);
-                    });
+            let content = content
+                .track_scroll(&scroll)
+                .on_scroll(move |event, window, cx| {
+                    scroll_handle_on_wheel(&wheel_scroll, event, window, cx);
+                });
             two_axis_scroll_region(content, scroll, scrollbar, theme, direction, radius)
                 .id(ElementId::Name(format!("{id}-surface").into()))
                 .max_w_full()

@@ -792,7 +792,7 @@ impl RenderOnce for Label {
                 .items_center()
                 .rounded(radius);
             if has_content {
-                let key = div().flex_grow().min_w_0().overflow_hidden();
+                let key = div().flex_grow_1().min_w_0().overflow_hidden();
                 let key = if let Some(text) = plain_caption(&mut children) {
                     key.child(selectable_ellipsized_text("label-key", text))
                 } else {
@@ -804,7 +804,7 @@ impl RenderOnce for Label {
                 let mut text = div()
                     .flex()
                     .when(rtl, |text| text.flex_row_reverse())
-                    .flex_grow()
+                    .flex_grow_1()
                     .min_w_0()
                     .items_center()
                     .child(key);

@@ -287,14 +287,6 @@ struct OverflowBadge {
     rtl: bool,
 }
 
-impl IntoElement for OverflowBadge {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for OverflowBadge {
     type RequestLayoutState = ();
     type PrepaintState = ();

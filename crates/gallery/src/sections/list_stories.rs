@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use gpui::Focusable as _;
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*,
     px,
@@ -474,7 +475,7 @@ impl FocusOwner {
 
     fn apply(&mut self, name: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.set_value(name, cx));
-        self.input.read(cx).focus(window);
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 }

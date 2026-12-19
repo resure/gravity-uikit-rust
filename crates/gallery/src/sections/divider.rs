@@ -118,7 +118,7 @@ fn scrollable_card(id: &str, width: Pixels, card: Card, window: &mut Window, cx:
         .wrap(viewport, &scroll, cx.theme(), direction(cx))
         .w(width)
         .max_w_full()
-        .when(scroll.max_offset().width > px(0.0), |region| {
+        .when(scroll.max_offset().x > px(0.0), |region| {
             let id = SharedString::from(format!("{id}-divider-focus"));
             let (focus, _) = keyed_focus_handle(id.into(), window, cx);
             let focus = focus.tab_stop(true);

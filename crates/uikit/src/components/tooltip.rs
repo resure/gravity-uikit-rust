@@ -786,14 +786,6 @@ pub struct TooltipHitboxes {
     surface: Option<LayerArea>,
 }
 
-impl IntoElement for TooltipTrigger {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for TooltipTrigger {
     type RequestLayoutState = TooltipLayout;
     type PrepaintState = TooltipHitboxes;

@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use gpui::Focusable as _;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
@@ -518,7 +519,7 @@ impl RenderOnce for NumberInput {
                             if !focus.read(cx).is_focused(window)
                                 && focus.read(cx).selected_range().is_empty()
                             {
-                                focus.read(cx).focus(window);
+                                focus.read(cx).focus_handle(cx).focus(window, cx);
                             }
                         })
                     })
@@ -565,7 +566,7 @@ impl RenderOnce for NumberInput {
                 up_corners,
                 move |event, window, cx| {
                     up_state.update(cx, |state, cx| {
-                        state.focus(window);
+                        state.focus(window, cx);
                         state.step_by(1, event.modifiers().shift, window, cx);
                     });
                 },
@@ -578,7 +579,7 @@ impl RenderOnce for NumberInput {
                 down_corners,
                 move |event, window, cx| {
                     state.update(cx, |state, cx| {
-                        state.focus(window);
+                        state.focus(window, cx);
                         state.step_by(-1, event.modifiers().shift, window, cx);
                     });
                 },

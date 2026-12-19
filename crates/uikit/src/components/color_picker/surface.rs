@@ -116,7 +116,7 @@ impl Surface {
                                 return;
                             }
                             pointer_focus(window, cx);
-                            focus.focus(window);
+                            focus.focus(window, cx);
                             press_drag.set(Some(self));
                             press_change(self.at(color, bounds, event.position), window, cx);
                             window.prevent_default();
@@ -227,10 +227,11 @@ impl Surface {
             size(px(16.0), px(16.0)),
         );
         let circle = Corners::all(px(8.0));
-        window.paint_shadows(
+        window.paint_drop_shadows(
             pointer,
             circle,
             &[BoxShadow {
+                inset: false,
                 color: shadow,
                 offset: point(px(0.0), px(1.0)),
                 blur_radius: px(2.5),

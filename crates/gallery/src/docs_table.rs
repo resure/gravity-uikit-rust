@@ -100,14 +100,6 @@ struct PassiveRow {
     height: Pixels,
 }
 
-impl IntoElement for PassiveRow {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for PassiveRow {
     type RequestLayoutState = ();
     type PrepaintState = bool;
@@ -387,7 +379,7 @@ pub(super) fn render(
             )
         });
     let (focus, reveal) = focus_reveal(format!("{id}-table-focus"), window, cx);
-    let focusable = scroll.max_offset().width > Pixels::ZERO || focus.is_focused(window);
+    let focusable = scroll.max_offset().x > Pixels::ZERO || focus.is_focused(window);
     let focus = focus.tab_stop(focusable);
     let key_focus = focus.clone();
     let region = scrollbar

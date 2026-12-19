@@ -338,7 +338,7 @@ impl RadioNavigation {
             self.handles[i].is_some()
         }) && let Some(handle) = &self.handles[next]
         {
-            window.focus(handle);
+            window.focus(handle, cx);
             self.select(&self.values[next], window, cx);
         }
     }

@@ -125,7 +125,7 @@ pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> impl Into
                     .child(
                         div()
                             .id("pin-story-label")
-                            .on_click(move |_, window, _| window.focus(&label_focus))
+                            .on_click(move |_, window, cx| window.focus(&label_focus, cx))
                             .child(Text::new("PIN code")),
                     )
                     .child(PinInput::new(id).focus_handle(focus)),

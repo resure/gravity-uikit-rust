@@ -826,6 +826,7 @@ impl Button {
                 style.background = c.base_float.into();
                 style.background_hover = c.base_float_hover.into();
                 let shadow = |offset, deviation| BoxShadow {
+                    inset: false,
                     color: c.sfx_shadow.into(),
                     offset: gpui::point(px(0.0), px(offset)),
                     blur_radius: px(deviation),
@@ -1596,7 +1597,7 @@ mod tests {
         let clicks = Rc::new(std::cell::Cell::new(0));
         let (_, cx) = cx.add_window_view(|_, _| Actions(scroll.clone(), clicks.clone()));
         let tab = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, _| window.focus_next());
+            cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         };
         let release = |cx: &mut gpui::VisualTestContext, key| {
@@ -1652,7 +1653,7 @@ mod tests {
         });
         let clicks = Rc::new(std::cell::Cell::new(0));
         let (buttons, cx) = cx.add_window_view(|_, cx| Buttons(cx.focus_handle(), clicks.clone()));
-        cx.update(|window, _| window.focus_next());
+        cx.update(|window, cx| window.focus_next(cx));
         cx.run_until_parked();
         cx.update(|window, cx| assert!(buttons.read(cx).0.is_focused(window)));
         for index in 0..4 {

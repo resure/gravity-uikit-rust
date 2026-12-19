@@ -166,12 +166,14 @@ impl CardSize {
                 let color: Hsla = theme.color.sfx_shadow_light.into();
                 vec![
                     BoxShadow {
+                        inset: false,
                         color,
                         offset: point(px(0.0), px(1.0)),
                         blur_radius: px(6.0),
                         spread_radius: px(0.0),
                     },
                     BoxShadow {
+                        inset: false,
                         color,
                         offset: point(px(1.0), px(3.0)),
                         blur_radius: px(13.0),

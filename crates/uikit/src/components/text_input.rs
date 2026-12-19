@@ -68,10 +68,10 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla, InspectorElementId,
     InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, PathBuilder, Pixels, Point, Render,
-    RenderOnce, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Style,
-    Styled, Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrapBoundary, WrappedLine, WrappedLineLayout, actions, canvas, div, fill, point, prelude::*,
-    px, relative, size,
+    RenderOnce, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Style, Styled,
+    Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrapBoundary,
+    WrappedLine, WrappedLineLayout, actions, canvas, div, fill, point, prelude::*, px, relative,
+    size,
 };
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo, bidi_class};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
@@ -1001,7 +1001,7 @@ struct ParagraphLayout {
 struct ParagraphShape {
     len: usize,
     prefix: usize,
-    shaped: gpui::WrappedLine,
+    shaped: std::rc::Rc<gpui::WrappedLine>,
     visual: Vec<VisualLine>,
     directional_clusters: Vec<DirectionalCluster>,
 }
@@ -1085,7 +1085,7 @@ impl TextLayout {
                 shape: Rc::new(ParagraphShape {
                     len,
                     prefix,
-                    shaped,
+                    shaped: std::rc::Rc::new(shaped),
                     visual,
                     directional_clusters,
                 }),
@@ -2095,14 +2095,14 @@ impl TextInputState {
     }
 
     /// Focus the field.
-    pub fn focus(&self, window: &mut Window) {
-        self.focus_handle.focus(window);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus_handle.focus(window, cx);
     }
 
     /// Drop focus from the field.
-    pub fn blur(&self, window: &mut Window) {
+    pub fn blur(&self, window: &mut Window, cx: &mut App) {
         if self.focus_handle.is_focused(window) {
-            window.blur();
+            window.blur(cx);
         }
     }
 
@@ -2728,7 +2728,7 @@ impl TextInputState {
         self.reset_caret_navigation();
         self.cursor_visible = true;
         self.emit_change_cx(window, cx);
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -2758,7 +2758,7 @@ impl TextInputState {
         if self.config.disabled {
             return;
         }
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         self.history.break_group();
         let (offset, affinity) = self.caret_for_window_point(position);
         let (unit, initial) = if extend {
@@ -3303,14 +3303,6 @@ struct PrepaintState {
     clip: Bounds<Pixels>,
     selection: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
-}
-
-impl IntoElement for InputElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl InputElement {
@@ -3892,7 +3884,7 @@ impl Render for TextInputState {
             .when(!config.multiline, |element| element.h_full())
             .when(config.multiline, |element| element.relative().items_start())
             .when(config.multiline && !config.disabled, |element| {
-                element.on_scroll_wheel(cx.listener(|state, event: &ScrollWheelEvent, _, cx| {
+                element.on_scroll(cx.listener(|state, event: &ScrollEvent, _, cx| {
                     let delta = match event.delta {
                         ScrollDelta::Pixels(delta) => delta.y,
                         ScrollDelta::Lines(delta) => state.config.line_height * delta.y,
@@ -5018,7 +5010,7 @@ fn focus_accessory(
         .when(!disabled, |element| {
             element.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !window.default_prevented() {
-                    state.read(cx).focus(window);
+                    state.read(cx).focus_handle(cx).focus(window, cx);
                 }
             })
         })
@@ -5366,7 +5358,7 @@ mod tests {
             notes: cx.new(|cx| TextInputState::new(cx, "line\n".repeat(100))),
         });
         let tab = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, _| window.focus_next());
+            cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         };
         tab(cx);
@@ -5379,7 +5371,7 @@ mod tests {
             assert!(notes.is_focused(window));
             assert!(notes.scroll.y > Pixels::ZERO);
         });
-        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         cx.update(|window, _| {
             scroll.set_offset(Point::default());
             window.refresh();
@@ -5404,7 +5396,13 @@ mod tests {
             name: cx.new(|cx| TextInputState::new(cx, "")),
             notes: cx.new(|cx| TextInputState::new(cx, "line\n".repeat(100))),
         });
-        cx.update(|window, cx| form.read(cx).notes.read(cx).focus(window));
+        cx.update(|window, cx| {
+            form.read(cx)
+                .notes
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx)
+        });
         cx.run_until_parked();
         for key in ["cmd-up", "cmd-down", "cmd-up"] {
             cx.simulate_keystrokes(key);
@@ -5431,7 +5429,7 @@ mod tests {
             let mut state = TextInputState::new(cx, "");
             state.config.multiline = true;
             state.config.rows = Some(8);
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         for (name, value) in [
@@ -5478,7 +5476,7 @@ mod tests {
             let mut state = TextInputState::new(cx, "one two three\nnext line\nlast");
             state.config.multiline = true;
             state.config.rows = Some(4);
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         let [first, middle, third, next, last] = cx.update(|_, cx| {
@@ -5524,7 +5522,7 @@ mod tests {
             let mut state = TextInputState::new(cx, "line\n".repeat(100));
             state.config.multiline = true;
             state.config.rows = Some(4);
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         cx.simulate_keystrokes("cmd-up");
@@ -5581,7 +5579,7 @@ mod tests {
         let (input, cx) = cx.add_window_view(|window, cx| {
             let mut state = TextInputState::new(cx, "first\n🦀\nlast");
             state.config.multiline = true;
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         cx.simulate_keystrokes("cmd-up");
@@ -5606,7 +5604,7 @@ mod tests {
             let mut state = TextInputState::new(cx, "line\n".repeat(200));
             state.config.rows = Some(4);
             state.config.multiline = true;
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         cx.simulate_keystrokes("ctrl-home");
@@ -5631,7 +5629,7 @@ mod tests {
         let (input, cx) = cx.add_window_view(|window, cx| {
             let mut state = TextInputState::new(cx, "first\nlast");
             state.config.multiline = true;
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         cx.simulate_keystrokes("left shift-down");
@@ -5648,7 +5646,7 @@ mod tests {
         });
         let (input, cx) = cx.add_window_view(|window, cx| {
             let state = TextInputState::new(cx, "before 🦀 after");
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         cx.simulate_keystrokes("alt-left left shift-left cmd-backspace");
@@ -5670,7 +5668,7 @@ mod tests {
         let (input, cx) = cx.add_window_view(|window, cx| {
             let mut state = TextInputState::new(cx, "🦀🦀");
             state.config.password = true;
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         cx.simulate_keystrokes("home shift-end");
@@ -5686,7 +5684,7 @@ mod tests {
         let (input, cx) = cx.add_window_view(|window, cx| {
             let mut state = TextInputState::new(cx, "first\nnext two words");
             state.config.multiline = true;
-            state.focus(window);
+            state.focus(window, cx);
             state
         });
         cx.simulate_keystrokes("alt-left cmd-backspace");
