@@ -217,6 +217,7 @@ pub struct Drawer {
     placement: DrawerPlacement,
     container: Option<Bounds<Pixels>>,
     size: Option<Pixels>,
+    auto_size: bool,
     resizable: bool,
     min_size: Pixels,
     max_size: Pixels,
@@ -256,6 +257,7 @@ impl Drawer {
             placement: DrawerPlacement::Left,
             container: None,
             size: None,
+            auto_size: false,
             resizable: false,
             min_size: MIN_SIZE,
             max_size: MAX_SIZE,
@@ -302,7 +304,14 @@ impl Drawer {
 
     /// The panel width (left/right) or height (top/bottom) in pixels.
     pub fn size(mut self, size: impl Into<Pixels>) -> Self {
+        self.auto_size = false;
         self.size = Some(size.into());
+        self
+    }
+
+    pub fn auto_size(mut self) -> Self {
+        self.auto_size = true;
+        self.size = None;
         self
     }
 
@@ -421,6 +430,7 @@ impl RenderOnce for Drawer {
             placement,
             container,
             size,
+            auto_size,
             resizable,
             min_size,
             max_size,
@@ -439,6 +449,7 @@ impl RenderOnce for Drawer {
             children,
         } = self;
 
+        let auto_size = auto_size && !resizable;
         let hidden_by_ancestor = overlay_is_hidden();
         let keep_mounted = keep_mounted || (hidden_by_ancestor && open);
         let open = open && !hidden_by_ancestor;
@@ -674,31 +685,48 @@ impl RenderOnce for Drawer {
                     .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
             });
 
-        panel = match edge {
-            DrawerPlacement::Left => panel
-                .left(offset)
-                .top_0()
-                .bottom_0()
-                .w(panel_size)
-                .pr(gutter),
-            DrawerPlacement::Right => panel
-                .right(offset)
-                .top_0()
-                .bottom_0()
-                .w(panel_size)
-                .pl(gutter),
-            DrawerPlacement::Top => panel
-                .left_0()
-                .right_0()
-                .top(offset)
-                .h(panel_size)
-                .pb(gutter),
-            DrawerPlacement::Bottom => panel
-                .left_0()
-                .right_0()
-                .bottom(offset)
-                .h(panel_size)
-                .pt(gutter),
+        panel = if auto_size {
+            let shift = gpui::relative(if fade_panel { 0. } else { progress - 1. });
+            let available = container.map_or_else(|| window.viewport_size(), |bounds| bounds.size);
+            let panel = panel
+                .relative()
+                .min_w_0()
+                .min_h_0()
+                .max_w(available.width)
+                .max_h(available.height);
+            match edge {
+                DrawerPlacement::Left => panel.left(shift).h_full(),
+                DrawerPlacement::Right => panel.right(shift).h_full(),
+                DrawerPlacement::Top => panel.top(shift).w_full(),
+                DrawerPlacement::Bottom => panel.bottom(shift).w_full(),
+            }
+        } else {
+            match edge {
+                DrawerPlacement::Left => panel
+                    .left(offset)
+                    .top_0()
+                    .bottom_0()
+                    .w(panel_size)
+                    .pr(gutter),
+                DrawerPlacement::Right => panel
+                    .right(offset)
+                    .top_0()
+                    .bottom_0()
+                    .w(panel_size)
+                    .pl(gutter),
+                DrawerPlacement::Top => panel
+                    .left_0()
+                    .right_0()
+                    .top(offset)
+                    .h(panel_size)
+                    .pb(gutter),
+                DrawerPlacement::Bottom => panel
+                    .left_0()
+                    .right_0()
+                    .bottom(offset)
+                    .h(panel_size)
+                    .pt(gutter),
+            }
         };
 
         if open
@@ -727,6 +755,7 @@ impl RenderOnce for Drawer {
 
         let content = div()
             .id(ElementId::Name(format!("{id}-content").into()))
+            .when(auto_size, |content| content.min_h_0().min_w_0())
             .size_full()
             .flex()
             .flex_col()
@@ -774,6 +803,19 @@ impl RenderOnce for Drawer {
             backdrop = backdrop.child(veil);
         }
 
+        let panel = if auto_size {
+            let anchor = div().absolute().flex().flex_col().max_w_full().max_h_full();
+            match edge {
+                DrawerPlacement::Left => anchor.left_0().top_0().bottom_0(),
+                DrawerPlacement::Right => anchor.right_0().top_0().bottom_0(),
+                DrawerPlacement::Top => anchor.top_0().left_0().right_0(),
+                DrawerPlacement::Bottom => anchor.bottom_0().left_0().right_0(),
+            }
+            .child(panel)
+            .into_any_element()
+        } else {
+            panel.into_any_element()
+        };
         let backdrop = backdrop.child(panel);
         let focus = open.then_some(focus);
         if let Some(bounds) = container {
@@ -885,6 +927,91 @@ impl Element for ContainedDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn drawer_auto_size_fits_content_at_each_edge(cx: &mut gpui::TestAppContext) {
+        struct Page(DrawerPlacement, bool);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    Drawer::new("auto")
+                        .open(true)
+                        .placement(self.0)
+                        .scrollable(matches!(
+                            self.0,
+                            DrawerPlacement::Right | DrawerPlacement::Bottom
+                        ))
+                        .auto_size()
+                        .resizable(self.1)
+                        .child(div().flex_none().w(px(172.)).h(px(97.)))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .debug_selector(|| "extent".into()),
+                        ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        cx.update(|cx| crate::set_motion_preference(cx, crate::MotionPreference::Full));
+        use DrawerPlacement::*;
+        for edge in [Left, Right, Top, Bottom] {
+            let (page, cx) = cx.add_window_view(|_, _| Page(edge, false));
+            cx.simulate_resize(gpui::size(px(600.), px(480.)));
+            cx.run_until_parked();
+            let frame = |cx: &mut gpui::VisualTestContext, ms| {
+                cx.executor().advance_clock(Duration::from_millis(ms));
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+            };
+            frame(cx, 0);
+            frame(cx, 100);
+            let entering = cx.debug_bounds("extent").unwrap();
+            frame(cx, 210);
+            let bounds = cx.debug_bounds("extent").unwrap();
+            let distance = edge.resize_delta(
+                edge.coordinate(entering.origin),
+                edge.coordinate(bounds.origin),
+            );
+            assert!(
+                distance > px(0.)
+                    && distance < edge.coordinate(bounds.bottom_right() - bounds.origin),
+                "{edge:?} {entering:?}"
+            );
+            let (x, y, w, h) = match edge {
+                Left => (0., 0., 172., 480.),
+                Right => (428., 0., 172., 480.),
+                Top => (0., 0., 600., 97.),
+                Bottom => (0., 383., 600., 97.),
+            };
+            assert_eq!(
+                bounds,
+                Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))),
+                "{edge:?}"
+            );
+            cx.simulate_resize(gpui::size(px(144.), px(80.)));
+            cx.run_until_parked();
+            let small = cx.debug_bounds("extent").unwrap();
+            assert_eq!(small.size, gpui::size(px(144.), px(80.)), "{edge:?}");
+            cx.simulate_resize(gpui::size(px(600.), px(480.)));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("extent").unwrap(), bounds);
+            cx.update(|_, cx| {
+                page.update(cx, |page, cx| {
+                    page.1 = true;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let resizable = cx.debug_bounds("extent").unwrap();
+            assert_eq!(
+                edge.coordinate(resizable.bottom_right() - resizable.origin),
+                DRAWER_DEFAULT_SIZE
+            );
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
