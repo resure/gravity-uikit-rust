@@ -1051,6 +1051,47 @@ fn full_screen_resize_keeps_preview_visible_and_shortcut_reversible(cx: &mut gpu
 #[cfg(test)]
 #[gpui::test]
 #[ignore]
+fn gallery_scroll_redraw(cx: &mut gpui::TestAppContext) {
+    cx.update(gravity_uikit::init);
+    cx.update(gravity_uikit::text_input::init);
+    let (gallery, cx) = cx.add_window_view(|window, cx| {
+        let mut gallery = Gallery::new(Options::default(), window, cx);
+        gallery.selected = "colors";
+        gallery.selected_example = Some("backgrounds");
+        gallery
+    });
+    cx.simulate_resize(gpui::size(px(1280.), px(860.)));
+    cx.run_until_parked();
+    let scroll = cx.update(|_, cx| gallery.read(cx).content_scroll.clone());
+    let mut samples = Vec::new();
+    for i in 0..110 {
+        let start = std::time::Instant::now();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(1150.), px(450.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-32.))),
+            touch_phase: if i == 0 {
+                gpui::TouchPhase::Started
+            } else {
+                gpui::TouchPhase::Moved
+            },
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        if i >= 10 {
+            samples.push(start.elapsed());
+        }
+        assert_eq!(scroll.offset().y, px(-32. * (i + 1) as f32));
+    }
+    samples.sort();
+    eprintln!(
+        "backgrounds scroll median {:?}, p95 {:?}",
+        samples[50], samples[94]
+    );
+}
+
+#[cfg(test)]
+#[gpui::test]
+#[ignore]
 fn gallery_typing(cx: &mut gpui::TestAppContext) {
     cx.update(gravity_uikit::init);
     cx.update(gravity_uikit::text_input::init);

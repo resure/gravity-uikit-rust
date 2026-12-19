@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use gravity_uikit::prelude::*;
-use gravity_uikit::theme::{Theme, ThemeMode, direction, spacing};
+use gravity_uikit::theme::{Colors, Theme, ThemeMode, direction, spacing};
 use gravity_uikit::typography::selectable_styled_text;
 use gravity_uikit::{
     ActionTooltip, Button, ButtonSize, ButtonView, Label, LabelSize, LabelTheme, LabelType,
@@ -414,9 +414,27 @@ pub const EXAMPLES: &[ExampleInfo] = &[
 ];
 
 #[derive(Default)]
+struct TokenCache {
+    source: Option<Colors>,
+    values: TokenColors,
+}
+
+impl TokenCache {
+    fn for_colors(&mut self, colors: &Colors) -> &TokenColors {
+        if self.source.as_ref() != Some(colors) {
+            self.values.clear();
+            self.values.extend(colors.all());
+            self.source = Some(*colors);
+        }
+        &self.values
+    }
+}
+
+#[derive(Default)]
 struct ColorsDemo {
     story_index: usize,
     show_selector: bool,
+    tokens: TokenCache,
     backgrounds: HashMap<(usize, &'static str), BackgroundTransition>,
 }
 
@@ -426,9 +444,9 @@ impl Render for ColorsDemo {
         let demo = cx.entity();
         let theme = cx.theme();
         let rtl = direction(cx).is_rtl();
-        let colors = theme.color.all().into_iter().collect();
+        let colors = self.tokens.for_colors(&theme.color);
         let contents = if story.panels.is_empty() {
-            private_palette(theme, &colors, rtl).into_any_element()
+            private_palette(theme, colors, rtl).into_any_element()
         } else {
             v_flex()
                 .when(rtl, Styled::items_end)
@@ -444,7 +462,7 @@ impl Render for ColorsDemo {
                         key,
                         background,
                         surface,
-                        &colors,
+                        colors,
                         theme,
                         rtl,
                         demo.clone(),
@@ -598,7 +616,7 @@ fn color_panel(
                 } else {
                     text_color.color(theme)
                 };
-            let token = format!("var({name})");
+            let token = gpui::SharedString::from(format!("var({name})"));
 
             h_flex()
                 .w_full()
@@ -885,6 +903,22 @@ mod tests {
                 assert_eq!(heading.size.height, px(24.));
             }
         }
+    }
+
+    #[test]
+    fn token_cache_tracks_custom_colors_in_the_same_theme() {
+        let mut cache = TokenCache::default();
+        let mut colors = Colors::light();
+        let key = "--g-color-base-brand";
+        assert_eq!(cache.for_colors(&colors)[key], colors.base_brand);
+        colors.base_brand = rgb(0x123456);
+        assert_eq!(cache.for_colors(&colors)[key], rgb(0x123456));
+        assert_eq!(cache.for_colors(&colors)[key], rgb(0x123456));
+        let dark = Colors::dark();
+        assert_eq!(
+            cache.for_colors(&dark)["--g-color-base-background"],
+            dark.base_background
+        );
     }
 
     #[test]

@@ -633,10 +633,9 @@ impl RenderOnce for Label {
         } = self;
 
         let rtl = direction(cx).is_rtl();
-        // Clone the theme so the `&mut App` focus-handle lookups below do not conflict with the
-        // immutable theme borrow.
-        let theme = cx.theme().clone();
-        let theme = &theme;
+        let theme = cx.theme();
+        let focus_color = theme.color.line_focus;
+        let border_color = theme.color.line_generic;
         let (background, background_hover, text_color, gradient_color) = label_theme.colors(theme);
         let height = size.height();
         let radius = size.radius(theme);
@@ -730,7 +729,7 @@ impl RenderOnce for Label {
             .h(height)
             .rounded(radius)
             .bg(background)
-            .text_variant(TextVariant::BodyShort, theme)
+            .text_variant(TextVariant::BodyShort, cx.theme())
             .text_color(text_color);
         if let Some(width) = max_width {
             root = root.max_w(width);
@@ -855,7 +854,7 @@ impl RenderOnce for Label {
                 main = keyboard_focus_ring(
                     main.track_focus(&focus).cursor_pointer(),
                     &focus,
-                    theme.color.line_focus,
+                    focus_color,
                     px(0.0),
                     window,
                     cx,
@@ -915,7 +914,7 @@ impl RenderOnce for Label {
                         .track_focus(&focus)
                         .cursor_pointer(),
                     &focus,
-                    theme.color.line_focus,
+                    focus_color,
                     px(0.0),
                     scale,
                     window,
@@ -965,7 +964,7 @@ impl RenderOnce for Label {
                     .inset_0()
                     .rounded(radius)
                     .border_1()
-                    .border_color(theme.color.line_generic),
+                    .border_color(border_color),
             );
         }
 
