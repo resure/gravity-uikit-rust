@@ -362,6 +362,12 @@ impl RenderOnce for Breadcrumbs {
     }
 }
 
+#[derive(Default)]
+struct TrailFocus {
+    visible: Vec<Option<usize>>,
+    restore: Option<usize>,
+}
+
 struct BreadcrumbTrail(Breadcrumbs);
 
 impl IntoElement for BreadcrumbTrail {
@@ -461,7 +467,7 @@ impl Element for BreadcrumbTrail {
 
     fn prepaint(
         &mut self,
-        _: Option<&GlobalElementId>,
+        global_id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut Self::RequestLayoutState,
@@ -474,7 +480,16 @@ impl Element for BreadcrumbTrail {
         let entries = state.fit(available, breadcrumbs.show_root, breadcrumbs.max_items);
         let (overflow_focus, _) =
             keyed_focus_handle("breadcrumb-overflow-focus".into(), window, cx);
-        breadcrumbs.keep_trail_focus(&entries, &overflow_focus, window, cx);
+        if let Some(id) = global_id {
+            window.with_element_state(id, |previous: Option<TrailFocus>, window| {
+                let mut focus = previous.unwrap_or_default();
+                breadcrumbs.keep_trail_focus(&entries, &overflow_focus, &mut focus, window, cx);
+                if focus.visible != entries {
+                    focus.visible.clone_from(&entries);
+                }
+                ((), focus)
+            });
+        }
         let occupied = state.width(&entries, Pixels::ZERO);
         let last_width = (available - occupied).max(Pixels::ZERO);
         let width = state.width(&entries, last_width);
@@ -562,51 +577,51 @@ impl Breadcrumbs {
         &self,
         entries: &[Option<usize>],
         menu: &FocusHandle,
+        focus: &mut TrailFocus,
         window: &mut Window,
         cx: &mut App,
     ) {
         if self.disabled {
+            focus.restore = None;
             return;
         }
-        let return_to = window.use_keyed_state("breadcrumb-focus-return", cx, |_, _| None::<usize>);
         let has_menu = entries.contains(&None);
+        let enabled = |index: &usize| !self.items[*index].disabled;
+        let first_enabled = || entries.iter().copied().flatten().find(enabled);
         let item_focus = |index, window: &mut Window, cx: &mut App| {
             keyed_focus_handle(self.item_id(index), window, cx)
         };
-        let restorable = *return_to.read(cx);
         if menu.is_focused(window) {
-            if !has_menu {
-                let enabled = |index: &usize| !self.items[*index].disabled;
-                let index = restorable
-                    .filter(|index| entries.contains(&Some(*index)) && enabled(index))
-                    .or_else(|| entries.iter().copied().flatten().find(enabled));
-                if let Some(index) = index {
+            let restored = focus
+                .restore
+                .filter(|index| entries.contains(&Some(*index)) && enabled(index));
+            if restored.is_some() || !has_menu {
+                if let Some(index) = restored.or_else(first_enabled) {
                     item_focus(index, window, cx).0.focus(window);
                 }
-                return_to.update(cx, |index, _| *index = None);
+                focus.restore = None;
             }
             return;
         }
 
-        let hidden_focus = window.focused(cx).and_then(|_| {
-            (0..self.items.len())
-                .filter(|index| !entries.contains(&Some(*index)))
-                .find(|&index| item_focus(index, window, cx).1)
-        });
+        focus.restore = None;
+        if focus.visible == entries || window.focused(cx).is_none() {
+            return;
+        }
+        let hidden_focus = focus
+            .visible
+            .iter()
+            .copied()
+            .flatten()
+            .find(|&index| item_focus(index, window, cx).1)
+            .filter(|&index| index < self.items.len() && !entries.contains(&Some(index)));
         if let Some(index) = hidden_focus {
             if has_menu {
-                return_to.update(cx, |restore, _| *restore = Some(index));
+                focus.restore = Some(index);
                 menu.focus(window);
-            } else if let Some(index) = entries
-                .iter()
-                .copied()
-                .flatten()
-                .find(|&index| !self.items[index].disabled)
-            {
+            } else if let Some(index) = first_enabled() {
                 item_focus(index, window, cx).0.focus(window);
             }
-        } else if restorable.is_some() {
-            return_to.update(cx, |index, _| *index = None);
         }
     }
 
@@ -818,6 +833,40 @@ fn separator_element(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn trail_focus_returns_as_soon_as_ancestor_is_visible(cx: &mut gpui::TestAppContext) {
+        struct Panel(usize, Rc<std::cell::Cell<Option<usize>>>);
+
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let activated = self.1.clone();
+                Breadcrumbs::new("trail")
+                    .items(["Home", "Project", "Folder", "Page"].map(BreadcrumbItem::new))
+                    .max_items(self.0)
+                    .on_action(move |index, _, _| activated.set(Some(*index)))
+            }
+        }
+
+        cx.update(crate::init);
+        let activated = Rc::new(std::cell::Cell::new(None));
+        let (panel, cx) = cx.add_window_view(|_, _| Panel(4, activated.clone()));
+        for _ in 0..3 {
+            cx.update(|window, _| window.focus_next());
+            cx.run_until_parked();
+        }
+        for slots in [2, 3] {
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.0 = slots;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("enter");
+        assert_eq!(activated.get(), Some(2));
+    }
 
     #[gpui::test]
     fn trail_focus_reveals_links_and_overflow_once(cx: &mut gpui::TestAppContext) {
