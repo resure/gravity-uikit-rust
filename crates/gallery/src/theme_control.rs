@@ -1,8 +1,8 @@
 //! Gravity UIKit 8.3.0 Storybook preview controls with a native System theme option.
 
 use gpui::{
-    AnyElement, App, BoxShadow, FontWeight, IntoElement, PathBuilder, Rgba, SharedString,
-    Subscription, Window, canvas, div, point, prelude::*, px, rgb, rgba,
+    App, BoxShadow, FontWeight, IntoElement, PathBuilder, Rgba, SharedString, Subscription, Window,
+    canvas, div, point, prelude::*, px, rgb, rgba,
 };
 use gravity_uikit::{
     ActiveTheme, Direction, DropdownMenu, Icon, IconName, MenuItem, MenuSize, PopupPlacement,
@@ -159,7 +159,7 @@ pub fn control(
             .justify_center()
             .child(mirror(palette.accent)),
     );
-    let trigger = preview_trigger(trigger, "gallery-theme", "Theme", selected.title, compact);
+
     let rows = OPTIONS.iter().map(|option| {
         let selected = option.mode == preference;
         let color = if selected {
@@ -183,9 +183,8 @@ pub fn control(
         .flex_shrink_0()
         .bg(rgba(0x00000000))
         .child(
-            toolbar_dropdown("gallery-theme")
+            toolbar_dropdown("gallery-theme", "Theme", selected.title, compact, trigger)
                 .selected(Some(selected.id.into()))
-                .trigger(trigger)
                 .items(rows)
                 .on_select(move |id: SharedString, window, cx| {
                     on_change(self::preference(&id), window, cx);
@@ -244,7 +243,7 @@ fn preview_control<T: Copy + PartialEq + 'static>(
     let palette = StorybookPalette::for_mode(gallery_theme.mode);
     let trigger = toolbar_trigger(gallery_theme, &palette)
         .child(Icon::new(icon).size(px(14.0)).color(palette.accent));
-    let trigger = preview_trigger(trigger, name, kind, title, compact);
+
     let rows = choices.iter().map(|&(value, key, title, icon)| {
         let active = value == selected;
         let color = if active { palette.accent } else { palette.text };
@@ -259,9 +258,8 @@ fn preview_control<T: Copy + PartialEq + 'static>(
         .flex_shrink_0()
         .bg(rgba(0x00000000))
         .child(
-            toolbar_dropdown(name)
+            toolbar_dropdown(name, kind, title, compact, trigger)
                 .selected(Some(id.into()))
-                .trigger(trigger)
                 .items(rows)
                 .on_select(move |key: SharedString, window, cx| {
                     if let Some(value) = preview_value(choices, &key) {
@@ -271,25 +269,25 @@ fn preview_control<T: Copy + PartialEq + 'static>(
         )
 }
 
-fn preview_trigger(
-    trigger: gpui::Div,
+fn toolbar_dropdown(
     id: &'static str,
     kind: &'static str,
     title: &'static str,
     compact: bool,
-) -> AnyElement {
-    if compact {
-        Tooltip::new(format!("{kind} · {title}"))
+    trigger: gpui::Div,
+) -> DropdownMenu {
+    let label = SharedString::from(format!("{kind} · {title}"));
+    let trigger = if compact {
+        Tooltip::new(label.clone())
             .trigger(format!("{id}-tooltip"), trigger)
             .placement(PopupPlacement::Left)
             .into_any_element()
     } else {
         trigger.child(title).into_any_element()
-    }
-}
-
-fn toolbar_dropdown(id: &'static str) -> DropdownMenu {
+    };
     DropdownMenu::new(id)
+        .trigger_label(label)
+        .trigger(trigger)
         .size(MenuSize::S)
         .placement(PopupPlacement::BottomStart)
         .offset(point(px(0.0), px(4.0)))
@@ -435,5 +433,56 @@ fn sidebar_follows_the_storybook_manager_across_preview_modes() {
             sidebar.color.base_selection,
             Theme::mode(contrast).color.base_selection
         );
+    }
+}
+
+#[gpui::test]
+fn toolbar_choices_announce_the_current_value_and_keyboard_changes(cx: &mut gpui::TestAppContext) {
+    struct Toolbar(bool, Option<ThemeMode>);
+    impl gpui::Render for Toolbar {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let change = cx.listener(|this, mode: &Option<ThemeMode>, _, cx| {
+                this.1 = *mode;
+                cx.notify();
+            });
+            h_flex()
+                .child(control(
+                    self.1,
+                    self.0,
+                    move |mode, window, cx| change(&mode, window, cx),
+                    cx,
+                ))
+                .child(direction_control(Direction::Rtl, self.0, |_, _, _| {}, cx))
+                .child(platform_control(true, self.0, |_, _, _| {}, cx))
+        }
+    }
+    cx.update(gravity_uikit::init);
+    cx.update(|cx| {
+        gravity_uikit::set_motion_preference(cx, gravity_uikit::MotionPreference::Reduced)
+    });
+    for compact in [true, false] {
+        let (_, cx) = cx.add_window_view(|_, _| Toolbar(compact, None));
+        cx.simulate_accessibility_activation();
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        let start = tree(cx);
+        for name in [
+            "Theme · System",
+            "Direction · Right to Left",
+            "Platform · Mobile",
+        ] {
+            assert!(start.contains(&format!(r#""label": "{name}""#)), "{name}");
+        }
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        assert!(tree(cx).contains(r#""expanded": true"#));
+        cx.simulate_keystrokes("home down enter");
+        let after = tree(cx);
+        assert!(after.contains(r#""label": "Theme · Dark""#), "{after}");
+        assert!(!after.contains(r#""expanded": true"#));
     }
 }

@@ -984,6 +984,7 @@ fn render_menu_item(
     let branch_open = level.is_some_and(|level| level.branch.as_ref() == Some(&item_id));
     let has_submenu = (level.is_some() || closing)
         && (submenu.is_some() || departing_child.is_some() || branch_open);
+    let radio = selected.is_some() && !has_submenu && submenu.is_none();
     let selected = item_selected || selected.as_ref() == Some(&item_id);
     let highlighted = highlighted.as_ref() == Some(&item_id);
     let themed = item_theme.color(theme);
@@ -1041,8 +1042,17 @@ fn render_menu_item(
         .id(self::item_id(menu_id, &item_id))
         .debug_selector(|| format!("menu-row-{item_id}"))
         .when(!closing, |row| {
-            row.role(gpui::Role::MenuItem)
-                .when_some(label.clone(), |row, label| row.aria_label(label))
+            let row = if radio {
+                row.role(gpui::Role::MenuItemRadio)
+                    .aria_toggled(if selected {
+                        gpui::accesskit::Toggled::True
+                    } else {
+                        gpui::accesskit::Toggled::False
+                    })
+            } else {
+                row.role(gpui::Role::MenuItem)
+            };
+            row.when_some(label.clone(), |row, label| row.aria_label(label))
                 .when(has_submenu, |row| {
                     row.aria_expanded(branch_open)
                         .a11y_synthetic_children(|tree| {
@@ -2585,6 +2595,46 @@ fn menu_row_target(key: &str, current: Option<usize>, len: usize, wrap: bool) ->
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn controlled_menu_exposes_checked_choice_separately_from_highlight(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Example;
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .child(
+                        Menu::new("theme")
+                            .selected(Some("dark".into()))
+                            .highlighted(Some("light".into()))
+                            .items([
+                                MenuItem::new("light", "Light"),
+                                MenuItem::new("dark", "Dark"),
+                                MenuItem::new("system", "System").disabled(true),
+                            ]),
+                    )
+                    .child(Menu::new("actions").item(MenuItem::new("copy", "Copy")))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Example);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert_eq!(tree.matches(r#""role": "MenuItemRadio""#).count(), 3);
+        assert_eq!(tree.matches(r#""role": "MenuItem""#).count(), 1);
+        assert_eq!(tree.matches(r#""toggled": "False""#).count(), 2);
+        assert_eq!(tree.matches(r#""toggled": "True""#).count(), 1);
+        let dark = tree
+            .split('}')
+            .find(|node| node.contains(r#""label": "Dark""#))
+            .unwrap();
+        assert!(dark.contains(r#""toggled": "True""#), "{tree}");
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
