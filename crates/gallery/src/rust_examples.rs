@@ -488,7 +488,21 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("spin", Some("size")) => example_file!("spin", "size_story"),
         ("spin", Some("custom")) => example_file!("spin", "custom_spin"),
         ("spin", None) => example_file!("spin", "section"),
-        ("stepper", _) => example_file!("stepper", function),
+        ("stepper", Some(id)) => example_file!(
+            "stepper",
+            match id {
+                "default" => "default_stepper",
+                "view" => "view_stepper",
+                "size" => "size_story",
+                "disabled" => "disabled_stepper",
+                "custom-icons" => "custom_icons_stepper",
+                "custom-separator" => "custom_separator_stepper",
+                "with-floating-elements" => "floating_stepper",
+                "interactive-showcase" => "interactive_stepper",
+                _ => return None,
+            }
+        ),
+        ("stepper", None) => example_file!("stepper", "section"),
         ("suggest", Some(id)) => example_file!(
             "suggest",
             Some("impl SuggestFixture"),
@@ -799,6 +813,29 @@ mod tests {
             assert!(entry.contains("Popup::new(") && entry.contains(setting));
             assert!(!entry.contains("match id"));
         }
+    }
+
+    #[test]
+    fn stepper_stories_show_their_own_settings() {
+        let mut entries = std::collections::HashSet::new();
+        for (id, setting) in [
+            ("default", "Step 4 with very long title"),
+            ("view", "StepperView::Error"),
+            ("size", "StepperSize::ALL"),
+            ("disabled", ".disabled(true)"),
+            ("custom-icons", "IconName::Gear"),
+            ("custom-separator", ".separator_text("),
+            ("interactive-showcase", ".on_change("),
+            ("with-floating-elements", ".tooltip("),
+        ] {
+            let entry = source("stepper", Some(id)).unwrap().entry;
+            assert!(entries.insert(entry));
+            assert!(
+                entry.contains("Stepper::new(") && entry.contains(setting),
+                "{id}"
+            );
+        }
+        assert_eq!(entries.len(), sections::examples("stepper").len());
     }
 
     #[test]

@@ -58,68 +58,98 @@ fn story_list(stepper: Stepper, rtl: bool) -> Div {
         .child(stepper)
 }
 
-fn story_steps(id: &'static str) -> Stepper {
-    let mut stepper = Stepper::new(format!("stepper-story-{id}"));
-    if id == "custom-separator" {
-        stepper = stepper.separator(|| {
-            Text::new("->")
-                .color(TextColor::Secondary)
-                .into_any_element()
-        });
-    }
-    for (index, title) in STEP_NAMES.into_iter().enumerate() {
-        let view = match (id, index) {
-            ("view", 1 | 2)
-            | ("custom-icons" | "custom-separator" | "with-floating-elements", 1) => {
-                StepperView::Error
-            }
-            ("view", 3) | ("custom-icons" | "custom-separator" | "with-floating-elements", 2) => {
-                StepperView::Success
-            }
-            _ => StepperView::Idle,
-        };
-        let mut step = StepperItem::new(title).view(view).disabled(
-            (id == "disabled" && index > 0) || (id == "interactive-showcase" && index == 1),
-        );
-        if id == "custom-icons" && index < 3 {
-            step = step.icon(IconName::Gear);
-        }
-        if id == "with-floating-elements" && index == 0 {
-            step = step.tooltip("fancy step with tooltip");
-        }
-        stepper = stepper.item(step);
-    }
-    stepper
+fn view_stepper(id: &'static str) -> Stepper {
+    Stepper::new(id)
+        .item(StepperItem::new("Step 1"))
+        .item(StepperItem::new("Step 2").view(StepperView::Error))
+        .item(StepperItem::new("Step 3").view(StepperView::Error))
+        .item(StepperItem::new("Step 4 with very long title").view(StepperView::Success))
+}
+
+fn disabled_stepper(id: &'static str) -> Stepper {
+    Stepper::new(id)
+        .item(StepperItem::new("Step 1"))
+        .item(StepperItem::new("Step 2").disabled(true))
+        .item(StepperItem::new("Step 3").disabled(true))
+        .item(StepperItem::new("Step 4 with very long title").disabled(true))
+}
+
+fn custom_icons_stepper(id: &'static str) -> Stepper {
+    Stepper::new(id)
+        .item(StepperItem::new("Step 1").icon(IconName::Gear))
+        .item(
+            StepperItem::new("Step 2")
+                .view(StepperView::Error)
+                .icon(IconName::Gear),
+        )
+        .item(
+            StepperItem::new("Step 3")
+                .view(StepperView::Success)
+                .icon(IconName::Gear),
+        )
+        .item(StepperItem::new("Step 4 with very long title"))
+}
+
+fn floating_stepper(id: &'static str) -> Stepper {
+    Stepper::new(id)
+        .item(StepperItem::new("Step 1").tooltip("fancy step with tooltip"))
+        .item(StepperItem::new("Step 2").view(StepperView::Error))
+        .item(StepperItem::new("Step 3").view(StepperView::Success))
+        .item(StepperItem::new("Step 4 with very long title"))
+}
+
+fn custom_separator_stepper(id: &'static str) -> Stepper {
+    Stepper::new(id)
+        .separator_text("->")
+        .item(StepperItem::new("Step 1"))
+        .item(StepperItem::new("Step 2").view(StepperView::Error))
+        .item(StepperItem::new("Step 3").view(StepperView::Success))
+        .item(StepperItem::new("Step 4 with very long title"))
+}
+
+fn size_story(rtl: bool) -> Div {
+    v_flex()
+        .gap(spacing::X6)
+        .children(StepperSize::ALL.map(|size| {
+            story_list(
+                Stepper::new(format!("stepper-story-size-{}", size.name()))
+                    .size(size)
+                    .items(STEP_NAMES[..3].iter().copied().map(StepperItem::new)),
+                rtl,
+            )
+        }))
+}
+
+fn interactive_stepper(window: &mut Window, cx: &mut App) -> Stepper {
+    let state =
+        window.use_keyed_state("stepper-showcase-value", cx, |_, _| SharedString::from("0"));
+    Stepper::new("stepper-story-interactive-showcase")
+        .item(StepperItem::new("Step 1"))
+        .item(StepperItem::new("Step 2").disabled(true))
+        .item(StepperItem::new("Step 3"))
+        .item(StepperItem::new("Step 4 with very long title"))
+        .value(state.read(cx).clone())
+        .on_change(move |id, _, cx| {
+            state.update(cx, |value, cx| {
+                value.clone_from(id);
+                cx.notify();
+            });
+        })
 }
 
 pub fn example(id: &'static str, window: &mut Window, cx: &mut App) -> Div {
     let rtl = direction(cx).is_rtl();
-    if id == "size" {
-        return v_flex()
-            .gap(spacing::X6)
-            .children(StepperSize::ALL.map(|size| {
-                story_list(
-                    Stepper::new(format!("stepper-story-size-{}", size.name()))
-                        .size(size)
-                        .items(STEP_NAMES[..3].iter().copied().map(StepperItem::new)),
-                    rtl,
-                )
-            }));
-    }
-
-    let mut stepper = story_steps(id);
-    if id == "interactive-showcase" {
-        let state =
-            window.use_keyed_state("stepper-showcase-value", cx, |_, _| SharedString::from("0"));
-        stepper = stepper
-            .value(state.read(cx).clone())
-            .on_change(move |id, _, cx| {
-                state.update(cx, |value, cx| {
-                    value.clone_from(id);
-                    cx.notify();
-                });
-            });
-    }
+    let stepper = match id {
+        "default" => default_stepper("stepper-story-default"),
+        "view" => view_stepper("stepper-story-view"),
+        "size" => return size_story(rtl),
+        "disabled" => disabled_stepper("stepper-story-disabled"),
+        "custom-icons" => custom_icons_stepper("stepper-story-custom-icons"),
+        "custom-separator" => custom_separator_stepper("stepper-story-custom-separator"),
+        "with-floating-elements" => floating_stepper("stepper-story-with-floating-elements"),
+        "interactive-showcase" => interactive_stepper(window, cx),
+        _ => unreachable!(),
+    };
     story_list(stepper, rtl)
 }
 
@@ -208,15 +238,10 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(default_stepper("gallery-stepper-default")),
         )
         .child(
-            v_flex().gap(px(8.0)).child(label("View")).child(
-                Stepper::new("gallery-stepper-view")
-                    .item(StepperItem::new("Step 1"))
-                    .item(StepperItem::new("Step 2").view(StepperView::Error))
-                    .item(StepperItem::new("Step 3").view(StepperView::Error))
-                    .item(
-                        StepperItem::new("Step 4 with very long title").view(StepperView::Success),
-                    ),
-            ),
+            v_flex()
+                .gap(px(8.0))
+                .child(label("View"))
+                .child(view_stepper("gallery-stepper-view")),
         )
         .child(
             v_flex()
@@ -245,54 +270,27 @@ pub fn section(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 ),
         )
         .child(
-            v_flex().gap(px(8.0)).child(label("Disabled")).child(
-                Stepper::new("gallery-stepper-disabled")
-                    .item(StepperItem::new("Step 1"))
-                    .item(StepperItem::new("Step 2").disabled(true))
-                    .item(StepperItem::new("Step 3").disabled(true))
-                    .item(StepperItem::new("Step 4 with very long title").disabled(true)),
-            ),
+            v_flex()
+                .gap(px(8.0))
+                .child(label("Disabled"))
+                .child(disabled_stepper("gallery-stepper-disabled")),
         )
         .child(
-            v_flex().gap(px(8.0)).child(label("Custom icons")).child(
-                Stepper::new("gallery-stepper-custom-icons")
-                    .item(StepperItem::new("Step 1").icon(IconName::Gear))
-                    .item(
-                        StepperItem::new("Step 2")
-                            .view(StepperView::Error)
-                            .icon(IconName::Gear),
-                    )
-                    .item(
-                        StepperItem::new("Step 3")
-                            .view(StepperView::Success)
-                            .icon(IconName::Gear),
-                    )
-                    .item(StepperItem::new("Step 4 with very long title")),
-            ),
+            v_flex()
+                .gap(px(8.0))
+                .child(label("Custom icons"))
+                .child(custom_icons_stepper("gallery-stepper-custom-icons")),
         )
         .child(
             v_flex()
                 .gap(px(8.0))
                 .child(label("With floating elements"))
-                .child(
-                    Stepper::new("gallery-stepper-floating")
-                        .item(StepperItem::new("Step 1").tooltip("fancy step with tooltip"))
-                        .item(StepperItem::new("Step 2").view(StepperView::Error))
-                        .item(StepperItem::new("Step 3").view(StepperView::Success))
-                        .item(StepperItem::new("Step 4 with very long title")),
-                ),
+                .child(floating_stepper("gallery-stepper-floating")),
         )
         .child(
             v_flex()
                 .gap(px(8.0))
                 .child(label("Custom separator"))
-                .child(
-                    Stepper::new("gallery-stepper-custom-separator")
-                        .separator_text("->")
-                        .item(StepperItem::new("Step 1"))
-                        .item(StepperItem::new("Step 2").view(StepperView::Error))
-                        .item(StepperItem::new("Step 3").view(StepperView::Success))
-                        .item(StepperItem::new("Step 4 with very long title")),
-                ),
+                .child(custom_separator_stepper("gallery-stepper-custom-separator")),
         )
 }
