@@ -3,7 +3,7 @@
 //! Mirrors the Gravity UI Storybook "RadioGroup" stories: sizes, directions, disabled state and a
 //! live controlled group.
 
-use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, IntoElement, Render, SharedString, Window, div, prelude::*, px};
 
 use gravity_uikit::prelude::*;
 use gravity_uikit::{
@@ -39,63 +39,104 @@ pub fn example(id: &'static str, _window: &mut Window, cx: &mut App) -> impl Int
     let rtl = gravity_uikit::theme::direction(cx).is_rtl();
     let row = indicator_story_row(rtl);
     match id {
-        "default" | "disabled" => row.child(horizontal_group(
-            RadioSize::M,
-            story_group(id, false).disabled(id == "disabled"),
-        )),
-        "size" => row.children(RadioSize::ALL.map(|size| {
-            indicator_story_item(
-                format!("Size {}", size.name()),
-                horizontal_group(
-                    size,
-                    story_group(size.name(), false)
-                        .accessibility_label(format!("Size {}", size.name())),
-                ),
-                rtl,
-            )
-        })),
-        "direction" => row
-            .child(indicator_story_item(
-                "Horizontal",
-                horizontal_group(RadioSize::M, story_group("horizontal", false)),
-                rtl,
-            ))
-            .child(indicator_story_item(
-                "Vertical",
-                story_group("vertical", false).vertical(),
-                rtl,
-            )),
-        "showcase-story" => row.children(
-            [
-                ("options", story_group("options", true)),
-                ("options as children", story_group("children", true)),
-                ("disabled", story_group("disabled", true).disabled(true)),
-                (
-                    "controlled",
-                    story_group("controlled", true).value("Value 1"),
-                ),
-            ]
-            .map(|(title, group)| {
-                indicator_story_item(
-                    title,
-                    horizontal_group(RadioSize::M, group.accessibility_label(title)),
-                    rtl,
-                )
-            }),
-        ),
+        "default" => row.child(horizontal_group(RadioSize::M, default())),
+        "disabled" => row.child(horizontal_group(RadioSize::M, disabled())),
+        "size" => size(row, rtl),
+        "direction" => directions(row, rtl),
+        "showcase-story" => showcase(row, rtl),
         _ => unreachable!(),
     }
 }
 
-fn story_group(id: &'static str, disable_last: bool) -> RadioGroup {
-    RadioGroup::new(id)
-        .accessibility_label(id)
-        .options(vec![
-            RadioGroupOption::new("Value 1", "Value 1"),
-            RadioGroupOption::new("Value 2", "Value 2"),
-            RadioGroupOption::new("Value 3", "Value 3").disabled(disable_last),
-        ])
+fn default() -> RadioGroup {
+    RadioGroup::new("default")
+        .accessibility_label("default")
+        .options(
+            ["Value 1", "Value 2", "Value 3"]
+                .map(|v| RadioGroupOption::new(v, v))
+                .into(),
+        )
         .default_value("Value 1")
+}
+
+fn disabled() -> RadioGroup {
+    RadioGroup::new("disabled")
+        .accessibility_label("disabled")
+        .options(
+            ["Value 1", "Value 2", "Value 3"]
+                .map(|v| RadioGroupOption::new(v, v))
+                .into(),
+        )
+        .default_value("Value 1")
+        .disabled(true)
+}
+
+fn size(row: Div, rtl: bool) -> Div {
+    row.children(RadioSize::ALL.map(|size| {
+        let label = format!("Size {}", size.name());
+        let group = RadioGroup::new(size.name())
+            .accessibility_label(label.clone())
+            .options(
+                ["Value 1", "Value 2", "Value 3"]
+                    .map(|v| RadioGroupOption::new(v, v))
+                    .into(),
+            )
+            .default_value("Value 1")
+            .size(size);
+        indicator_story_item(label, horizontal_group(size, group), rtl)
+    }))
+}
+
+fn directions(row: Div, rtl: bool) -> Div {
+    let group = |id: &'static str| {
+        RadioGroup::new(id)
+            .accessibility_label(id)
+            .options(
+                ["Value 1", "Value 2", "Value 3"]
+                    .map(|v| RadioGroupOption::new(v, v))
+                    .into(),
+            )
+            .default_value("Value 1")
+    };
+    row.child(indicator_story_item(
+        "Horizontal",
+        horizontal_group(RadioSize::M, group("horizontal")),
+        rtl,
+    ))
+    .child(indicator_story_item(
+        "Vertical",
+        group("vertical").vertical(),
+        rtl,
+    ))
+}
+
+fn showcase(row: Div, rtl: bool) -> Div {
+    fn story_group(id: &'static str) -> RadioGroup {
+        RadioGroup::new(id)
+            .accessibility_label(id)
+            .options(vec![
+                RadioGroupOption::new("Value 1", "Value 1"),
+                RadioGroupOption::new("Value 2", "Value 2"),
+                RadioGroupOption::new("Value 3", "Value 3").disabled(true),
+            ])
+            .default_value("Value 1")
+    }
+
+    row.children(
+        [
+            ("options", story_group("options")),
+            ("options as children", story_group("children")),
+            ("disabled", story_group("disabled").disabled(true)),
+            ("controlled", story_group("controlled").value("Value 1")),
+        ]
+        .map(|(title, group)| {
+            indicator_story_item(
+                title,
+                horizontal_group(RadioSize::M, group.accessibility_label(title)),
+                rtl,
+            )
+        }),
+    )
 }
 
 fn horizontal_group(size: RadioSize, group: RadioGroup) -> impl IntoElement {
@@ -104,7 +145,7 @@ fn horizontal_group(size: RadioSize, group: RadioGroup) -> impl IntoElement {
         RadioSize::L => 3.0,
         RadioSize::Xl => 0.0,
     };
-    div().py(px(offset)).child(group.size(size))
+    div().py(px(offset)).child(group)
 }
 
 /// A controlled radio group demonstrating the `value` + `on_change` loop.

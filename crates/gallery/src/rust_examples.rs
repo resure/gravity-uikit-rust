@@ -38,6 +38,8 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
     };
     let indicator_function = match example {
         Some("showcase-story") => "showcase",
+        Some("with-tooltip") => "with_tooltip",
+        Some("direction") => "directions",
         Some(id) => id,
         None => "section",
     };
@@ -234,10 +236,10 @@ pub(super) fn source(section: &str, example: Option<&str>) -> Option<RustExample
         ("portal", None) => render_example!("portal", PortalDemo),
         ("progress", _) => example_file!("progress", function),
         ("radio", _) => example_file!("radio", indicator_function),
-        ("radio_group", _) => example_file!("radio_group", function),
+        ("radio_group", _) => example_file!("radio_group", indicator_function),
         ("row", _) => example_file!("layout_stories", "row"),
         ("scroll_container", _) => example_file!("scroll_container", "section"),
-        ("segmented_radio_group", _) => example_file!("segmented_radio_group", function),
+        ("segmented_radio_group", _) => example_file!("segmented_radio_group", indicator_function),
         ("select", None) => render_example!("select", SelectDemo),
         ("sheet", Some(_)) => render_example!("sheet", SheetStory),
         ("sheet", None) => render_example!("sheet", SheetDemo),
@@ -453,6 +455,8 @@ mod tests {
         for (section, builder) in [
             ("checkbox", "Checkbox::new"),
             ("radio", "Radio::new"),
+            ("radio_group", "RadioGroup::new"),
+            ("segmented_radio_group", "SegmentedRadioGroup::new"),
             ("switch", "Switch::new"),
         ] {
             let section = sections::all()
@@ -467,9 +471,20 @@ mod tests {
                     section.id,
                     example.id
                 );
+                if section.id.ends_with("_group") {
+                    assert!(
+                        source.entry.contains("GroupOption::new"),
+                        "{}",
+                        source.entry
+                    );
+                }
                 assert!(!source.entry.contains("match id"));
                 assert_ne!(source.entry, source.text);
                 let expected = match example.id {
+                    "default" if section.id.ends_with("_group") => ".default_value(",
+                    "direction" => ".vertical()",
+                    "icons" => ".icon(",
+                    "with-tooltip" => ".tooltip(",
                     "default" => ".label(",
                     "checked" => ".checked(true)",
                     "indeterminate" => ".indeterminate(true)",
